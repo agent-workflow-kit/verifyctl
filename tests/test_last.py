@@ -38,6 +38,13 @@ def test_the_newest_clean_pass_of_the_tier(root: Path) -> None:
     assert find(root, "full") is not None and find(root, "full") != newest.name
 
 
+def test_equal_starts_are_broken_by_the_larger_run_id(root: Path) -> None:
+    first = add_run(root, DAY)
+    second = add_run(root, DAY)
+    assert first.name != second.name
+    assert find(root) == max(first.name, second.name)
+
+
 def test_nothing_without_state_or_runs(root: Path, tmp_path: Path) -> None:
     assert find(root) is None
     runs_dir(root).mkdir(parents=True, mode=0o700)

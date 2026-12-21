@@ -71,6 +71,14 @@ def test_the_newest_clean_pass_of_each_repo_and_tier_is_kept(root: Path) -> None
     assert all(p.is_dir() for p in stays)
 
 
+def test_a_pass_without_an_end_is_not_the_kept_clean_pass(root: Path) -> None:
+    unfinished = add_run(root, 40 * DAY, finished=None, duration_s=None)
+    genuine = add_run(root, 60 * DAY)
+    pruned = prune(root)
+    assert removed(pruned) == [unfinished.name]  # ``last`` skips it, so it is no clean pass
+    assert genuine.is_dir()
+
+
 def test_a_young_clean_pass_lets_the_old_one_go(root: Path) -> None:
     old = add_run(root, 40 * DAY)
     add_run(root, DAY)

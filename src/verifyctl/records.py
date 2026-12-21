@@ -78,10 +78,12 @@ def parse_record(data: bytes) -> Record | None:
 
 
 def is_clean_pass(record: Mapping[str, Any]) -> bool:
-    """interface.md, last: the runs ``last`` reports and ``prune`` keeps."""
+    """interface.md, last: the runs ``last`` reports and ``prune`` keeps. The result of
+    ``last`` has the time of the end, so a pass without one is not a clean pass."""
     scope = record["scope"]
     return (
         record["result"] == "pass"
+        and record["finished"] is not None
         and record["commit"] is not None
         and scope is not None
         and scope["coverage"] == "all"
@@ -472,8 +474,6 @@ def _clean_passes(root: str, repo: str, tier: str) -> list[tuple[datetime, str, 
                     and started is not None
                     and record["repo"] == repo
                     and record["tier"] == tier
-                    # The result of ``last`` has the time of the end.
-                    and record["finished"] is not None
                     and is_clean_pass(record)
                 ):
                     found.append((started, name, record))

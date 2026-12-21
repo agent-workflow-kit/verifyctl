@@ -231,3 +231,24 @@ step first and then signal the group, accepting a theoretical pid reuse; the mac
   `prune` and `last` never act on a document they only half understand. Until the tree lock
   exists (#14), every `incomplete` record counts as running and is kept.
 - The hardened recipe needs a `live` regression test with marker programs, as in G1 to G3.
+- `run` (`run.py`) composes the modules and decides only order and outcome. A result is
+  decided in one place, after the steps: `pass` needs a step that ran, every step `pass`, no
+  signal and no selected package without the tier. A signal is counted for the whole command
+  (before the first step too, with a second one aborting at once until the first step starts);
+  SIGTERM and SIGHUP end any command as SIGINT does. A signal that arrives after a step started
+  gives `fail`, `interrupted`, also when the last step passed. One before the first step is an
+  `interrupted` error; if the run directory exists by then, its record ends as `fail`,
+  `interrupted` with every step `not_run`. After the run directory exists a second signal never
+  aborts: the record always ends as `fail`, `interrupted`, not `incomplete`.
+- The result is final once its record is written. Signals are read after the tree check and
+  just before that write; a later one is counted but changes nothing. `run` keeps its handlers
+  until stdout and `--output` have been written (`Outcome.release`), so stdout, `--output`, the
+  record and the exit code always agree. A failed progress write of the record between steps is
+  a warning: every step still runs, and only the final write decides (its failure is exit 1,
+  never `pass`). `--output` is checked before any step runs: a parent directory that is missing
+  or not a directory is a `usage` error.
+- A step log that cannot be written is a warning on stderr: the step keeps its status and its
+  `log` is null. A tree whose state after the last step cannot be read counts as
+  `changed_during_run`, so a clean pass never rests on a check that could not be made. A step
+  whose `dir` no longer resolves inside the tree when it starts is `error` and is not run.
+  Why a step is `error` goes to stderr, as the result has no field for it.

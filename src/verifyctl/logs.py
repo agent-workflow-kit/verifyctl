@@ -354,7 +354,7 @@ class StepLog:
         its path, for the result). Nothing that is already there is written to or followed; a
         failed write leaves no file and raises ``internal``.
 
-        TODO(#13): call this when a step ends, and decide what a failed write does to the run.
+        ``run`` calls this when a step ends; a failed write is a warning, the step keeps its status.
         """
         data, truncated = self.render()
         path = os.path.join(directory, name)

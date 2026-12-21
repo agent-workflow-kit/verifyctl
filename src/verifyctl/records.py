@@ -57,7 +57,7 @@ def state_key(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8", "surrogateescape")).hexdigest()[:16]
 
 
-def _timestamp(now: datetime) -> str:
+def timestamp(now: datetime) -> str:
     return now.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
@@ -128,7 +128,7 @@ def _replace(directory_fd: int | None, name: str, data: bytes) -> None:
 class RunDir:
     """The directory of one run. Step logs and the changed-file list go in ``fd``/``path``.
 
-    TODO(#13): write ``changed-files`` here, after the first ``write``.
+    ``run`` writes ``changed-files`` here before the first ``write``.
     """
 
     run_id: str
@@ -168,6 +168,11 @@ class RunDir:
 
 def _suffix() -> str:
     return "".join(secrets.choice(_ALPHABET) for _ in range(6))
+
+
+def new_run_id(now: datetime) -> str:
+    """A run id for a run that is not recorded (it starts no step)."""
+    return f"{now.astimezone(UTC).strftime(_ID_TIME)}-{_suffix()}"
 
 
 def create_run(
@@ -237,7 +242,7 @@ def log_run(root: str | os.PathLike[str], result: Mapping[str, Any], now: dateti
     """The line of a finished, recorded run (schemas/log.json)."""
     steps = result["steps"]
     entry = {
-        "ts": _timestamp(now),
+        "ts": timestamp(now),
         "event": "run",
         **{k: result[k] for k in ("run_id", "repo", "tier", "result", "reason", "commit")},
         "coverage": result["scope"]["coverage"],
@@ -249,7 +254,7 @@ def log_run(root: str | os.PathLike[str], result: Mapping[str, Any], now: dateti
 
 
 def log_prune(root: str | os.PathLike[str], removed: int, now: datetime) -> None:
-    _append(root, {"ts": _timestamp(now), "event": "prune", "removed": removed})
+    _append(root, {"ts": timestamp(now), "event": "prune", "removed": removed})
 
 
 # --- reading and pruning ---
@@ -551,7 +556,7 @@ def prune(
 def prune_after_run(
     root: str | os.PathLike[str], repo: str, retention_s: float, now: datetime
 ) -> None:
-    """Remove the repo's expired runs when a run finishes. TODO(#13): call it after ``log_run``.
+    """Remove the repo's expired runs when a run finishes; ``run`` calls it after ``log_run``.
 
     Never an error: the run has its result, whatever becomes of old ones.
     """
@@ -568,9 +573,13 @@ def clear_output(path: str) -> None:
     """Remove what an earlier run left at ``--output FILE``, so it is not read as this run's.
     Anything but a file or a link there, or that cannot be removed, is a usage error.
 
-    TODO(#13): call this as soon as the command line is accepted, and ``write_output`` with
-    the result or the error envelope.
+    ``run`` calls this as soon as the command line is accepted, and ``write_output`` with the
+    result or the error envelope.
     """
+    parent = os.path.dirname(path) or "."
+    if not os.path.isdir(parent):
+        # Found now, not after the steps ran and the result could no longer be delivered.
+        raise VerifyctlError(ErrorCode.USAGE, f"--output directory does not exist: {parent}")
     try:
         mode = os.lstat(path).st_mode
         if not (stat.S_ISREG(mode) or stat.S_ISLNK(mode)):

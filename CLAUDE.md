@@ -33,6 +33,7 @@ it on Python 3.12 and 3.13; `uv sync --python 3.12` switches the local environme
 | `describe` | `validate` and `show-declaration` |
 | `statedir`, `logs` | private state directories, one step's cleaned and masked log |
 | `records`, `recordschema` | run directories, `record.json`, `log.jsonl`, `prune`, clean-pass lookup (`last`), `--output` |
+| `run` | the `run` command: composes the modules above |
 | `lock` | not written yet |
 
 ## Tests

@@ -45,8 +45,8 @@ class Selection:
     steps: tuple[PlannedStep, ...]  # in run order
     missing: tuple[str, ...]  # selected packages without the tier
     unverified: Unverified | None
-    # TODO(#13): a run that did not reach every step is "partial" whatever this says.
-    coverage: str  # "all" or "partial"
+    # "all" or "partial". ``run`` reports "partial" for a run that did not reach every step.
+    coverage: str
     uncovered: tuple[str, ...]  # packages ``auto`` selects and this selection does not
     uncovered_repo_wide: bool
 

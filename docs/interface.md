@@ -275,8 +275,20 @@ expired runs when it finishes. Schema: [`schemas/cli/prune.json`](../schemas/cli
 | `--tree PATH` | operate on the working tree containing `PATH` instead of the current directory |
 | `--verbose`, `--quiet` | more or less human output on stderr |
 | `--version` | print the version |
+| `--help`, `-h` | print help |
 
 `--dry-run` exists on `run` and `prune`. There is no `--yes` (nothing asks for confirmation).
+
+The global flags other than `--version` work before and after the command; `--version` only
+before it. `--version` with a command is a usage error. `--help` prints help and exits 0 at once,
+without running or checking the rest of the command line.
+
+A usage error: a flag name cut short; an empty value; a flag that takes one value
+given twice (`--scope` is the only one to repeat); `--verbose` with `--quiet`; a `--config`
+that is a directory. An argument that is not understood is never ignored.
+
+On an unexpected error `--verbose` adds a traceback that has the frames and the exception type
+names, without any exception message (it can hold a config value or file content).
 
 ## Working tree
 
@@ -481,6 +493,10 @@ stdout ([`schemas/cli/error.json`](../schemas/cli/error.json)):
 ```json
 {"error": {"code": "refused", "reason": "busy", "message": "another run holds this tree"}}
 ```
+
+A command that cannot write its output (a closed pipe or stdout, a full disk), or is interrupted
+while writing it, exits 1. A character that stdout or stderr cannot encode is printed as `?`;
+`--json` output is ASCII.
 
 A `fail` or `not_declared` outcome is a result, not an error: the result object is printed, with
 no envelope.

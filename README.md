@@ -20,7 +20,7 @@ Pre-1.0. Implemented: `run` (with records, logs, `--output` and `--dry-run`), `v
 
 ## Install
 
-Requirements: Python 3.12 or newer (CI tests 3.12 and 3.13) and git 2.34 or newer. Linux is the
+Requirements: Python 3.12 or newer and git 2.34 or newer. Linux is the
 tested platform; macOS and WSL are checked by hand; Windows without WSL is not supported.
 
 ```sh
@@ -28,8 +28,8 @@ uv tool install git+https://github.com/agent-workflow-kit/verifyctl
 verifyctl --version
 ```
 
-The Python dependencies are `pydantic` and `pyyaml`. Without `uv`, `pipx install
-git+https://github.com/agent-workflow-kit/verifyctl` works the same way.
+The Python dependencies are `pydantic` and `pyyaml`. Any installer that takes a git URL should
+also work, but only `uv tool install` has been tested.
 
 ## The opt-in model
 
@@ -37,7 +37,9 @@ git+https://github.com/agent-workflow-kit/verifyctl` works the same way.
 permissions. It is not a sandbox. So by default it runs **nothing**:
 
 - A `.verifyctl.yaml` committed in a repository is used only if **your user config enables that
-  repository**. A repository cannot enable itself, and no flag or environment variable can.
+  repository**. A repository cannot enable itself. Whoever chooses the config file (`--config`,
+  `XDG_CONFIG_HOME`, or `HOME` when `XDG_CONFIG_HOME` is unset or relative) chooses what is
+  enabled; no other flag, environment variable, default or repository file can enable one.
 - A declaration written in your own user config needs no enable: it is yours.
 - There is no built-in, guessed or detected command.
 
@@ -109,9 +111,10 @@ output (schemas are in [`schemas/cli/`](schemas/cli/)).
 `.verifyctl.yaml` at the root of the working tree. A step is an argv array, never a shell string
 and never templated; a step that needs a shell names one (`[sh, -c, "..."]`). A tier never
 includes the other, and steps run in order. Optional per step: `name`, `dir` (relative to the tree
-root) and `timeout`.
+root; it must exist, or the declaration is invalid) and `timeout`.
 
-Single package ([`examples/single-package.verifyctl.yaml`](examples/single-package.verifyctl.yaml)):
+Single package ([`examples/single-package.verifyctl.yaml`](examples/single-package.verifyctl.yaml);
+abridged here, see the file for the full version):
 
 ```yaml
 version: 1
@@ -125,7 +128,8 @@ full:
 ```
 
 Multiple packages ([`examples/multi-package.verifyctl.yaml`](examples/multi-package.verifyctl.yaml)):
-each package has `paths`, optional `depends_on` and its own tiers; top-level steps are repo-wide.
+each package has `paths`, optional `depends_on` and its own tiers; top-level steps are repo-wide
+(abridged here, see the file for the full version).
 
 ```yaml
 version: 1
@@ -144,8 +148,23 @@ packages:
       - run: [uv, run, ruff, check, services/api]
 ```
 
+The linked multi-package example file also declares a `web/` package, which needs a `web/`
+directory; adapt or remove that package.
+
 An empty list (`lite: []`) says there is deliberately nothing to run; a missing tier says nothing
 and is reported (`tier_missing`).
+
+## Commands
+
+| Command | Flags besides `--json`, `--verbose`, `--quiet`, `--config PATH`, `--tree PATH` |
+|---|---|
+| `run` | `--tier lite\|full` (required), `--base REF`, `--scope auto\|all\|PACKAGE`, `--wait DURATION`, `--output FILE`, `--dry-run` |
+| `validate` | none |
+| `show-declaration` | none |
+| `last` | `--tier lite\|full` (required), `--any-branch`, `--repo ID` |
+| `prune` | `--older-than DURATION`, `--dry-run` |
+
+[`docs/interface.md`](docs/interface.md) is the full reference.
 
 ## Tiers and scope
 
@@ -218,7 +237,8 @@ failed.
 ## Calling verifyctl from a tool
 
 - Set your own timeout above the step timeouts, and stop `verifyctl` with SIGTERM, never SIGKILL:
-  it then stops the running step and records `interrupted`.
+  it then stops the running step and records `interrupted`. A second signal sends SIGKILL at
+  once. SIGKILL of `verifyctl` leaves the current step running and writes no `--output` file.
 - Use `--json` (or `--output FILE`, outside the working tree) and read `result` and `reason`.
 - Do not run it on third-party or tainted trees (see [the opt-in model](#the-opt-in-model)).
 
@@ -235,7 +255,9 @@ log.jsonl                                one line per recorded run or prune
 ```
 
 Step logs have terminal escapes and control characters removed and known secret shapes (and the
-values of `mask_env` variables) replaced by `[masked]`; masking is a safeguard, not a guarantee.
+values of `mask_env` variables) replaced by `[masked]`. A `mask_env` value shorter than 8
+characters is not masked. Masking is a safeguard, not a guarantee; the Masking section of
+[`docs/interface.md`](docs/interface.md#masking) lists the known gaps.
 `verifyctl prune` removes runs older than `retention`, always keeping the newest clean pass of each
 repo and tier, and a `run` prunes its own repo's expired runs when it finishes.
 
@@ -243,9 +265,26 @@ repo and tier, and a `run` prunes its own repo's expired runs when it finishes.
 
 `verifyctl` protects against accidents, not against a caller that sets out to fake a result. It
 runs no declared code unless you enabled the repository, never uses a shell unless a step names
-one, runs each step in its own session with a timeout (and stops anything it left behind), gives
-steps no stdin, strips git environment variables, and never signals a process it did not start.
-It does not sandbox: a step has your permissions.
+one, gives steps no stdin, strips git environment variables, and never signals a process it did
+not start. It does not sandbox: a step has your permissions.
+
+Each step runs in its own session with a timeout, and what stays in that session is stopped. Not
+stopped: a process that starts a session of its own. SIGKILL of `verifyctl` leaves the current
+step running. Without `/proc` (macOS) only the step's first process group is stopped.
+
+Records, `last` and `log.jsonl` can be edited by any process of the same user, and nothing guards
+against forgery, so a clean pass is evidence of an honest run, not proof. A process allowed to run
+commands can skip `verifyctl` or edit its config.
+
+## Environment
+
+A step inherits the caller's environment, minus the variables named in `drop_env` and the `GIT_*`
+variables that steer git (`GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE` and the like; the list is
+in [`docs/interface.md`](docs/interface.md#step-environment)), plus `VERIFYCTL_RUN_ID`,
+`VERIFYCTL_TIER`, `VERIFYCTL_TREE`, `VERIFYCTL_PACKAGE`, `VERIFYCTL_PACKAGES`, `VERIFYCTL_BASE`
+and `VERIFYCTL_CHANGED_FILES`. Any secret in the caller's environment is visible to every step.
+`verifyctl` itself reads `XDG_CONFIG_HOME`, `XDG_STATE_HOME` and `HOME` to find its config and
+state.
 
 ## Documentation
 

@@ -14,7 +14,7 @@ prerequisite is missing is skipped with the reason (`-rs`).
 | Nothing a repository names runs (hooks, `core.hooksPath`, fsmonitor, textconv, external diff, filters, pager, ssh and so on) and the index is untouched, through `validate`, `show-declaration`, `run`, `run --dry-run` and `last` | `test_nothing_the_repository_names_runs` |
 | The same with git 2.54+ config-based hooks (`hook.<name>.event` and `.command`) | `test_nothing_runs_for_config_based_hooks` (needs git 2.54) |
 | A reftable repository: unborn it passes with a null `commit`; with a commit it passes | `test_a_reftable_repository_works` (needs git 2.45) |
-| A hung step, its children, a child that ignores SIGTERM (and its sleep) are gone after the timeout; a child that handles SIGTERM saw it first | `test_a_hung_step_and_its_children_are_gone_after_the_timeout` |
+| A hung step, its children, a child that ignores SIGTERM (and its sleep) are gone after the timeout; a child that handles SIGTERM was sent it (and was then gone) | `test_a_hung_step_and_its_children_are_gone_after_the_timeout` |
 | A step process in another process group of the same session is gone after the timeout | `test_a_step_process_in_another_process_group_is_gone_after_the_timeout` |
 | The same as the hung step after SIGTERM or SIGINT to `verifyctl`, which records `interrupted` | `test_a_signal_leaves_no_step_process_behind` |
 | After SIGKILL of `verifyctl` alone, only the step's own process dies (parent-death SIGTERM); what it started stays running, orphaned. Lock behaviour is not tested yet (TODO #14) | `test_a_killed_verifyctl_leaves_what_its_step_started_running_until_it_is_killed` |

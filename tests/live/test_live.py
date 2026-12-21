@@ -284,7 +284,7 @@ def test_a_hung_step_and_its_children_are_gone_after_the_timeout(
     document = json.loads(child.stdout.read())
     assert [step["status"] for step in document["steps"]] == ["timeout"]
     assert_all_gone(found)
-    assert (pids / "term-seen").exists()  # TERM came first; the stubborn one needed KILL
+    assert (pids / "term-seen").exists()  # TERM was delivered to the handler (not proof of order before KILL)
 
 
 @needs_proc
@@ -341,7 +341,11 @@ def test_a_killed_verifyctl_leaves_what_its_step_started_running_until_it_is_kil
     found = recorded(pids, tracker)
     os.kill(child.pid, signal.SIGKILL)  # only verifyctl, not its group
     assert child.wait(timeout=30) != 0
-    time.sleep(0.5)
+    step_pid, step_start = found["step"]
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline and not gone(step_pid, step_start):
+        time.sleep(0.05)
+    assert gone(step_pid, step_start), "the step process outlived its dead parent"
     survivors = {n: v for n, v in found.items() if n != "step"}
     assert [n for n, (pid, st) in survivors.items() if gone(pid, st)] == []
     for pid, started in found.values():

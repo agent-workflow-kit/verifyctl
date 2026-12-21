@@ -58,7 +58,10 @@ def _exists(root: str, path: str) -> bool:
     """Whether ``path`` exists in the tree. A symlink that leads out of the tree is not
     followed, so that this is no oracle for the host; the last component is never followed."""
     parent, name = os.path.split(os.path.join(root, path))
-    real = os.path.realpath(parent)
+    try:
+        real = tree.real_path(parent)
+    except OSError:  # a loop, or a chain too long to follow
+        return False
     if os.path.commonpath((real, root)) != root:
         return False
     return os.path.lexists(os.path.join(real, name))

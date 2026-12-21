@@ -91,6 +91,8 @@ class HardGit:
     ) -> None:
         if not os.path.isabs(git_bin) or not _is_executable(git_bin):
             raise _unavailable(f"git is not an executable file at an absolute path: {git_bin!r}")
+        if not os.path.isabs(home):
+            home = "/"  # git would resolve a relative one from the tree: the repository's files
         self._gateway = gateway
         self._git_bin = git_bin
         self._timeout = timeout
@@ -110,6 +112,10 @@ class HardGit:
             "GIT_SSH_VARIANT": "ssh",
             "GIT_OPTIONAL_LOCKS": "0",
         }
+        # What git reads when the setting is absent. Set here, the repository's own
+        # ``core.excludesFile`` cannot name a FIFO or a device that would block the command.
+        ignore = os.path.join(home, ".config", "git", "ignore")
+        self._excludes_override = f"core.excludesFile={ignore}"
         self._check_version()
 
     @classmethod
@@ -141,7 +147,7 @@ class HardGit:
     ) -> Completed:
         """One hardened git call. Only this module uses it."""
         argv = [self._git_bin, "--no-pager"]
-        for override in _OVERRIDES:
+        for override in (*_OVERRIDES, self._excludes_override):
             argv += ("-c", override)
         env = dict(self._env)
         if blank:
@@ -295,6 +301,14 @@ class RepoGit:
         self, file: str, *args: str, location: tuple[str, ...] | None = None
     ) -> bytes | None:
         """The output of ``config --file``; ``None`` when the key is not set."""
+        # ``git config --file`` exits 1, "not set", for a file it cannot read: an unreadable
+        # config would then give no origin and no ``core.worktree``.
+        try:
+            _open_regular(file).close()
+        except FileNotFoundError:
+            pass  # no such file has no keys
+        except OSError as error:
+            raise _internal(f"git config cannot read {file!r}: {error.strerror}") from None
         command = ("config", "--file", file, *args)
         done = self._git.run([*(location or self._location), *command], cwd=self.root)
         if done.returncode == 1:
@@ -407,7 +421,20 @@ class RepoGit:
     def ls_files(self) -> bytes:
         return self._output("ls-files", "-s", "-z")
 
+    def _check_exclude_file(self) -> None:
+        """``info/exclude`` is read by ``status``: a FIFO or a device there would block it."""
+        file = os.path.join(self._common_dir, "info", "exclude")
+        try:
+            plain = stat.S_ISREG(os.stat(file).st_mode)
+        except FileNotFoundError:
+            return
+        except OSError as error:
+            raise _internal(f"info/exclude cannot be checked: {error.strerror}") from None
+        if not plain:
+            raise _internal("info/exclude is not a regular file")
+
     def status(self) -> bytes:
+        self._check_exclude_file()
         done = self._read(
             "status",
             "--porcelain=v2",

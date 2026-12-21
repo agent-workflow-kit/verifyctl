@@ -265,7 +265,8 @@ repository config defines a `filter.<name>`; see [Changed files](#changed-files)
 - `tier_missing`, for each tier: a package does not declare it, or, with no packages, it is not
   declared.
 - `path_missing`: a symlink in the path that leads out of the working tree is not followed, so the
-  path counts as missing; the last component is not followed either.
+  path counts as missing; the last component is not followed either. So does a path through a
+  symlink loop or a chain too long to follow.
 - `dependency_cycle` names every package of one cycle.
 - `remote_entry_shadowed`: the repo id is a `local/` one and `repos:` also has an entry for the id
   of `origin`.
@@ -392,6 +393,16 @@ index is not written. Git 2.34 or newer is required. Git is the absolute `git_bi
 first one found on an absolute `PATH` entry. Each git call is limited to 300 seconds; one that
 exceeds it, or fails unexpectedly, is an `internal` error.
 
+A repository file that git or `verifyctl` must read and cannot is an `internal` error in every
+command, never "not set": a `config` that cannot be read (mode 000, say), and an `info/exclude`
+that is not a regular file (a FIFO or a device would block `git status`). The repository's own
+`core.excludesFile` is not used: the setting is fixed to `$HOME/.config/git/ignore`, which is what
+git reads when it is absent (a relative or unset `HOME` gives `/.config/git/ignore`, so that the
+tree cannot supply it). A path named by a file of the repository (the `.git` pointer, `commondir`,
+`gitdir`, `core.worktree`, an include path) that the system cannot resolve, as with a symlink
+loop or a chain of thousands of links, is `not_a_work_tree` for a pointer and counts as
+"outside" everywhere else; it never ends the command with an unexpected error.
+
 These are the only commands run (each with the recipe's options; `<REF>` is the caller's
 `--base` text):
 
@@ -474,6 +485,9 @@ Limits of detection:
   commands cannot tell it from a removed one. Such a checkout is always `dirty`.
 - A file marked `assume-unchanged` or `skip-worktree` is not looked at.
 - The user's global git config is not read; the default `~/.config/git/ignore` still applies.
+  An ignore file named by the repository (`core.excludesFile`) is not used. A `.gitignore` that is
+  a FIFO (or any file git blocks on) in the tree still holds `git status` until the 300 second
+  limit, and ends the command as `internal`: `verifyctl` does not walk the tree to find it.
 
 The paths are written to a file, never put in argv: each path relative to the tree root,
 terminated by a NUL byte, sorted by bytes. Steps get its location in

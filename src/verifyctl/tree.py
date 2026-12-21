@@ -6,6 +6,8 @@ result is passed to every command as ``--git-dir`` and ``--work-tree``.
 
 from __future__ import annotations
 
+import contextlib
+import errno
 import os
 import re
 import stat
@@ -38,6 +40,24 @@ class WorkTree:
 
     def git(self, git: HardGit) -> RepoGit:
         return git.at(self.git_dir, self.root, self.common_dir)
+
+
+def real_path(path: str) -> str:
+    """``os.path.realpath``, except that a symlink chain it cannot follow is an ``OSError``.
+
+    The kernel resolves the path first (``ELOOP`` past 40 links): Python's ``realpath`` follows a
+    chain by recursion, so a repository with a long one would end the command with a
+    ``RecursionError``, and past a loop it would collapse the rest of the path as text.
+    """
+    try:
+        os.stat(path)
+    except OSError as error:
+        if error.errno in (errno.ELOOP, errno.ENAMETOOLONG):
+            raise
+    try:
+        return os.path.realpath(path)
+    except RecursionError:
+        raise OSError(errno.ELOOP, os.strerror(errno.ELOOP)) from None
 
 
 def _owner(path: str) -> int:
@@ -77,7 +97,7 @@ def _find_root(start: str) -> str:
     if "\0" in start or not os.path.exists(start):
         raise VerifyctlError(ErrorCode.USAGE, f"no such file or directory: {start!r}")
     try:
-        current = os.path.realpath(start)
+        current = real_path(start)
     except OSError as e:  # a relative start in a deleted current directory
         raise _not_a_tree(f"cannot resolve {start!r}: {e.strerror}") from None
     if not os.path.isdir(current):
@@ -115,7 +135,11 @@ def _read_path(file: str) -> str:
 
 
 def _resolve(base: str, path: str) -> str:
-    return os.path.realpath(os.path.join(base, path))
+    """The real path of ``path`` (from a file of the repository) below ``base``."""
+    try:
+        return real_path(os.path.join(base, path))
+    except OSError as error:
+        raise _not_a_tree(f"cannot resolve a path of the repository: {error.strerror}") from None
 
 
 def locate(start: str, git: HardGit, *, owner_of: Callable[[str], int] = _owner) -> WorkTree:
@@ -233,7 +257,11 @@ def clone_common_dir(
         if error.code in no_tree:
             return None
         raise
-    return found.common_dir if found.root == os.path.realpath(clone) else None
+    try:
+        same = found.root == real_path(clone)
+    except OSError:
+        return None
+    return found.common_dir if same else None
 
 
 def _inside(path: str, directory: str) -> bool:
@@ -252,10 +280,10 @@ def _linked_roots(common_dir: str) -> list[str]:
         entry = os.path.join(worktrees, name)
         try:
             dot_git = _read_path(os.path.join(entry, "gitdir"))
+            if os.path.basename(dot_git) == ".git":
+                roots.append(_resolve(entry, os.path.dirname(dot_git)))
         except VerifyctlError:
             continue
-        if os.path.basename(dot_git) == ".git":
-            roots.append(_resolve(entry, os.path.dirname(dot_git)))
     return roots
 
 
@@ -267,7 +295,8 @@ def _checkouts(tree: WorkTree, repo: RepoGit) -> list[str]:
     else:
         main = repo.worktree_setting(tree.common_dir)
         if main is not None:
-            checkouts.append(_resolve(tree.common_dir, main))
+            with contextlib.suppress(VerifyctlError):  # one that cannot be resolved names none
+                checkouts.append(_resolve(tree.common_dir, main))
     return checkouts
 
 
@@ -278,12 +307,15 @@ def _branch_controlled(file: str, common_dir: str, checkouts: list[str]) -> bool
     name, with only the directory holding it resolved: a symlink in a tree counts however the
     tree was reached. ``file`` is not normalised, as ``..`` after a symlink is not lexical.
     """
-    paths = [os.path.realpath(file)]
-    while (parent := os.path.dirname(file)) != file:
-        name = os.path.basename(file)
-        if name not in ("", ".", ".."):
-            paths.append(os.path.join(os.path.realpath(parent), name))
-        file = parent
+    try:
+        paths = [real_path(file)]
+        while (parent := os.path.dirname(file)) != file:
+            name = os.path.basename(file)
+            if name not in ("", ".", ".."):
+                paths.append(os.path.join(real_path(parent), name))
+            file = parent
+    except OSError:
+        return True  # what cannot be resolved cannot be shown to be out of a branch's reach
     return any(
         # what holds the common dir holds more than a branch's files
         not _inside(path, common_dir)

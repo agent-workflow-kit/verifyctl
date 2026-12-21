@@ -199,6 +199,51 @@ step first and then signal the group, accepting a theoretical pid reuse; the mac
   narrows an enable to one clone.
 - `log.jsonl` and records can be edited by any process of the same user.
 
+## Security pass
+
+Issue #16. An end-to-end read of how input that a repository, a file name, a ref, a symlink, step
+output or the environment controls reaches argv, environment, paths, logs, JSON and terminal
+output, with probes that used real git and real processes in scratch directories with a private
+`HOME`. The threat model is unchanged: accidents, not a cheating agent (Settled inputs). Severity
+is for that model. Regression tests are in `tests/test_security.py` unless a row names another.
+
+### Fixed
+
+| # | Finding | Severity | Fix |
+|---|---|---|---|
+| S1 | A `.git/config` that git cannot read (mode 000) made `git config --file` exit 1, which was read as "not set": `show-declaration` gave exit 10 with `repo` null and `reason` `not_enabled`, where `validate` and `run` gave exit 1 (issue #16, from #8). | Low: failed closed, but the answer looked like "not enabled". | Every `config --file` read opens the file first: an unreadable one is `internal` (exit 1) in every command, a missing one is "not set". The exit code of `show-declaration` for this case changes from 10 to 1; the two others are unchanged. |
+| S2 | A symlink chain of a few thousand links, in a path a repository supplies (the `.git` pointer, `commondir`, `gitdir`, `core.worktree`, an include path, a declared package path), made Python's `realpath` recurse until `RecursionError`: any command, also in a repository that is not enabled, ended with an unexpected-error exit. | Low: availability only. | `tree.real_path` lets the kernel resolve the path first (`ELOOP`) and turns a `RecursionError` into an `OSError`. A pointer that cannot be resolved is `not_a_work_tree`; an include file that cannot be resolved counts as branch-controlled (no id); a declared path that cannot be resolved is `path_missing`. |
+| S3 | `core.excludesFile` in the repository's config, or `.git/info/exclude`, naming a FIFO or a device blocked `git status` until the 300 second limit, on every call. | Medium: a hang, in any repository, enabled or not. | `core.excludesFile` is set to `$HOME/.config/git/ignore` on every call (git's own default, so the user's ignore file still applies). `info/exclude` that is not a regular file is `internal`, checked before `status` runs. |
+| S4 | A relative `HOME` made git's default ignore file a path below the tree root, a file the repository supplies. | Low: `HOME` is the caller's. | A `HOME` that is not absolute is read as `/` for git. |
+
+### Confirmed with tests, no change
+
+| Area | Result |
+|---|---|
+| Opt-in, end to end | In a repository that is not enabled, `run`, `run --dry-run`, `show-declaration`, `last` and `prune` read nothing of the committed file but its name and run no declared step; no hook, filter, fsmonitor, pager or textconv of an armed repository ran in any command, also with a FIFO named `.verifyctl.yaml`. |
+| File names | Newline, leading dash, non-UTF-8, escape sequences, bidirectional controls, shell metacharacters and 250-byte names reach a step only as exact bytes in the NUL-separated changed-files file, never in argv or the environment; JSON stays ASCII and valid; no human output (stdout or stderr) holds an escape or a bidirectional control. A declared path that starts with `-` selects its package. |
+| `dir` confinement | `..`, absolute paths, `.git` in any case, a symlink out of the tree, a symlink to `.git`, a file, a missing directory and a symlink loop are `invalid_declaration`; a step that replaces a later step's `dir` by a symlink out of the tree makes that step `error`, and nothing runs outside. |
+| Argument and environment passing | git gets an environment built from scratch and `-c` overrides on every call; steps get argv exactly as declared (no shell, no substitution), the caller's environment minus `drop_env` and git's repository variables, and `PATH` reduced to absolute entries. `--base` is passed after `--end-of-options`. |
+| State directory | Created and checked one level at a time with `O_NOFOLLOW`, owner and mode checks; logs, records and the lock file are 0600 and created with `O_EXCL` or `O_NOFOLLOW`; a pre-planted symlink, FIFO, directory or hard link is refused (`test_statedir.py`, `test_lock.py`). |
+| Config includes, worktree config, attributes | `include.path`, `includeIf`, `config.worktree`, `core.attributesFile`, `.gitattributes` and `info/attributes` filters, a planted `core.worktree` and a hostile submodule run nothing (`test_hardgit.py`); a filter named in `.gitattributes` is reported by `validate` (`filters_blanked`). |
+| Shallow and partial clones | Only `--base HEAD` works in a shallow clone (D25); a partial clone runs no promisor remote (`test_hardgit.py`). |
+| Decide, load, run | The decision is made before the lock and the file is read after it, with `O_NOFOLLOW` and a regular-file check, so the file that is read is never one that was not decided on: a file that vanishes or is swapped for a link or FIFO in between is `invalid_declaration`. The declaration is parsed once and steps run from memory, so a step that edits it changes nothing of this run. A step's `dir` is resolved again when the step starts. |
+| Log content | Output is cleaned and masked in memory before anything is written; the buffer is bounded; the log name holds only the position and the validated step name. The gaps in Masking stay as documented. |
+
+### Accepted, with the reason
+
+| # | Finding | Severity | Reason |
+|---|---|---|---|
+| A1 | A step that calls `setsid` leaves the session and so escapes the group stop and the stale-step check (from #14). A second suite can start beside it. | Low | Closing it would take something every descendant inherits. Keeping the lock file descriptor open in steps would make any daemon a permanent holder of the tree's lock, and `busy` forever is worse than the accident this guards (a harness timeout that kills `verifyctl` and leaves the session). Spike P6. |
+| A2 | A process of the same user can rewrite or clear the lock entry (from #14). | Low | An entry is parsed strictly and discarded when malformed; it is only ever compared with `/proc` and never makes `verifyctl` signal anything. A crafted valid entry for a live session can only make a run refuse (`stale_step`) and one that clears it removes the refusal. Anyone who can write the state directory can run commands as the user anyway. |
+| A3 | A `.gitignore` (or any other ignore or attributes file inside the tree) that is a FIFO holds `git status` until the 300 second limit, then ends the command as `internal`. | Low | Only an untracked FIFO can do it, which git cannot deliver; finding every such file needs a walk of the tree. It fails closed and a second signal ends the wait. Documented in Changed files. |
+| A4 | `validate` parses the committed file of a repository that is not enabled (to warn about it). | Low | Documented behaviour: it is read with the strict loader and its size, depth and event limits, as a regular file without following a link, and only checked, never run; `run`, `show-declaration`, `last` and `prune` do not read it. |
+| A5 | User config is not checked for owner or mode. | Info | It selects commands, so a user who lets others write it has the same exposure as with a shell startup file. A mode check would also refuse the common group-writable umask. The config is outside the repository, so a repository cannot touch it. |
+| A6 | `signal_group` reads the session's groups from `/proc` and signals them a moment later; a group that empties in that gap and whose number is reused by an unrelated process could be signalled. | Info | The step's first process is unreaped, so the session id cannot be reused, and a process group lies within one session: only a group of that session can be named, and it is looked up just before the signal. The window is the time between two system calls. |
+| A7 | A hostile `.gitignore` can hide an untracked file from change detection. | Info | Ignored files are not changes by specification, and a tracked file cannot be hidden this way (only `assume-unchanged` can, a stated limit). |
+
+The residual risks listed above were each confirmed as stated.
+
 ## Implementation notes
 
 - Dependencies: `pyyaml` (config and declarations) and `pydantic` (validation), as the design

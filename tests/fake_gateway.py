@@ -8,8 +8,9 @@ strings. Whether the program and the directory exist is scripted, not checked.
 from __future__ import annotations
 
 import io
+import os
 import signal
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import IO
@@ -23,6 +24,18 @@ class FakeResult:
     stderr: bytes = b""
     returncode: int = 0
     running: bool = False  # True: it does not end until it is killed
+    leftovers: bool = False  # True: it leaves processes behind in its session
+    stopped_by: Collection[int] = (signal.SIGKILL,)  # what ends them; () for nothing
+
+
+def _pipe(data: bytes) -> IO[bytes]:
+    """A real pipe holding ``data``, closed for writing: the step runner polls a descriptor."""
+    read_end, write_end = os.pipe()
+    with os.fdopen(write_end, "wb", buffering=0) as writer:
+        os.set_blocking(write_end, False)
+        if data and writer.write(data) != len(data):
+            raise ValueError("scripted output does not fit in a pipe")
+    return os.fdopen(read_end, "rb")
 
 
 class FakeChild:
@@ -30,12 +43,16 @@ class FakeChild:
         self.pid = pid
         self.new_session = spec.new_session
         joined = result.stderr if spec.stderr is Stderr.STDOUT else b""
-        self.stdout: IO[bytes] | None = io.BytesIO(result.stdout + joined)
+        data = result.stdout + joined
+        self.stdout: IO[bytes] | None = _pipe(data) if spec.new_session else io.BytesIO(data)
         self.stderr: IO[bytes] | None = (
             io.BytesIO(result.stderr) if spec.stderr is Stderr.PIPE else None
         )
         self.signals: list[int] = []
         self.lost = False
+        self.blind = False
+        self._leftovers = result.leftovers
+        self._stopped_by = result.stopped_by
         self.reaped = False
         self._code = None if result.running else result.returncode
 
@@ -45,7 +62,7 @@ class FakeChild:
     def group_alive(self) -> bool:
         if not self.new_session:
             raise ValueError("child has no process group of its own")
-        return not self.reaped and self._code is None
+        return not self.reaped and (self._code is None or self._leftovers)
 
     def poll(self) -> int | None:
         self.reaped = self._code is not None
@@ -65,6 +82,8 @@ class FakeChild:
             raise ValueError("child has no process group of its own")
         if not self.reaped:
             self.signals.append(sig)
+            if sig in self._stopped_by:
+                self._leftovers = False
             if sig == signal.SIGKILL and self._code is None:
                 self._code = -sig
 

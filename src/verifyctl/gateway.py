@@ -3,6 +3,12 @@
 No other module spawns or signals a process (``tests/test_import_boundary.py``). Commands are
 argv sequences, never a shell string, a child's environment is always given explicitly, and its
 standard input is always ``/dev/null``. Tests substitute ``tests/fake_gateway.py``.
+
+A ``new_session`` child is stopped and checked as its whole session, so that a process group made
+inside it (``setpgid``, as ``timeout`` and ``set -m`` do) is covered. While the child is unreaped
+its pid is reserved as the session id, so the members can only be its descendants. A process
+group lies within one session, so signalling the group of a member reaches no other session.
+Reading the session needs ``/proc``; without it only the child's own group is known.
 """
 
 from __future__ import annotations
@@ -72,15 +78,18 @@ class Child(Protocol):
     stderr: IO[bytes] | None
     # Something else reaped the child: its exit status is unknown and must not be trusted.
     lost: bool
+    # ``group_alive`` had no usable ``/proc`` to look in, so its ``True`` says nothing.
+    blind: bool
 
     def start_time(self) -> int | None:
         """The start time from ``/proc`` (clock ticks after boot); ``None`` if unknown."""
         ...
 
     def group_alive(self) -> bool:
-        """Whether a process of a ``new_session`` child's group still runs (a zombie does not).
+        """Whether a process of a ``new_session`` child's session still runs.
 
-        ``False`` once the child was reaped. Without ``/proc`` it cannot be told and is ``True``.
+        A zombie does not, unless only its main thread has exited. ``False`` once the child was
+        reaped. Without ``/proc`` it cannot be told: ``True``, and ``blind`` is set.
         """
         ...
 
@@ -97,9 +106,11 @@ class Child(Protocol):
         ...
 
     def signal_group(self, sig: int) -> None:
-        """Signal the group of a ``new_session`` child; nothing once it was reaped.
+        """Signal every process group of a ``new_session`` child's session.
 
-        The unreaped child keeps the group id from being reused, so the group is ours.
+        Nothing once the child was reaped: it is the unreaped child that keeps the session and
+        group ids from being reused. Without ``/proc`` only the child's own group is signalled.
+        Never group 0 or 1, nor the caller's own.
         """
         ...
 
@@ -153,6 +164,7 @@ class _Child:
         self.stdout = popen.stdout
         self.stderr = popen.stderr
         self.lost = False
+        self.blind = False
 
     def start_time(self) -> int | None:
         if self._popen.returncode is not None:
@@ -165,18 +177,11 @@ class _Child:
             raise ValueError("child has no process group of its own")
         if not self._unreaped():
             return False
-        try:
-            names = os.listdir("/proc")
-        except OSError:
-            return True  # TODO(#18): no /proc on macOS, so a stop always takes the full grace
-        if _proc_stat(os.getpid()) is None:
+        groups = _session_groups(self.pid)
+        if groups is None:
+            self.blind = True  # TODO(#18): no /proc on macOS, so a stop takes the full grace
             return True
-        for name in names:
-            if name.isdigit():
-                stat = _proc_stat(int(name))
-                if stat is not None and stat.group == self.pid and stat.state not in "ZX":
-                    return True
-        return False
+        return bool(groups)
 
     def _unreaped(self) -> bool:
         """The child is still ours to wait for, so its pid and group id name nothing else."""
@@ -223,10 +228,15 @@ class _Child:
             return  # reaped: the group id may belong to someone else by now
         if self.pid <= 1 or self.pid == os.getpgrp():
             raise ValueError("refusing to signal a group that is not the child's own")
-        try:
-            os.killpg(self.pid, sig)
-        except (ProcessLookupError, PermissionError):
-            pass  # gone, or only another user's processes are left (a setuid program)
+        own = os.getpgrp()
+        # Looked up just before signalling: a group id is free again once its group is empty.
+        for group in sorted({self.pid} | (_session_groups(self.pid) or set())):
+            if group <= 1 or group == own:
+                continue
+            try:
+                os.killpg(group, sig)
+            except (ProcessLookupError, PermissionError):
+                pass  # gone, or only another user's processes are left (a setuid program)
 
     def kill(self) -> None:
         # Not Popen.kill: it polls first, which reaps an exited child and frees its group id.
@@ -271,6 +281,7 @@ class _Child:
 class _Stat:
     state: str
     group: int
+    session: int
     start_time: int
 
 
@@ -280,9 +291,36 @@ def _proc_stat(pid: int) -> _Stat | None:
             data = f.read()
         # The command name is in parentheses and may itself hold spaces and parentheses.
         fields = data[data.rindex(b")") + 2 :].split()
-        return _Stat(fields[0].decode("ascii"), int(fields[2]), int(fields[19]))
+        return _Stat(fields[0].decode("ascii"), int(fields[2]), int(fields[3]), int(fields[19]))
     except (OSError, ValueError, IndexError):
         return None
+
+
+def _runs(pid: int, stat: _Stat) -> bool:
+    """Not dead. ``Z`` is also shown while threads run on after the main thread exited."""
+    if stat.state != "Z":
+        return stat.state != "X"
+    try:
+        return len(os.listdir(f"/proc/{pid}/task")) > 1
+    except OSError:
+        return False
+
+
+def _session_groups(session: int) -> set[int] | None:
+    """The process groups with a running process in ``session``; ``None`` without ``/proc``."""
+    try:
+        names = os.listdir("/proc")
+    except OSError:
+        return None
+    if _proc_stat(os.getpid()) is None:
+        return None
+    groups: set[int] = set()
+    for name in names:
+        if name.isdigit():
+            stat = _proc_stat(int(name))
+            if stat is not None and stat.session == session and _runs(int(name), stat):
+                groups.add(stat.group)
+    return groups
 
 
 _PR_SET_PDEATHSIG = 1
@@ -299,6 +337,8 @@ def _parent_death_hook() -> Callable[[], None] | None:
     parent = os.getpid()
 
     def arm() -> None:
+        # Until exec the child has our handlers, which would swallow the SIGTERM.
+        signal.signal(signal.SIGTERM, signal.SIG_DFL)
         prctl(_PR_SET_PDEATHSIG, int(signal.SIGTERM), 0, 0, 0)
         if os.getppid() != parent:  # it died before the request was in place
             os._exit(127)

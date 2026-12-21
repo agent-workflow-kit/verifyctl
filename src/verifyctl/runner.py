@@ -1,11 +1,12 @@
 """Run one declared step (interface.md, Step execution and Step environment).
 
-Each step has its own session and process group, and only that group is ever signalled, while
-the step's unreaped first process still holds the group id. A process that starts its own session
-leaves the group and is not stopped: a documented limit.
+Each step has its own session and process group. What is stopped is the session: only process
+groups with a member in it are ever signalled, while the step's unreaped first process still
+holds the session id. A process that starts its own session escapes and is not stopped: a
+documented limit. Without ``/proc`` (macOS, #18) only the step's first group is stopped.
 
 Order of one step: watch for the first process to exit (or a timeout or signal), stop what is
-left in the group, read what is left in the pipe, reap.
+left in the session, read what is left in the pipe, reap.
 """
 
 from __future__ import annotations
@@ -24,11 +25,12 @@ from typing import IO, Literal, Protocol
 from verifyctl.gateway import Child, ChildSpec, Clock, Gateway, Stderr, signal_handlers
 
 _TICK = 0.02  # how often the exit, the timeout and signals are looked at
-_GROUP_CHECK = 0.05  # asking whether the group still runs reads all of /proc
+_GROUP_CHECK = 0.05  # asking whether the session still runs reads all of /proc
 _AFTER_EOF = 0.005
 _CHUNK = 64 * 1024
 _KILL_WAIT = 2.0  # for processes to go after SIGKILL
 _LAST_READ = 0.2  # for output still in the pipe after a second signal
+_STUCK = "processes of the step could not be stopped"
 
 _GIT_VARIABLES = re.compile(
     r"GIT_(DIR|WORK_TREE|INDEX_FILE|COMMON_DIR|OBJECT_DIRECTORY|ALTERNATE_OBJECT_DIRECTORIES"
@@ -83,7 +85,7 @@ class StepObserver(Protocol):
     def started(self, process: StepProcess) -> None: ...
 
     def stopped(self) -> None:
-        """The group is gone. Not called when something in it could not be stopped."""
+        """The session is empty. Not called when that is not known to be so."""
         ...
 
 
@@ -93,7 +95,8 @@ class StepResult:
     exit_code: int | None = None
     signal: int | None = None
     duration_s: float | None = None
-    error: str | None = None  # why the step is ``error``; holds no environment value
+    # Why it is ``error``, or that it could not be stopped; holds no environment value.
+    error: str | None = None
 
 
 class Interrupts:
@@ -135,7 +138,7 @@ def step_environment(
     env = {
         name: value
         for name, value in caller.items()
-        if name not in dropped and not _GIT_VARIABLES.fullmatch(name)
+        if name and name not in dropped and not _GIT_VARIABLES.fullmatch(name)
     }
     # An empty PATH would mean the current directory, so with no entry left there is none.
     entries = _search_path(env)
@@ -156,8 +159,10 @@ def _step_dir(tree: str, directory: str) -> str:
     """The real path of ``dir``; ``OSError`` unless it is a directory inside the tree."""
     if os.path.isabs(directory):
         raise OSError("dir must be relative to the tree root")
-    root = os.path.realpath(tree)
-    found = os.path.realpath(os.path.join(root, directory))
+    root = os.path.realpath(tree, strict=True)
+    joined = os.path.join(root, directory)
+    os.stat(joined)  # as the kernel reads it: realpath takes ``file/..`` for the parent
+    found = os.path.realpath(joined, strict=True)
     if os.path.commonpath([root, found]) != root:
         raise OSError("dir leads outside the tree")
     if not os.path.isdir(found):
@@ -241,8 +246,8 @@ class StepRunner:
         sink: Callable[[bytes], object] = _discard,
         observer: StepObserver | None = None,
     ) -> StepResult:
-        """Run ``step`` and return once its group is stopped. ``sink`` gets the raw output,
-        stdout and stderr joined. If it raises, the group is killed and the error propagates."""
+        """Run ``step`` and return once its processes are stopped. ``sink`` gets the raw output,
+        stdout and stderr joined. If it raises, the step is killed and the error propagates."""
         if self._interrupts.count:
             return StepResult(StepStatus.NOT_RUN)
         began = self._clock.monotonic()
@@ -265,18 +270,25 @@ class StepRunner:
             self._stop(child, output)
             self._drain(output, drain_by)
         finally:
-            code = self._release(child, observer)
+            code, gone = self._release(child, observer)
 
         duration = self._clock.monotonic() - began
         exit_code = code if code is not None and code >= 0 else None
         signum = -code if code is not None and code < 0 else None
+        # Without /proc it cannot be told whether something is left (#18).
+        error = None if gone or child.blind else _STUCK
         if ended is None:
-            if code is None or child.lost:
+            if child.lost:
                 return StepResult(
                     StepStatus.ERROR, duration_s=duration, error="the exit status was lost"
                 )
-            ended = StepStatus.PASS if code == 0 else StepStatus.FAIL
-        return StepResult(ended, exit_code, signum, duration)
+            if code is None:
+                ended = StepStatus.ERROR
+            elif code != 0:
+                ended = StepStatus.FAIL
+            else:
+                ended = StepStatus.PASS if error is None else StepStatus.ERROR
+        return StepResult(ended, exit_code, signum, duration, error)
 
     def _not_started(self, began: float, reason: str) -> StepResult:
         duration = self._clock.monotonic() - began
@@ -310,8 +322,16 @@ class StepRunner:
             output.pump(min(_TICK, left))
 
     def _wait_for_group(
-        self, child: Child, output: _Output, seconds: float, *, until_signals: int | None = None
+        self,
+        child: Child,
+        output: _Output,
+        seconds: float,
+        *,
+        until_signals: int | None = None,
+        resend: int | None = None,
     ) -> None:
+        """Read while the step still runs; ``resend`` is sent again for as long as it does, to
+        reach groups made since the last look."""
         deadline = self._clock.monotonic() + seconds
         next_check = 0.0
         while (now := self._clock.monotonic()) < deadline:
@@ -320,6 +340,8 @@ class StepRunner:
             if now >= next_check:
                 if child.wait_exited(0) and not child.group_alive():
                     return
+                if resend is not None:
+                    child.signal_group(resend)
                 next_check = now + _GROUP_CHECK
             output.pump(_TICK)
 
@@ -331,10 +353,10 @@ class StepRunner:
             self._wait_for_group(child, output, self._kill_grace, until_signals=2)
         # Also when nothing was seen: a fork can slip past a look at /proc.
         child.signal_group(signal.SIGKILL)
-        self._wait_for_group(child, output, _KILL_WAIT)
+        self._wait_for_group(child, output, _KILL_WAIT, resend=signal.SIGKILL)
 
     def _drain(self, output: _Output, deadline: float) -> None:
-        """Read until the pipe closes; something outside the group may hold it open."""
+        """Read until the pipe closes; something outside the session may hold it open."""
         hurried: float | None = None
         while not output.eof:
             now = self._clock.monotonic()
@@ -345,8 +367,9 @@ class StepRunner:
                 return
             output.pump(min(_TICK, end - now))
 
-    def _release(self, child: Child, observer: StepObserver | None) -> int | None:
-        """Make sure of the group, reap the first process and return its status.
+    def _release(self, child: Child, observer: StepObserver | None) -> tuple[int | None, bool]:
+        """Make sure of the session and reap the first process; its status, and whether nothing
+        of the step is known to be left.
 
         Runs on every way out. A first process that survives SIGKILL is not waited for.
         """
@@ -356,11 +379,14 @@ class StepRunner:
             self._clock.monotonic() < deadline
         ):
             time.sleep(_GROUP_CHECK)
+            child.signal_group(signal.SIGKILL)
         exited = child.wait_exited(0)
-        gone = exited and not child.group_alive()  # asked before reaping frees the group id
+        # Asked before reaping frees the session id. A lost child is never "gone", and only
+        # group_alive() may find out that it is lost, so that comes first.
+        gone = exited and not child.group_alive() and not child.lost
         code = child.wait(5) if exited else None
         if child.stdout is not None:
             child.stdout.close()
         if gone and observer is not None:
             observer.stopped()
-        return code
+        return (None if child.lost else code), gone

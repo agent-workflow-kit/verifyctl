@@ -13,8 +13,9 @@ from pathlib import Path
 
 import pytest
 
-from tests.fake_gateway import FakeChild, FakeGateway, FakeResult
+from tests.fake_gateway import FakeGateway, FakeResult
 from tests.proc_util import Tracker, alive, needs_proc, needs_subreaper, needs_waitid, proc_stat
+from verifyctl import gateway as gateway_module
 from verifyctl.gateway import ChildSpec, Stderr, SubprocessGateway, SystemClock
 from verifyctl.runner import (
     Interrupts,
@@ -251,9 +252,11 @@ def test_a_step_that_ignores_sigterm_is_killed_after_the_grace(
         f"spawn({STUBBORN!r})\nannounce()\ntime.sleep(60)\n"
     )
     began = time.monotonic()
-    result = make_runner(interrupts).run(step(py(code), timeout=2), context(tree), output)
+    # A long drain: only the SIGKILL right after the grace ends this in time.
+    runner = make_runner(interrupts, drain_s=45)
+    result = runner.run(step(py(code), timeout=2), context(tree), output)
     assert (result.status, result.signal) == (StepStatus.TIMEOUT, signal.SIGKILL)
-    assert time.monotonic() - began >= 2 + GRACE
+    assert 2 + GRACE <= time.monotonic() - began < 30
     assert len(output.procs) == 2 and output.running() == []
 
 
@@ -286,7 +289,7 @@ def test_a_background_child_left_by_a_finished_step_is_stopped(
         child = child.replace("announce()\n", "announce()\nos.close(1); os.close(2)\n")
     code = ANNOUNCE + f"spawn({child!r})\ntime.sleep(1.5)\nannounce('leader')\n"
     began = time.monotonic()
-    result = make_runner(interrupts).run(step(py(code)), context(tree), output)
+    result = make_runner(interrupts, drain_s=45).run(step(py(code)), context(tree), output)
     assert result.status is StepStatus.PASS
     assert [p[0] for p in output.procs] == ["proc", "leader"]
     assert output.running() == []
@@ -350,28 +353,139 @@ def test_a_failing_sink_still_stops_the_step(
     assert observer.events[-1] == "stopped"
 
 
-def test_a_group_that_cannot_be_stopped_is_not_reported_stopped(
+def run_fake(
+    interrupts: Interrupts, tree: Path, result: FakeResult
+) -> tuple[StepResult, list[object], list[int]]:
+    """Run one step on the fake gateway; its result, what was observed and what was sent."""
+    gateway = FakeGateway(lambda spec: result)
+    runner = StepRunner(gateway, SystemClock(), interrupts, env=dict(os.environ), kill_grace=0.05)
+    observer = Observer()
+    found = runner.run(step(py("pass")), context(tree), observer=observer)
+    return found, observer.events, gateway.children[0].signals
+
+
+@pytest.mark.parametrize(
+    ("code", "status"), [(0, StepStatus.ERROR), (3, StepStatus.FAIL)], ids=["pass", "fail"]
+)
+def test_a_step_that_cannot_be_stopped_is_not_a_pass(
+    tree: Path, interrupts: Interrupts, code: int, status: StepStatus
+) -> None:
+    scripted = FakeResult(returncode=code, leftovers=True, stopped_by=())
+    result, events, sent = run_fake(interrupts, tree, scripted)
+    assert (result.status, result.exit_code) == (status, code)
+    assert result.error == "processes of the step could not be stopped"
+    assert "stopped" not in events
+    # SIGKILL again for as long as something is left.
+    assert sent[0] == signal.SIGTERM and sent[1:].count(signal.SIGKILL) == len(sent) - 1 > 10
+
+
+def test_leftovers_that_end_on_sigterm_leave_a_pass(tree: Path, interrupts: Interrupts) -> None:
+    scripted = FakeResult(leftovers=True, stopped_by=(signal.SIGTERM,))
+    result, events, sent = run_fake(interrupts, tree, scripted)
+    assert (result.status, result.error) == (StepStatus.PASS, None)
+    assert events[-1] == "stopped"
+    assert sent == [signal.SIGTERM, signal.SIGKILL, signal.SIGKILL]
+
+
+def test_without_proc_only_the_group_is_known(
     tree: Path, interrupts: Interrupts, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(FakeChild, "group_alive", lambda self: True)
-    gateway = FakeGateway(lambda spec: FakeResult())
-    runner = StepRunner(gateway, SystemClock(), interrupts, env=dict(os.environ), kill_grace=0.05)
-    read_end, write_end = os.pipe()
-    os.close(write_end)
-    with os.fdopen(read_end, "rb") as empty:
-        original = gateway.start
-
-        def start(spec: ChildSpec) -> FakeChild:
-            child = original(spec)
-            child.stdout = empty
-            return child
-
-        monkeypatch.setattr(gateway, "start", start)
-        observer = Observer()
-        result = runner.run(step(py("pass")), context(tree), observer=observer)
-    assert result.status is StepStatus.PASS
+    """As on macOS (#18): whether it was stopped cannot be told, so the exit status stands."""
+    monkeypatch.setattr(gateway_module, "_session_groups", lambda session: None)
+    observer = Observer()
+    result = make_runner(interrupts).run(step(py("pass")), context(tree), observer=observer)
+    assert (result.status, result.error) == (StepStatus.PASS, None)
     assert "stopped" not in observer.events
-    assert gateway.children[0].signals[-1] == signal.SIGKILL
+
+
+def test_a_lost_first_process_is_not_reported_stopped(
+    tree: Path,
+    interrupts: Interrupts,
+    output: Output,
+    tracker: Tracker,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    left = ANNOUNCE + "announce('left')\nos.close(1); os.close(2)\ntime.sleep(60)\n"
+    code = ANNOUNCE + f"spawn({left!r})\nraise SystemExit(3)\n"
+    sent: list[int] = []
+    monkeypatch.setattr(os, "killpg", lambda group, sig: sent.append(group))
+
+    class Reaps(Observer):
+        def started(self, process: StepProcess) -> None:
+            os.waitpid(process.session_id, 0)
+            super().started(process)
+
+    observer = Reaps()
+    result = make_runner(interrupts).run(step(py(code)), context(tree), output, observer)
+    assert (result.status, result.exit_code, result.signal) == (StepStatus.ERROR, None, None)
+    assert "stopped" not in observer.events
+    assert sent == []
+    [(_, pid, _)] = output.running()
+    tracker.expect_survivor(pid)  # killed by the harness through its recorded handle
+
+
+# --- other process groups in the step's session ---
+
+MOVED = ANNOUNCE + "os.setpgid(0, 0)\nannounce('moved')\ntime.sleep(60)\n"
+
+
+@pytest.mark.parametrize(
+    ("rest", "timeout", "status"),
+    [("", 60, StepStatus.PASS), ("time.sleep(60)\n", 3, StepStatus.TIMEOUT)],
+    ids=["leftover", "timeout"],
+)
+def test_a_process_group_made_inside_the_step_is_stopped(
+    tree: Path,
+    interrupts: Interrupts,
+    output: Output,
+    rest: str,
+    timeout: float,
+    status: StepStatus,
+) -> None:
+    code = ANNOUNCE + f"spawn({MOVED!r})\ntime.sleep(1.5)\nannounce('leader')\n" + rest
+    observer = Observer()
+    result = make_runner(interrupts).run(
+        step(py(code), timeout=timeout), context(tree), output, observer
+    )
+    assert result.status is status
+    assert [p[0] for p in output.procs] == ["moved", "leader"]
+    assert output.running() == []
+    assert observer.events[-1] == "stopped"
+
+
+def test_only_groups_of_the_step_session_are_signalled(
+    tree: Path, interrupts: Interrupts, output: Output, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    bystander = SubprocessGateway().start(
+        ChildSpec(
+            py("import time; time.sleep(60)"),
+            env=os.environ,
+            stderr=Stderr.DEVNULL,
+            new_session=True,
+        )
+    )
+    sent: set[int] = set()
+    real = os.killpg
+
+    def killpg(group: int, sig: int) -> None:
+        sent.add(group)
+        real(group, sig)
+
+    monkeypatch.setattr(os, "killpg", killpg)
+    code = ANNOUNCE + f"spawn({MOVED!r})\ntime.sleep(1.5)\nannounce('leader')\n"
+    observer = Observer()
+    try:
+        make_runner(interrupts).run(step(py(code)), context(tree), output, observer)
+        assert bystander.poll() is None
+    finally:
+        bystander.kill()
+        bystander.wait(10)
+        assert bystander.stdout is not None
+        bystander.stdout.close()
+    process = observer.events[0]
+    assert isinstance(process, StepProcess)
+    moved = next(p[1] for p in output.procs if p[0] == "moved")
+    assert sent == {process.session_id, moved}
 
 
 # --- signals ---
@@ -391,6 +505,21 @@ def test_a_signal_stops_the_step_and_the_rest_do_not_run(
     after = runner.run(step(py(code)), context(tree), output)
     assert after == StepResult(StepStatus.NOT_RUN)
     assert len(output.procs) == 2
+
+
+def test_a_signal_counts_before_an_exit_seen_with_it(tree: Path, interrupts: Interrupts) -> None:
+    class ExitedThenSignalled(Observer):
+        def started(self, process: StepProcess) -> None:
+            flags = os.WEXITED | os.WNOWAIT | os.WNOHANG
+            deadline = time.monotonic() + 30
+            while os.waitid(os.P_PID, process.session_id, flags) is None:
+                assert time.monotonic() < deadline
+                time.sleep(0.005)
+            send(signal.SIGINT)()
+
+    observer = ExitedThenSignalled()
+    result = make_runner(interrupts).run(step(py("pass")), context(tree), observer=observer)
+    assert result.status is StepStatus.INTERRUPTED
 
 
 def test_a_second_signal_kills_at_once(tree: Path, interrupts: Interrupts, output: Output) -> None:
@@ -559,7 +688,9 @@ def test_without_a_usable_path_a_bare_name_is_not_found(
     assert "PATH" not in step_environment(env, [], context(tree), None)
 
 
-@pytest.mark.parametrize("directory", ["..", "/", "out", "missing", "file", "a\0b", "loop"])
+@pytest.mark.parametrize(
+    "directory", ["..", "/", "out", "missing", "file", "a\0b", "loop", "nothere/..", "file/.."]
+)
 def test_a_dir_that_is_not_a_directory_in_the_tree_is_an_error(
     tree: Path, tmp_path: Path, interrupts: Interrupts, directory: str
 ) -> None:
@@ -611,6 +742,13 @@ def test_the_step_environment(tree: Path) -> None:
         "",
         "",
     )
+
+
+def test_an_entry_without_a_name_is_dropped(tree: Path, interrupts: Interrupts) -> None:
+    env = dict(os.environ) | {"": "x"}
+    assert "" not in step_environment(env, [], context(tree), None)
+    result = make_runner(interrupts, env).run(step(py("pass")), context(tree))
+    assert result.status is StepStatus.PASS
 
 
 def test_repository_variables_do_not_reach_a_step(

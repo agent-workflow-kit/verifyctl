@@ -90,16 +90,18 @@
         "dir": {
           "type": "string",
           "minLength": 1,
-          "pattern": "^(?!/)(?!\\.\\.(/|$))(?!.*/\\.\\.(/|$))[^\\u0000]+$"
+          "pattern": "^(?!/)(?!\\.\\.(/|$))(?![\\s\\S]*/\\.\\.(/|$))[^\\u0000]+$"
         },
         "timeout": {
           "anyOf": [
             {
               "type": "number",
-              "exclusiveMinimum": 0
+              "exclusiveMinimum": 0,
+              "maximum": 1000000000
             },
             {
               "type": "string",
+              "description": "At most 1000000000 seconds.",
               "pattern": "^(?!0+(\\.0+)?(ms|s|m)?$)[0-9]+(\\.[0-9]+)?(ms|s|m)?$"
             }
           ]
@@ -124,7 +126,7 @@
           "items": {
             "type": "string",
             "minLength": 1,
-            "pattern": "^(?!/)(?!(.*/)?(\\.|\\.\\.|\\.git)(/|$))(?!.*//)[^\\u0000]+$"
+            "pattern": "^(?!/)(?!([\\s\\S]*/)?(\\.|\\.\\.|\\.git)(/|$))(?![\\s\\S]*//)[^\\u0000]+$"
           },
           "minItems": 1
         },

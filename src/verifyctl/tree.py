@@ -191,25 +191,67 @@ def remote_id(url: str) -> str | None:
     return f"{host}{port}/{'/'.join(segments)}"
 
 
-def _common_dir_of(clone: str, git: HardGit) -> str | None:
-    """The common dir of the repository ``clone`` is in; ``None`` if it is not in one."""
+def _common_dir_of(clone: str, git: HardGit, owner_of: Callable[[str], int]) -> str | None:
+    """The common dir of the repository whose tree root ``clone`` is; ``None`` if it is none.
+
+    A directory below a root does not count: a clone that stops being a repository would
+    otherwise name the one around it.
+    """
     try:
-        return locate(clone, git).common_dir
+        found = locate(clone, git, owner_of=owner_of)
     except VerifyctlError as error:
-        no_tree = (ErrorCode.USAGE, ErrorCode.NOT_A_WORK_TREE, ErrorCode.REFUSED)
+        # INTERNAL: a clone git cannot read must not break every other repository
+        no_tree = (
+            ErrorCode.USAGE,
+            ErrorCode.NOT_A_WORK_TREE,
+            ErrorCode.REFUSED,
+            ErrorCode.INTERNAL,
+        )
         if error.code in no_tree:
             return None
         raise
+    return found.common_dir if found.root == os.path.realpath(clone) else None
 
 
-def repo_id(tree: WorkTree, git: HardGit, config: Config) -> str | None:
+def _inside(path: str, directory: str) -> bool:
+    return os.path.commonpath((path, directory)) == directory
+
+
+def _origin_url(tree: WorkTree, git: HardGit) -> str | None:
+    """The URL a fetch from ``origin`` uses, unless a branch could have chosen it."""
+    repo = tree.git(git)
+    values = repo.origin_urls(tree.common_dir)
+    # an empty value resets the list in newer git: what is used then depends on the version
+    if not values or not all(value for _, value in values):
+        return None
+    checkouts = [tree.root]
+    if os.path.basename(tree.common_dir) == ".git":
+        checkouts.append(os.path.dirname(tree.common_dir))
+    else:
+        main = repo.worktree_setting(tree.common_dir)
+        if main is not None:
+            checkouts.append(_resolve(tree.common_dir, main))
+    for origin in dict.fromkeys(origin for origin, _ in values):
+        if not origin.startswith("file:"):
+            return None
+        file = os.path.join(tree.root, origin.removeprefix("file:"))
+        # by name and by target: a branch controls a symlink in the tree as much as a file
+        for path in (os.path.normpath(file), os.path.realpath(file)):
+            if not _inside(path, tree.common_dir) and any(_inside(path, c) for c in checkouts):
+                return None
+    return values[0][1]
+
+
+def repo_id(
+    tree: WorkTree, git: HardGit, config: Config, *, owner_of: Callable[[str], int] = _owner
+) -> str | None:
     """A ``local/`` entry of this repository, else the id of ``origin``, else ``None``."""
     local = [
         key
         for key, entry in config.repos.items()
         if key.startswith("local/")
         and entry.clone is not None
-        and _common_dir_of(entry.clone, git) == tree.common_dir
+        and _common_dir_of(entry.clone, git, owner_of) == tree.common_dir
     ]
     if len(local) > 1:
         raise VerifyctlError(
@@ -218,5 +260,5 @@ def repo_id(tree: WorkTree, git: HardGit, config: Config) -> str | None:
         )
     if local:
         return local[0]
-    url = tree.git(git).origin_url(tree.common_dir)
+    url = _origin_url(tree, git)
     return None if url is None else remote_id(url)

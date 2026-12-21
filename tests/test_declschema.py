@@ -71,6 +71,7 @@ VALID = [
     doc(packages={}),
     package(paths=["a/", "b c", "h\u00e9", "-x", "...", ".github", "a/.gitignore"]),
     step(timeout=1.5),
+    step(timeout=1_000_000_000),
     step(timeout="500ms"),
     step(dir="a/b"),
     doc(lite=[{"run": ["x", "", "a b", "$(id)", "; rm -rf /", "\u2603"]}]),
@@ -168,6 +169,26 @@ INVALID: list[tuple[dict[str, Any], str]] = [
 def test_valid_documents_agree_with_the_schema(data: dict[str, Any]) -> None:
     parse_declaration(data)
     schema_util.assert_valid("declaration", data)
+
+
+# refused by the schema as well as by the code
+SCHEMA_REFUSED: list[tuple[dict[str, Any], str]] = [
+    (step(dir="a\n/../b"), "lite.0.dir"),
+    (step(dir="\n/.."), "lite.0.dir"),
+    (package(paths=["a\n//b"]), "packages.core.paths.0"),
+    (package(paths=["a\n/../b"]), "packages.core.paths.0"),
+    (package(paths=["a\n/.git"]), "packages.core.paths.0"),
+    (step(timeout=1_000_000_001), "lite.0.timeout"),
+    (step(timeout=1e10), "lite.0.timeout"),
+]
+
+
+@pytest.mark.parametrize(("data", "key"), SCHEMA_REFUSED)
+def test_the_schema_refuses_what_the_code_refuses(data: dict[str, Any], key: str) -> None:
+    with pytest.raises(DeclarationError) as caught:
+        parse_declaration(data)
+    assert str(caught.value).startswith(key)
+    assert schema_util.errors("declaration", data)
 
 
 @pytest.mark.parametrize(("data", "key"), INVALID)

@@ -29,7 +29,7 @@ drop_env: []
 # for a repository that is not listed here. An entry may hold:
 #   enabled       true allows the committed .verifyctl.yaml to run (default false)
 #   declaration   a declaration used instead of the file; it needs no enable
-#   clone         a local/ id only, and required there: an absolute or ~/ path of a checkout
+#   clone         a local/ id only, and required there: the absolute or ~/ path of a checkout's root
 #   step_timeout  overrides the one above, per tier
 repos: {}
 #   github.com/example/shop:

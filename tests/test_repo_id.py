@@ -166,8 +166,7 @@ def test_a_linked_worktree_has_the_main_checkouts_id(repo: Path, tmp_path: Path)
 
 def test_a_local_entry_names_a_repository_without_a_remote(repo: Path, tmp_path: Path) -> None:
     git(repo, "worktree", "add", "-q", str(tmp_path / "linked"), "-b", "side")
-    (repo / "sub").mkdir()
-    for clone in (repo, repo / "sub", tmp_path / "linked"):
+    for clone in (repo, tmp_path / "linked"):
         repos = {"local/notes": {"clone": str(clone)}}
         assert repo_id(repo, repos) == "local/notes"
         assert repo_id(tmp_path / "linked", repos) == "local/notes"
@@ -227,3 +226,158 @@ def test_a_tree_cannot_borrow_a_local_entry_by_pointing_at_its_git_dir(
     with pytest.raises(VerifyctlError) as caught:
         repo_id(thief, {"local/notes": {"clone": str(repo)}})
     assert caught.value.code is ErrorCode.NOT_A_WORK_TREE
+
+
+# --- which origin URL ---
+
+SHOP = "https://github.com/example/shop"
+OTHER = "https://github.com/example/other"
+
+
+def include(repo: Path, path: str, key: str = "include.path") -> None:
+    git(repo, "config", "--add", key, path)
+
+
+def origin_file(path: Path, url: str = SHOP) -> Path:
+    path.write_text(f'[remote "origin"]\n\turl = {url}\n')
+    return path
+
+
+def test_the_first_of_several_origin_urls_counts_as_for_a_fetch(repo: Path) -> None:
+    git(repo, "config", "--add", "remote.origin.url", SHOP)
+    git(repo, "config", "--add", "remote.origin.url", OTHER)
+    assert repo_id(repo) == "github.com/example/shop"
+
+
+@pytest.mark.parametrize(
+    "lines",
+    [f"url =\n\turl = {SHOP}", f"url = {SHOP}\n\turl =", f"url = {SHOP}\n\turl"],
+)
+def test_an_empty_origin_url_value_gives_no_id(repo: Path, lines: str) -> None:
+    with (repo / ".git" / "config").open("a") as config_file:
+        config_file.write(f'[remote "origin"]\n\t{lines}\n')
+    assert repo_id(repo) is None
+
+
+@pytest.mark.parametrize("branch", ["main", "side"])
+def test_every_worktree_evaluates_a_conditional_include_alike(
+    repo: Path, tmp_path: Path, branch: str
+) -> None:
+    git(repo, "worktree", "add", "-q", str(tmp_path / "linked"), "-b", "side")
+    origin_file(repo / ".git" / "extra")
+    include(repo, "extra", f"includeIf.onbranch:{branch}.path")
+    # the branch of the main checkout decides
+    expected = "github.com/example/shop" if branch == "main" else None
+    assert repo_id(repo) == expected
+    assert repo_id(tmp_path / "linked") == expected
+
+
+@pytest.mark.parametrize("path", ["../.gitconfig", "TREE/.gitconfig", "../sub/../.gitconfig"])
+def test_an_origin_url_from_a_file_of_the_tree_gives_no_id(repo: Path, path: str) -> None:
+    (repo / "sub").mkdir()
+    origin_file(repo / ".gitconfig")
+    include(repo, path.replace("TREE", str(repo)))
+    assert repo_id(repo) is None
+
+
+def test_one_value_from_the_tree_is_enough(repo: Path) -> None:
+    git(repo, "config", "remote.origin.url", SHOP)
+    origin_file(repo / ".gitconfig", OTHER)
+    include(repo, "../.gitconfig")
+    assert repo_id(repo) is None
+
+
+@pytest.mark.parametrize("direction", ["out of the tree", "into the tree"])
+def test_a_symlink_does_not_move_an_included_file_out_of_the_tree(
+    repo: Path, tmp_path: Path, direction: str
+) -> None:
+    if direction == "out of the tree":
+        (repo / "link").symlink_to(origin_file(tmp_path / "elsewhere"))
+        include(repo, "../link")
+    else:
+        origin_file(repo / ".gitconfig")
+        (tmp_path / "link").symlink_to(repo / ".gitconfig")
+        include(repo, str(tmp_path / "link"))
+    assert repo_id(repo) is None
+
+
+@pytest.mark.parametrize("separate", [False, True])
+def test_the_main_checkouts_files_count_from_a_linked_worktree(
+    tmp_path: Path, separate: bool
+) -> None:
+    repo = tmp_path / "main"
+    if separate:
+        git(tmp_path, "init", "-q", f"--separate-git-dir={tmp_path / 'gitdir'}", str(repo))
+        git(repo, "config", "core.worktree", str(repo))
+    else:
+        make_repo(repo)
+    commit_all(repo)
+    git(repo, "worktree", "add", "-q", str(tmp_path / "linked"), "-b", "side")
+    include(repo, str(origin_file(repo / ".gitconfig")))
+    assert repo_id(repo) is None
+    assert repo_id(tmp_path / "linked") is None
+
+
+@pytest.mark.parametrize("where", ["outside", "git dir", "home"])
+def test_an_include_of_a_file_no_branch_can_write_still_works(
+    repo: Path, tmp_path: Path, isolated_env: Path, where: str
+) -> None:
+    if where == "outside":
+        include(repo, str(origin_file(tmp_path / "extra")))
+    elif where == "git dir":
+        origin_file(repo / ".git" / "extra")
+        include(repo, "extra")
+    else:
+        origin_file(isolated_env / "extra")
+        include(repo, "~/extra")
+    assert repo_id(repo) == "github.com/example/shop"
+
+
+# --- local/ clones that match nothing ---
+
+
+def test_a_clone_with_a_broken_git_config_matches_nothing(repo: Path, tmp_path: Path) -> None:
+    git(repo, "remote", "add", "origin", SHOP)
+    broken = tmp_path / "broken"
+    git(tmp_path, "init", "-q", f"--separate-git-dir={tmp_path / 'broken.git'}", str(broken))
+    (tmp_path / "broken.git" / "config").write_text("[core\n")
+    assert repo_id(repo, {"local/notes": {"clone": str(broken)}}) == "github.com/example/shop"
+
+
+def test_git_that_cannot_run_is_not_a_clone_that_matches_nothing(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    hard = hard_git()
+    found = tree.locate(str(repo), hard)
+
+    def unavailable(*args: object, **kwargs: object) -> None:
+        raise VerifyctlError(ErrorCode.GIT_UNAVAILABLE, "gone")
+
+    monkeypatch.setattr(tree, "locate", unavailable)
+    with pytest.raises(VerifyctlError) as caught:
+        tree.repo_id(found, hard, load({"local/notes": {"clone": str(repo)}}))
+    assert caught.value.code is ErrorCode.GIT_UNAVAILABLE
+
+
+def test_a_clone_owned_by_another_user_matches_nothing(repo: Path, tmp_path: Path) -> None:
+    second = make_repo(tmp_path / "second")
+    hard = hard_git()
+    found = tree.locate(str(repo), hard)
+    settings = load({"local/notes": {"clone": str(second)}, "local/mine": {"clone": str(repo)}})
+    asked: list[str] = []
+
+    def owner_of(path: str) -> int:
+        asked.append(path)
+        return os.geteuid() + path.startswith(str(second))
+
+    assert tree.repo_id(found, hard, settings, owner_of=owner_of) == "local/mine"
+    assert str(second) in asked
+
+
+@pytest.mark.parametrize("state", ["emptied", "plain subdirectory"])
+def test_a_clone_that_is_not_a_tree_root_matches_nothing(repo: Path, state: str) -> None:
+    nested = repo / "vendor" / "dep"
+    nested.mkdir(parents=True)  # a deinitialized submodule, or a removed nested repository
+    if state == "plain subdirectory":
+        (nested / "file").write_text("x")
+    assert repo_id(repo, {"local/dep": {"clone": str(nested)}}) is None

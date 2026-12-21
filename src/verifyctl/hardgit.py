@@ -15,7 +15,9 @@ from __future__ import annotations
 import errno
 import os
 import re
+import stat
 from collections.abc import Iterable, Mapping, Sequence
+from typing import BinaryIO
 
 from .errors import ErrorCode, VerifyctlError
 from .gateway import Completed, Gateway
@@ -56,6 +58,7 @@ _OVERRIDES = (
 )
 
 _OBJECT_NAME = re.compile(rb"(?:[0-9a-f]{40}|[0-9a-f]{64})")
+_HEAD_LIMIT = 64 * 1024  # bytes
 
 
 def _internal(message: str) -> VerifyctlError:
@@ -166,6 +169,47 @@ class HardGit:
             raise _unavailable(f"git {version[0]}.{version[1]} is older than 2.34")
 
 
+def _open_regular(file: str) -> BinaryIO:
+    """``file`` for reading; never blocks, and anything but a regular file is an ``OSError``."""
+    fd = os.open(file, os.O_RDONLY | os.O_NONBLOCK)
+    if not stat.S_ISREG(os.fstat(fd).st_mode):
+        os.close(fd)
+        raise OSError(errno.EINVAL, "not a regular file")
+    return os.fdopen(fd, "rb")
+
+
+def _symbolic_target(head_file: str) -> bytes | None:
+    """The ref a ``HEAD`` file or symlink names, if it is a plain ``refs/...`` path."""
+    if os.path.islink(head_file):
+        target = os.fsencode(os.readlink(head_file))
+    else:
+        with _open_regular(head_file) as handle:
+            data = handle.read(_HEAD_LIMIT)
+        if not data.startswith(b"ref:"):
+            return None
+        target = data.removeprefix(b"ref:").strip()
+    parts = target.split(b"/")
+    plain = parts[0] == b"refs" and not {b"", b".", b".."} & set(parts)
+    return target if plain and b"\n" not in target and b"\0" not in target else None
+
+
+def _has_loose_file(directory: str, ref: bytes) -> bool:
+    """A directory is not one: it only holds other refs."""
+    try:
+        mode = os.lstat(os.path.join(os.fsencode(directory), ref)).st_mode
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    return not stat.S_ISDIR(mode)
+
+
+def _is_packed(packed_refs: str, ref: bytes) -> bool:
+    try:
+        with _open_regular(packed_refs) as handle:
+            return any(line.rstrip(b"\n").partition(b" ")[2] == ref for line in handle)
+    except FileNotFoundError:
+        return False
+
+
 def parse_config_list(data: bytes) -> list[tuple[str, str | None]]:
     """``config --list -z``: ``key\\nvalue\\0``; a key without a value has no newline."""
     entries: list[tuple[str, str | None]] = []
@@ -207,6 +251,7 @@ class RepoGit:
     def __init__(self, git: HardGit, git_dir: str, work_tree: str, common_dir: str) -> None:
         self._git = git
         self.root = work_tree
+        self._git_dir = git_dir
         self._common_dir = common_dir
         self._common_dir_confirmed = False
         self._location = (f"--git-dir={git_dir}", f"--work-tree={work_tree}")
@@ -283,16 +328,33 @@ class RepoGit:
         return sha if done.returncode == 0 else None
 
     def head(self) -> str | None:
-        """The ``HEAD`` commit; ``None`` when git reports there is none.
+        """The ``HEAD`` commit; ``None`` on an unborn branch.
 
-        An unborn branch is silent. A ``HEAD`` that names a blob or tree is not, and is an error;
-        other broken refs are silent too and cannot be told from an unborn branch.
+        git is silent for an unborn branch and for some broken refs, so a silent answer is
+        checked against the ref files.
         """
         done, sha = self._rev_parse("HEAD")
         status = done.returncode
         if status != 0 and (status != 1 or done.stderr):
             raise _internal(f"HEAD cannot be resolved (git rev-parse exit {status})")
-        return sha if status == 0 else None
+        if status == 0:
+            return sha
+        self._require_unborn()
+        return None
+
+    def _require_unborn(self) -> None:
+        """Raise unless ``HEAD`` names a ref that is neither loose nor packed."""
+        try:
+            ref = _symbolic_target(os.path.join(self._git_dir, "HEAD"))
+            unborn = ref is not None and not (
+                _has_loose_file(self._common_dir, ref)
+                or _has_loose_file(self._git_dir, ref)
+                or _is_packed(os.path.join(self._common_dir, "packed-refs"), ref)
+            )
+        except OSError as e:
+            raise _internal(f"HEAD cannot be checked: {e.strerror or e}") from None
+        if not unborn:
+            raise _internal("HEAD cannot be resolved, and it is not an unborn branch")
 
     def merge_base(self, base: str, head: str) -> str | None:
         """The first merge base git prints; ``None`` when there is none."""
@@ -330,8 +392,9 @@ class RepoGit:
         )
         if done.returncode != 0:
             raise _internal(f"git status failed (exit {done.returncode})")
-        if b"could not open directory" in done.stderr:  # exit 0, its files are left out
-            raise _internal("git status could not open a directory")
+        # exit 0 in both cases, with changes left out of the listing
+        if b"could not open directory" in done.stderr or b"Permission denied" in done.stderr:
+            raise _internal("git status could not read part of the working tree")
         return done.stdout
 
     # objects; None when git cannot read it (a partial clone lacks it, say)

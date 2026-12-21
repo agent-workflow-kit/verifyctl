@@ -340,10 +340,10 @@ base** of that commit and `HEAD`, the first one git prints. `merge-base` exiting
 on standard error means there is none; any other failure is an `internal` error. For `--base`,
 `rev-parse` exiting 1 or 128 means the ref names no commit; any other failure is `internal`.
 
-`HEAD` has no commit when `rev-parse` exits 1 with nothing on standard error; any other failure
-is `internal`, including a `HEAD` that names a blob or a tree. git reports some broken refs (an
-empty or garbled ref file, a missing object) the same way as an unborn branch; they are treated
-as no commit, or fail later as `internal`, so they never give a clean pass.
+`HEAD` has no commit only on an unborn branch: `rev-parse` exits 1 with nothing on standard
+error, and `HEAD` names a `refs/` path that has neither a loose file (in the common dir or the
+git dir) nor a `packed-refs` entry. Any other failure is `internal`, including a `HEAD` that
+names a blob or a tree and a ref that is empty, garbled or unreadable.
 
 A shallow clone (`<common dir>/shallow` exists) has its history cut for these commands, so only
 a base that resolves to `HEAD` works there; any other is `bad_base` with a message that says
@@ -354,8 +354,8 @@ The changed files are the union of:
 - **committed:** entries (path, mode, object id) that differ between the merge base and `HEAD`;
 - **staged:** entries that differ between `HEAD` and the index, including unmerged entries;
 - **unstaged and untracked:** every path `git status` reports, untracked files listed one by
-  one. If `git status` warns that it `could not open directory`, the error is `internal`: files
-  would be missing from the list;
+  one. If `git status` warns that it `could not open directory`, or prints `Permission denied`
+  for any path, the error is `internal`: changes would be missing from the list;
 - **damaged submodules** (counted as unstaged): each submodule in the index whose path is not a
   directory reached without a symlink, or is a non-empty directory with no `.git` entry. An
   empty directory (not initialised) is not listed.

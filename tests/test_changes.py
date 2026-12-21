@@ -504,6 +504,35 @@ def test_an_unreadable_directory_is_internal(repo: Path, mode: int) -> None:
     assert "Permission denied" not in caught.value.message
 
 
+@pytest.mark.skipif(os.geteuid() == 0, reason="root searches any directory")
+@pytest.mark.parametrize("mode", [0o444, 0o600])
+def test_a_change_under_a_directory_without_search_is_internal(repo: Path, mode: int) -> None:
+    """git status exits 0 and leaves the change out; only its standard error says so."""
+    write(repo, "dir/nested", "changed")
+    (repo / "dir").chmod(mode)
+    try:
+        with pytest.raises(VerifyctlError) as caught:
+            detect(repo)
+    finally:
+        (repo / "dir").chmod(0o755)
+    assert caught.value.code is ErrorCode.INTERNAL
+    assert "Permission denied" not in caught.value.message
+    assert "nested" not in caught.value.message
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads any directory")
+@pytest.mark.parametrize("mode", [0o000, 0o444, 0o600])
+def test_an_unreadable_ignored_directory_stays_clean(repo: Path, mode: int) -> None:
+    write(repo, "cache.ignored/file")
+    (repo / "cache.ignored").chmod(mode)
+    try:
+        found = detect(repo)
+    finally:
+        (repo / "cache.ignored").chmod(0o755)
+    assert found.paths == ()
+    assert not found.dirty
+
+
 def break_ref(repo: Path, content: str) -> None:
     (repo / ".git" / "refs" / "heads" / "main").write_text(content)
 
@@ -517,13 +546,119 @@ def test_a_head_that_is_not_a_commit_is_internal(repo: Path, kind: str) -> None:
     assert caught.value.code is ErrorCode.INTERNAL
 
 
-@pytest.mark.parametrize("content", ["garbage\n", ""])
-def test_a_silently_broken_head_is_never_a_clean_pass(repo: Path, content: str) -> None:
-    """git reports these like an unborn branch: with no commit there is no clean pass."""
+def internal(start: Path) -> None:
+    with pytest.raises(VerifyctlError) as caught:
+        detect(start)
+    assert caught.value.code is ErrorCode.INTERNAL, caught.value.message
+
+
+@pytest.mark.parametrize("index", ["kept", "emptied"])
+@pytest.mark.parametrize("content", ["garbage\n", "zzz", ""])
+def test_a_silently_broken_head_is_internal(repo: Path, content: str, index: str) -> None:
+    """git reports these like an unborn branch, but the ref is there."""
+    if index == "emptied":
+        git(repo, "rm", "-rqf", ".")
     break_ref(repo, content)
-    found = detect(repo)
+    internal(repo)
+
+
+def test_a_broken_packed_head_is_internal(repo: Path) -> None:
+    git(repo, "rm", "-rqf", ".")
+    (repo / ".git" / "refs" / "heads" / "main").unlink()
+    packed = "# pack-refs with: peeled fully-peeled sorted \n" + "0" * 40 + " refs/heads/main\n"
+    (repo / ".git" / "packed-refs").write_text(packed)
+    internal(repo)
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads anything")
+@pytest.mark.parametrize("name", ["refs/heads", "refs/heads/main"])
+def test_an_unreadable_head_ref_is_internal(repo: Path, name: str) -> None:
+    git(repo, "rm", "-rqf", ".")
+    target = repo / ".git" / name
+    mode = stat.S_IMODE(target.stat().st_mode)
+    target.chmod(0o000)
+    try:
+        internal(repo)
+    finally:
+        target.chmod(mode)
+
+
+@pytest.mark.parametrize("fifo", ["packed-refs", "refs/heads/unborn"])
+def test_a_fifo_where_a_ref_would_be_does_not_block(tmp_path: Path, fifo: str) -> None:
+    repo = make_repo(tmp_path / "unborn")
+    git(repo, "symbolic-ref", "HEAD", "refs/heads/unborn")
+    _, git_at = open_tree(repo)
+    os.mkfifo(repo / ".git" / fifo)
+    with pytest.raises(VerifyctlError) as caught:
+        git_at._require_unborn()
+    assert caught.value.code is ErrorCode.INTERNAL
+
+
+@pytest.mark.parametrize(
+    "content",
+    ["1" * 40, "ref: refs/../../outside", "ref: /etc/hostname", "ref: main", "ref: refs//x",
+     "ref: refs/heads/a\nb", ""],
+)  # fmt: skip
+def test_only_a_plain_refs_target_is_an_unborn_branch(tmp_path: Path, content: str) -> None:
+    repo = make_repo(tmp_path / "unborn")
+    _, git_at = open_tree(repo)
+    (repo / ".git" / "HEAD").write_text(content + "\n")
+    with pytest.raises(VerifyctlError) as caught:
+        git_at._require_unborn()
+    assert caught.value.code is ErrorCode.INTERNAL
+
+
+def assert_unborn(start: Path) -> None:
+    found = detect(start)
     assert found.head is None
-    assert found.dirty
+    assert found.base is None
+
+
+def test_an_orphan_branch_has_no_commit(repo: Path) -> None:
+    git(repo, "pack-refs", "--all")  # other refs are packed; the orphan's is nowhere
+    git(repo, "checkout", "-q", "--orphan", "lonely")
+    assert_unborn(repo)
+
+
+def test_an_unborn_branch_beside_a_directory_of_refs_has_no_commit(repo: Path) -> None:
+    git(repo, "branch", "topic/one")
+    git(repo, "symbolic-ref", "HEAD", "refs/heads/topic")
+    assert_unborn(repo)
+
+
+def test_a_symlinked_head_of_an_unborn_branch(tmp_path: Path) -> None:
+    repo = make_repo(tmp_path / "unborn")
+    (repo / ".git" / "HEAD").unlink()
+    (repo / ".git" / "HEAD").symlink_to("refs/heads/main")
+    assert_unborn(repo)
+
+
+@pytest.mark.parametrize("broken", [False, True])
+def test_a_linked_worktree_on_an_orphan_branch(repo: Path, tmp_path: Path, broken: bool) -> None:
+    linked = tmp_path / "linked"
+    git(repo, "worktree", "add", "-q", "--detach", str(linked))
+    git(linked, "checkout", "-q", "--orphan", "lonely")
+    if broken:
+        git(linked, "rm", "-rqf", ".")
+        (repo / ".git" / "refs" / "heads" / "lonely").write_text("zzz")
+        internal(linked)
+    else:
+        assert_unborn(linked)
+
+
+@pytest.mark.parametrize("where", ["common", "worktree"])
+def test_a_broken_ref_behind_a_linked_worktree(repo: Path, tmp_path: Path, where: str) -> None:
+    linked = tmp_path / "linked"
+    git(repo, "worktree", "add", "-q", "-b", "wt", str(linked))
+    git(linked, "rm", "-rqf", ".")
+    if where == "common":
+        (repo / ".git" / "refs" / "heads" / "wt").write_text("zzz")
+    else:
+        git(linked, "symbolic-ref", "HEAD", "refs/worktree/mine")
+        ref = repo / ".git" / "worktrees" / "linked" / "refs" / "worktree" / "mine"
+        ref.parent.mkdir(parents=True, exist_ok=True)
+        ref.write_text("zzz")
+    internal(linked)
 
 
 @pytest.mark.parametrize("name", ["0" * 40, "1" * 40])

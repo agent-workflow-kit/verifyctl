@@ -1,8 +1,9 @@
 """Which packages and steps a run takes (interface.md, Selection, Outcomes).
 
 Pure: a declaration, a tier, the changed paths of ``changes.detect`` and ``--scope``. The error
-is towards running more: whatever is not clearly inside a package selects everything. What the
-``auto`` selection would have run and this one does not is always reported.
+is towards running more: whatever is not clearly inside a package selects everything, and so does
+the declaration file. What the ``auto`` selection would have run and this one does not is always
+reported.
 """
 
 from __future__ import annotations
@@ -14,7 +15,7 @@ from enum import StrEnum
 from graphlib import TopologicalSorter
 from typing import Any
 
-from verifyctl.declschema import Declaration, Step
+from verifyctl.declschema import FILE_NAME, Declaration, Step
 from verifyctl.errors import ErrorCode, VerifyctlError
 
 AUTO = "auto"
@@ -81,6 +82,11 @@ def _matches(path: bytes, package_path: str) -> bool:
     return path == wanted or path.startswith(wanted + b"/")
 
 
+def _below(package_path: str, entry: bytes) -> bool:
+    """Strictly below the entry: a submodule, symlink or nested repository replaced as a whole."""
+    return package_path.encode("utf-8").startswith(entry.removesuffix(b"/") + b"/")
+
+
 def _reach(edges: dict[str, Collection[str]], start: Collection[str]) -> set[str]:
     """Everything at least one edge away from ``start``; cycles are walked once."""
     found: set[str] = set()
@@ -96,15 +102,23 @@ def _reach(edges: dict[str, Collection[str]], start: Collection[str]) -> set[str
 def _affected(declared: Declaration, changed: Collection[bytes]) -> set[str]:
     """The packages ``--scope auto`` selects."""
     matched: set[str] = set()
+    declaration_file = FILE_NAME.encode("utf-8")
     for path in changed:
         owners = {
             name
             for name, package in declared.packages.items()
             if any(_matches(path, wanted) for wanted in package.paths)
         }
-        if not owners:
+        # In any case: a case-insensitive file system can list another spelling than the one read.
+        if not owners or path.lower() == declaration_file:
             return set(declared.packages)
         matched |= owners
+        # These are not owners: they do not stop an entry without one from selecting everything.
+        matched |= {
+            name
+            for name, package in declared.packages.items()
+            if any(_below(wanted, path) for wanted in package.paths)
+        }
     dependents: dict[str, Collection[str]] = {name: [] for name in declared.packages}
     for name, package in declared.packages.items():
         for needed in package.depends_on:

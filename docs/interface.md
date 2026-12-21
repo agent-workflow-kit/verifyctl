@@ -417,9 +417,13 @@ With `--scope auto`:
 
 1. If there is no changed file, nothing is selected (`no_changes`).
 2. A package is **matched** when a changed file is at or below one of its `paths`.
-3. If any changed file matches no package, every package is selected.
+3. If any changed file matches no package, every package is selected. So it is when the root
+   `.verifyctl.yaml` (in any ASCII letter case) changed, even if a package lists it, and whatever
+   the declaration's source.
 4. Otherwise the matched packages are selected, and every package that depends on a selected
-   one, directly or indirectly.
+   one, directly or indirectly. A package with a path strictly below a changed entry (a
+   submodule, symlink or nested repository listed as one entry) counts as matched too, but does
+   not make that entry match a package for step 3.
 5. The repo-wide (top-level) steps are selected whenever anything changed.
 
 `--scope all` selects the repo-wide steps and every package, whatever changed. Naming packages
@@ -431,10 +435,11 @@ lists the packages `auto` would have selected that this run did not select, and
 `scope.uncovered_repo_wide` is true when `auto` would have selected the repo-wide steps and this
 run did not. It is false when no repo-wide list is declared for the tier, since there is then
 nothing to leave out (an empty list is declared). Neither changes `result`. A caller that names
-packages checks both.
+packages checks both. `scope.uncovered` and `missing` are both listed in run order.
 
-Order: repo-wide steps first, then packages with every package after those it depends on
-(packages in one cycle, and otherwise unrelated ones, by name). Steps keep their declared order.
+Order: repo-wide steps first, then packages with every package after those it depends on.
+Unrelated packages go by name. The packages of one dependency cycle run together, by name, and
+the cycle takes its place by its first name. Steps keep their declared order.
 
 A repository that has its own affected-package tool can declare a repo-wide step that calls it
 with [`VERIFYCTL_BASE`](#step-environment) and no packages.

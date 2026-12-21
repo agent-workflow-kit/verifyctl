@@ -60,6 +60,10 @@ class _UsageError(VerifyctlError):
         self.usage = usage
 
 
+class _LostOutput(OSError):
+    """Output owed on stdout could not be written: not a bug of the command."""
+
+
 class _Parser(argparse.ArgumentParser):
     """Raises instead of printing and exiting, so that ``--json`` can report it."""
 
@@ -214,16 +218,21 @@ def _write(stream: TextIO | None, text: str) -> None:
         return
     try:
         stream.write(text)
-    except UnicodeEncodeError as error:
-        # Nothing was written. JSON is ASCII, so only text for people gets here.
-        stream.write(text.encode(error.encoding, "replace").decode(error.encoding))
+    except UnicodeEncodeError:
+        # Nothing was written. JSON is ASCII, so only text for people gets here. The error's
+        # own encoding is not used: the codecs of many code pages call themselves "charmap".
+        encoding = getattr(stream, "encoding", None) or "ascii"
+        stream.write(text.encode(encoding, "replace").decode(encoding))
 
 
 def _emit(text: str) -> None:
     """Write to stdout what the caller is owed: losing it is never success."""
     if sys.stdout is None:
-        raise OSError("stdout is closed")
-    _write(sys.stdout, text)
+        raise _LostOutput("stdout is closed")
+    try:
+        _write(sys.stdout, text)
+    except OSError as error:
+        raise _LostOutput(*error.args) from error
 
 
 def _report(error: VerifyctlError, *, as_json: bool) -> int:
@@ -284,6 +293,8 @@ def _run(argv: list[str]) -> int:
     except KeyboardInterrupt:
         # TODO(#13): SIGTERM and SIGHUP before the first step report this too.
         return _report(VerifyctlError(ErrorCode.INTERRUPTED, "interrupted"), as_json=as_json)
+    except _LostOutput:  # --help or --version: main() handles it like any other lost output
+        raise
     except Exception as exc:
         if verbose:
             for line in _traceback_without_messages(exc).splitlines():

@@ -324,11 +324,22 @@ def succeed_with(monkeypatch: pytest.MonkeyPatch, human: str, payload: dict[str,
     "argv", [["validate"], ["validate", "--json"], ["--version"], ["--help"], ["run", "--help"]]
 )
 def test_output_owed_to_a_closed_stdout_is_not_success(
-    argv: list[str], monkeypatch: pytest.MonkeyPatch
+    argv: list[str], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     succeed_with(monkeypatch, "ok", {"a": "b"})
     monkeypatch.setattr(sys, "stdout", None)
     assert cli.main(argv) == 1
+    assert capsys.readouterr().err == ""  # lost output is not a bug to report
+
+
+def test_an_os_error_of_a_command_is_still_internal(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    fail_with(monkeypatch, BrokenPipeError())
+    assert cli.main(["run", "--tier", "lite", "--json"]) == 1
+    captured = capsys.readouterr()
+    assert error_of(captured.out)["code"] == "internal"
+    assert "unexpected BrokenPipeError" in captured.err
 
 
 def test_an_error_envelope_owed_to_a_closed_stdout(
@@ -374,6 +385,36 @@ def test_unencodable_text_is_replaced_and_the_exit_code_kept(
     assert written(out) == b"caf? ?\n"
     assert cli.main(["run", "--tier", "lite"]) == 10
     assert written(err) == b"verifyctl: error: not_found: caf?\n"
+
+
+@pytest.mark.parametrize(
+    ("encoding", "char"), [("cp437", "\u00a9"), ("iso8859-15", "\u00a4"), ("koi8-r", "\u00e9")]
+)
+def test_text_a_charmap_codec_cannot_encode_is_replaced(
+    encoding: str, char: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # These codecs name themselves "charmap" in the error, which is not the stream's encoding.
+    succeed_with(monkeypatch, f"a {char} b", {})
+    out = io.TextIOWrapper(io.BytesIO(), encoding=encoding, errors="strict", newline="\n")
+    monkeypatch.setattr(sys, "stdout", out)
+    assert cli.main(["validate"]) == 12
+    assert written(out) == b"a ? b\n"
+
+
+class NamelessAscii(io.StringIO):
+    """Refuses non-ASCII text and has no encoding to name."""
+
+    def write(self, text: str) -> int:
+        text.encode("ascii")
+        return super().write(text)
+
+
+def test_a_stream_without_an_encoding(monkeypatch: pytest.MonkeyPatch) -> None:
+    succeed_with(monkeypatch, "a \u00a9 b", {})
+    out = NamelessAscii()
+    monkeypatch.setattr(sys, "stdout", out)
+    assert cli.main(["validate"]) == 12
+    assert out.getvalue() == "a ? b\n"
 
 
 # --- results and errors ---
@@ -530,9 +571,12 @@ def redirected(redirect: str, argv: list[str]) -> tuple[str, ...]:
     return ("sh", "-c", f'exec "$@" {redirect}', "sh", *module)
 
 
-def assert_quiet_failure(code: int, err: bytes) -> None:
+def assert_quiet_failure(argv: list[str], code: int, err: bytes) -> None:
     assert code == 1
-    assert b"Traceback" not in err and b"Exception ignored" not in err
+    if "--json" in argv:  # the command's own error is still reported
+        assert b"Traceback" not in err and b"Exception ignored" not in err
+    else:  # --help and --version: nothing but the lost output went wrong
+        assert err == b""
 
 
 @pytest.mark.parametrize("unbuffered", [True, False])
@@ -544,7 +588,7 @@ def test_a_closed_pipe_is_not_success_and_not_noisy(argv: list[str], unbuffered:
     assert child.stdout is not None and child.stderr is not None
     child.stdout.close()  # before the child has started to write
     err = child.stderr.read()
-    assert_quiet_failure(child.wait(timeout=60), err)
+    assert_quiet_failure(argv, child.wait(timeout=60), err)
 
 
 @pytest.mark.skipif(not os.path.exists("/dev/full"), reason="no /dev/full")
@@ -554,13 +598,14 @@ def test_a_full_disk_is_not_success_and_not_noisy(argv: list[str], unbuffered: b
     done = SubprocessGateway().run(
         redirected(">/dev/full", argv), env=child_env(unbuffered), timeout=60
     )
-    assert_quiet_failure(done.returncode, done.stderr)
+    assert_quiet_failure(argv, done.returncode, done.stderr)
 
 
+@pytest.mark.parametrize("unbuffered", [True, False])
 @pytest.mark.parametrize("argv", OUTPUT_ARGVS)
-def test_a_closed_file_descriptor_is_not_success(argv: list[str]) -> None:
-    done = SubprocessGateway().run(redirected(">&-", argv), env=os.environ, timeout=60)
-    assert_quiet_failure(done.returncode, done.stderr)
+def test_a_closed_file_descriptor_is_not_success(argv: list[str], unbuffered: bool) -> None:
+    done = SubprocessGateway().run(redirected(">&-", argv), env=child_env(unbuffered), timeout=60)
+    assert_quiet_failure(argv, done.returncode, done.stderr)
 
 
 # A real process whose `validate` has a result: argv is the size of the text, then the command line.

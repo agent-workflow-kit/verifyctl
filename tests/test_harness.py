@@ -5,6 +5,7 @@ import signal
 import sys
 import time
 from pathlib import Path
+from typing import NoReturn
 
 import pytest
 
@@ -240,3 +241,71 @@ def test_track_pid_fails_loudly_without_proc(monkeypatch: pytest.MonkeyPatch) ->
     monkeypatch.setattr(proc_util, "HAS_PROC", False)
     with pytest.raises(RuntimeError, match="#18"):
         Tracker(sweep=False).track_pid(999999)
+
+
+def _stat(parent: int, state: str = "S") -> tuple[str, int, int, int]:
+    return state, 0, 0, parent
+
+
+@pytest.mark.parametrize(
+    ("pid", "scan", "reason"),
+    [
+        (50, [(50, _stat(1)), (51, _stat(50))], "already has a child"),
+        (50, [(50, _stat(1)), (51, _stat(50, "Z"))], "already has a child"),
+        (1, [(1, _stat(0))], "pid 1"),
+        (50, [], "/proc"),  # unavailable: nothing to scan
+        (50, [(51, _stat(1))], "/proc"),  # does not even show pytest itself
+    ],
+    ids=["live-child", "zombie-child", "pid-1", "no-proc", "partial-scan"],
+)
+def test_the_sweep_is_off_when_a_child_of_pytest_need_not_be_from_a_test(
+    pid: int, scan: list[tuple[int, tuple[str, int, int, int]]], reason: str
+) -> None:
+    found = proc_util.sweep_off_reason(pid, lambda: iter(scan))
+    assert found is not None and reason in found
+
+
+def test_the_sweep_is_off_when_the_scan_fails() -> None:
+    def scan() -> NoReturn:
+        raise PermissionError("/proc")
+
+    found = proc_util.sweep_off_reason(50, scan)
+    assert found is not None and "/proc" in found
+
+
+def test_the_sweep_stays_on_without_children() -> None:
+    scan = [(1, _stat(0)), (50, _stat(1)), (51, _stat(1)), (52, _stat(51))]
+    assert proc_util.sweep_off_reason(50, lambda: iter(scan)) is None
+
+
+def test_a_disabled_sweep_signals_nothing_untracked(monkeypatch: pytest.MonkeyPatch) -> None:
+    def refuse(*args: object) -> None:
+        raise AssertionError("signalled or reaped")
+
+    me = os.getpid()
+    with monkeypatch.context() as patched:  # undone before the fixture's own teardown
+        patched.setattr(proc_util, "_processes", lambda: iter([(999999, _stat(me))]))
+        patched.setattr(proc_util, "_record", refuse)
+        patched.setattr(os, "kill", refuse)
+        patched.setattr(os, "waitpid", refuse)
+        patched.setattr(signal, "pidfd_send_signal", refuse, raising=False)
+        assert Tracker(sweep=False).teardown() == []
+
+
+@needs_proc
+def test_importing_with_a_child_already_running_turns_the_sweep_off() -> None:
+    # The child ends by itself when its stdin closes, so nothing has to be signalled.
+    code = (
+        "import subprocess,sys\n"
+        "p = subprocess.Popen([sys.executable, '-c', 'import sys; sys.stdin.read()'],"
+        " stdin=subprocess.PIPE)\n"
+        "from tests import proc_util\n"
+        "print(proc_util.SUBREAPER, proc_util.SWEEP_OFF)\n"
+        "p.communicate()\n"
+    )
+    root = Path(__file__).resolve().parent.parent
+    done = SubprocessGateway().run(
+        (sys.executable, "-c", code), env={**os.environ, "PYTHONPATH": str(root)}, timeout=60
+    )
+    assert done.returncode == 0
+    assert done.stdout.startswith(b"False ") and b"already has a child" in done.stdout

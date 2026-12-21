@@ -12,7 +12,7 @@ import ctypes
 import os
 import signal
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field
 
 import pytest
@@ -33,13 +33,6 @@ def _become_subreaper() -> bool:
     return prctl(_PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) == 0
 
 
-# TODO(#18): without /proc and prctl (macOS) only direct children are recorded.
-SUBREAPER = HAS_PROC and _become_subreaper()
-needs_proc = pytest.mark.skipif(not HAS_PROC, reason="needs /proc (macOS: #18)")
-needs_waitid = pytest.mark.skipif(not hasattr(os, "waitid"), reason="needs os.waitid (#18)")
-needs_subreaper = pytest.mark.skipif(not SUBREAPER, reason="needs prctl child subreaper (#18)")
-
-
 def proc_stat(pid: int) -> tuple[str, int, int, int] | None:
     """``(state, session id, start time, parent pid)`` from ``/proc``, or ``None``."""
     try:
@@ -57,6 +50,45 @@ def _processes() -> Iterator[tuple[int, tuple[str, int, int, int]]]:
             stat = proc_stat(int(name))
             if stat is not None:
                 yield int(name), stat
+
+
+def sweep_off_reason(
+    pid: int, scan: Callable[[], Iterable[tuple[int, tuple[str, int, int, int]]]]
+) -> str | None:
+    """Why process ``pid`` must not sweep its descendants, or ``None`` when it may.
+
+    The sweep kills every child of pytest, so it needs all of them to come from the tests. A
+    process that execs into pytest keeps its children, and their later orphans would be adopted
+    too, so leaving out a snapshot of pids is not enough.
+    """
+    if pid == 1:
+        return "pytest is pid 1, so every orphan of the pid namespace becomes its child"
+    try:
+        processes = dict(scan())
+    except OSError as error:
+        return f"the /proc scan failed: {error}"
+    if pid not in processes:
+        return "/proc is unavailable or does not show pytest (macOS: #18)"
+    if any(stat[3] == pid for stat in processes.values()):
+        return "pytest already has a child that no test started"
+    return None
+
+
+def _setup_sweep() -> str | None:
+    """Become a child subreaper if the sweep is safe; else say why it is off."""
+    reason = sweep_off_reason(os.getpid(), _processes)
+    if reason is None and not _become_subreaper():
+        reason = "needs prctl child subreaper (#18)"
+    return reason
+
+
+# Decided once, at import. TODO(#18): without /proc and prctl (macOS) only direct children
+# are recorded.
+SWEEP_OFF = _setup_sweep()
+SUBREAPER = SWEEP_OFF is None
+needs_proc = pytest.mark.skipif(not HAS_PROC, reason="needs /proc (macOS: #18)")
+needs_waitid = pytest.mark.skipif(not hasattr(os, "waitid"), reason="needs os.waitid (#18)")
+needs_subreaper = pytest.mark.skipif(not SUBREAPER, reason=f"no sweep: {SWEEP_OFF}")
 
 
 def alive(pid: int, start: int) -> bool:
@@ -138,6 +170,10 @@ class Tracker:
       outlive one test must not be started by a wider-scoped fixture.
 
     Without them (macOS, #18) only direct children are detected.
+
+    The sweep is off (``SWEEP_OFF`` says why) when a child of pytest need not come from a test:
+    pytest already had a child at import, it is pid 1, or ``/proc`` cannot be scanned. An
+    untracked descendant is then neither detected nor signalled.
     """
 
     children: list[tuple[Child, int | None]] = field(default_factory=list)  # with start time

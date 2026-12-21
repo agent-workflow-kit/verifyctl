@@ -48,7 +48,9 @@ class StepStatus(StrEnum):
     NOT_RUN = "not_run"
 
 
-# TODO(#7): the declaration supplies these, with defaults filled in and ``dir`` validated.
+# TODO(#13): `run` wiring fills these from the loaded declaration, with defaults filled in and
+# ``dir`` checked again with declaration.resolve_dir when the step starts (the runner's own dir
+# check does not refuse ``.git``).
 @dataclass(frozen=True)
 class Step:
     name: str

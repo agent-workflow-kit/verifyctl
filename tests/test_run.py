@@ -4,6 +4,7 @@ be reported without the change being covered."""
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import os
 from pathlib import Path
@@ -1049,6 +1050,29 @@ def test_a_signal_while_the_record_is_finished_does_not_change_the_result(
     monkeypatch.setattr(run, "_after_record", after_then_signal)
     document, _ = verify(capsys, "run", "--tier", "lite", code=0)
     assert document["result"] == "pass" and stored(document["run_id"])["result"] == "pass"
+
+
+def test_a_signal_after_the_result_is_delivered_keeps_the_exit_code(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """R7: stdout, --output and the record said pass, so the exit code says pass."""
+    repo = project(tmp_path, monkeypatch, ONE)
+    touch(repo)
+    real = cli.HANDLERS["run"]
+
+    def release_then_signal(args: Any) -> cli.Result:
+        result = real(args)
+        release = result.release
+
+        def late() -> None:
+            release()  # the run's handlers are gone: the signal reaches the outer handler
+            _signal_self(15)
+
+        return dataclasses.replace(result, release=late)
+
+    monkeypatch.setitem(cli.HANDLERS, "run", release_then_signal)
+    document, _ = verify(capsys, "run", "--tier", "lite", code=0)
+    assert (document["result"], document["reason"]) == ("pass", None)
 
 
 def test_two_signals_after_the_run_exists_end_it_as_interrupted_not_incomplete(

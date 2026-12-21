@@ -343,7 +343,7 @@ def _traceback_without_messages(exc: BaseException) -> str:
     return "".join(parts)
 
 
-def _run(argv: list[str]) -> int:
+def _run(argv: list[str], delivered: list[int]) -> int:
     # Read ahead of parsing, so that a command line that cannot be parsed is reported in JSON.
     as_json = "--json" in (argv[: argv.index("--")] if "--" in argv else argv)
     verbose = False
@@ -381,10 +381,15 @@ def _run(argv: list[str]) -> int:
         except Exception as exc:
             return _internal_error(exc, as_json=as_json, verbose=verbose, output=output)
         # Outside the try: an interrupt while writing the output is not an ``interrupted`` result.
-        return _deliver(args, result)
+        return _deliver(args, result, delivered)
     finally:
         if result is not None:
-            result.release()
+            try:
+                result.release()
+            except KeyboardInterrupt:
+                # A signal after delivery changes nothing (``main`` returns the delivered code).
+                if not delivered:
+                    raise
 
 
 def _internal_error(exc: Exception, *, as_json: bool, verbose: bool, output: str | None) -> int:
@@ -397,7 +402,7 @@ def _internal_error(exc: Exception, *, as_json: bool, verbose: bool, output: str
     return _report(VerifyctlError(ErrorCode.INTERNAL, message), as_json=as_json, output=output)
 
 
-def _deliver(args: argparse.Namespace, result: Any) -> int:
+def _deliver(args: argparse.Namespace, result: Any, delivered: list[int]) -> int:
     if args.json:
         _emit(render_json(result.payload))
     else:
@@ -408,6 +413,7 @@ def _deliver(args: argparse.Namespace, result: Any) -> int:
     for stream in (sys.stdout, sys.stderr):
         if stream is not None:
             stream.flush()
+    delivered.append(int(result.exit_code))  # from here on the result is final
     return result.exit_code
 
 
@@ -450,9 +456,10 @@ def _terminate_like_interrupt() -> Iterator[None]:
 
 def main(argv: Sequence[str] | None = None) -> int:
     """Run one command and return its exit code."""
+    delivered: list[int] = []  # the exit code, once the result is written and flushed
     try:
         with _terminate_like_interrupt():
-            code = _run(list(sys.argv[1:] if argv is None else argv))
+            code = _run(list(sys.argv[1:] if argv is None else argv), delivered)
         for stream in (sys.stdout, sys.stderr):
             if stream is not None:
                 stream.flush()
@@ -462,6 +469,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         _discard_if_broken(sys.stderr)
         return ExitCode.INTERNAL
     except KeyboardInterrupt:
+        if delivered:
+            return delivered[0]  # the result is final once written: a late signal changes nothing
         # Interrupted while writing: the output is incomplete, and its reader may be stuck.
         _discard(sys.stdout)
         _discard(sys.stderr)

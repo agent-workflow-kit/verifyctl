@@ -93,7 +93,7 @@ class FakeGateway:
         if code is None:
             child.kill()
             raise TimeoutError(f"fake child {child.pid} did not finish")
-        assert child.stderr is not None
+        assert child.stdout is not None and child.stderr is not None
         return Completed(code, child.stdout.read(), child.stderr.read())
 
 

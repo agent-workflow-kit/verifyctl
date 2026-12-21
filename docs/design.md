@@ -198,6 +198,10 @@ step first and then signal the group, accepting a theoretical pid reuse; the mac
 - Dependencies: `pyyaml` (config and declarations) and `pydantic` (validation), as the design
   guide lists them. Nothing else at run time.
 - One gateway module for `git`, step processes, the clock and signals.
+- `PR_SET_PDEATHSIG` is set with `ctypes` between fork and exec (`preexec_fn`), which is safe
+  only while `verifyctl` starts steps from a single thread.
+- Whether a step's group still runs is read from `/proc`; a zombie does not count. Without
+  `/proc` (macOS, #18) it cannot be told, so every stop takes the whole grace.
 - Modules: `tree` (locate the working tree and repo id), `hardgit`, `changes`, `declaration`,
   `select`, `runner`, `logs`, `records`, `lock`, `config`, `cli`, with `duration` and `yamlio`
   (strict YAML) as helpers of `config` and `declaration`.

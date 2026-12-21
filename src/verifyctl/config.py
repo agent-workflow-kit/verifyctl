@@ -48,7 +48,7 @@ def _invalid(message: str) -> VerifyctlError:
     return VerifyctlError(ErrorCode.INVALID_CONFIG, message)
 
 
-def _home() -> str:
+def home_dir() -> str:
     home = os.environ.get("HOME")
     if home is None:
         try:
@@ -99,7 +99,7 @@ def _byte_count(value: object) -> object:
 def _clone(value: str) -> str:
     if "\0" in value or not value.startswith(("/", "~/")):
         raise ValueError("must be an absolute path or start with ~/")
-    return _home().rstrip("/") + value[1:] if value.startswith("~") else value
+    return home_dir().rstrip("/") + value[1:] if value.startswith("~") else value
 
 
 def _declaration(value: dict[str, Any]) -> dict[str, Any]:
@@ -209,7 +209,7 @@ class Config(_Model):
 def default_config_path() -> str:
     xdg = os.environ.get("XDG_CONFIG_HOME", "")
     # A relative value is ignored, as the XDG specification says.
-    base = xdg if xdg.startswith("/") else os.path.join(_home(), ".config")
+    base = xdg if xdg.startswith("/") else os.path.join(home_dir(), ".config")
     return os.path.join(base, "verifyctl", "config.yaml")
 
 

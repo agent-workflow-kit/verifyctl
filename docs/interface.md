@@ -54,7 +54,11 @@ Every working tree has one **repo id**, the key of its `repos:` entry. `run`, `v
    are understood. The URL is read from the `config` file of the common dir, so worktree-level
    config (`config.worktree`) does not change the id, without `insteadOf` rewriting and without
    reading ssh host aliases. A path outside the characters of a local id (below) gives no id,
-   and so does the host `local`, which only rule 1 can name.
+   and so does the host `local`, which only rule 1 can name. The scp-like form is a `:` before
+   the first `/`, with or without `user@`. So that the id cannot name another host than the one
+   git contacts, a URL also gives no id when it holds a space, a control or non-ASCII character
+   or any of `? # \ % [ ]`, has more than one `@` before the path, or is longer than 2048
+   characters. An empty path segment, so also a trailing `/`, is outside the characters.
 3. **None.** Else (no `origin`, or a local path or `file` URL) the working tree has no repo id.
    Nothing can be declared or enabled for it until a `local/` entry names it.
 
@@ -111,8 +115,10 @@ A tier is a list of steps, run in order.
 
 `run` is never a string, is never passed to a shell by `verifyctl` and has no template
 substitution. A step that wants a shell names one (`[sh, -c, "..."]`). `dir` must resolve,
-following symlinks, to a directory inside the working tree. The strings of `run` are passed
-as they are.
+following symlinks, to a directory inside the working tree, and neither as written (in any
+letter case) nor as resolved names `.git`. This is checked for every step of the declaration
+when it is loaded, so a missing directory makes the declaration invalid. The strings of `run`
+are passed as they are; neither they nor a path may hold a surrogate code point.
 
 An **empty list** (`lite: []`) states that there is deliberately nothing to run for that tier.
 A **missing** tier states nothing, and see [outcomes](#outcomes).
@@ -140,6 +146,9 @@ Dependency cycles are allowed and do not loop.
 
 `repos.<id>.declaration` holds a mapping with the same shape as the file. When present it is used
 instead of the file, whole: nothing is merged, and the file is not read. It needs no enable.
+Its shape is checked with the config, so a bad one is `invalid_config` whatever repository the
+command runs in. Its `dir`s are checked against the tree when it is used
+(`invalid_declaration`).
 
 ### Opt-in
 

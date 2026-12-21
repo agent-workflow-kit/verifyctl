@@ -1,0 +1,158 @@
+"""The declaration that applies to a working tree (interface.md, Declaration).
+
+This is the opt-in: the committed file is read only for a repository that user config enables.
+Deciding and loading run nothing.
+"""
+
+from __future__ import annotations
+
+import os
+import stat
+from dataclasses import dataclass
+from enum import StrEnum
+from typing import Any
+
+from verifyctl.changes import BASE_FILE_LIMIT, base_file
+from verifyctl.config import Config
+from verifyctl.declschema import Declaration, DeclarationError, parse_declaration
+from verifyctl.errors import ErrorCode, VerifyctlError
+from verifyctl.hardgit import RepoGit
+from verifyctl.yamlio import YamlError, parse_mapping, read_regular
+
+FILE_NAME = ".verifyctl.yaml"
+
+
+class Source(StrEnum):
+    USER_CONFIG = "user_config"
+    COMMITTED = "committed"
+    NONE = "none"
+
+
+class NotDeclared(StrEnum):
+    NO_DECLARATION = "no_declaration"
+    NOT_ENABLED = "not_enabled"
+
+
+@dataclass(frozen=True)
+class Decision:
+    """``reason`` is given exactly when ``source`` is ``none``."""
+
+    source: Source
+    reason: NotDeclared | None = None
+
+
+@dataclass(frozen=True)
+class Loaded:
+    source: Source
+    reason: NotDeclared | None = None
+    declaration: Declaration | None = None
+    parsed: dict[str, Any] | None = None  # the committed file as parsed, for differs_from_base
+
+
+def _invalid(message: str) -> VerifyctlError:
+    return VerifyctlError(ErrorCode.INVALID_DECLARATION, message)
+
+
+def _exists(file: str) -> bool:
+    try:
+        os.lstat(file)
+    except FileNotFoundError:
+        return False
+    except OSError as error:
+        raise VerifyctlError(ErrorCode.INTERNAL, f"{file}: {error.strerror}") from None
+    return True
+
+
+def decide(root: str, config: Config, repo_id: str | None) -> Decision:
+    """Whether anything is declared. Reads no file of the tree."""
+    entry = config.repo(repo_id)
+    if entry.declaration is not None:
+        return Decision(Source.USER_CONFIG)
+    if not _exists(os.path.join(root, FILE_NAME)):
+        return Decision(Source.NONE, NotDeclared.NO_DECLARATION)
+    if not entry.enabled:
+        return Decision(Source.NONE, NotDeclared.NOT_ENABLED)
+    return Decision(Source.COMMITTED)
+
+
+def resolve_dir(root: str, directory: str) -> str | None:
+    """The directory a step's ``dir`` names, following symlinks; ``None`` if it is not one inside
+    the tree and outside ``.git``."""
+    # TODO(#13): call this again when a step starts; an earlier step can replace the directory.
+    top = os.path.realpath(root)
+    found = os.path.realpath(os.path.join(top, directory))
+    if os.path.commonpath((top, found)) != top or not os.path.isdir(found):
+        return None
+    inside = os.path.relpath(found, top).split(os.sep)
+    return None if ".git" in (part.lower() for part in inside) else found
+
+
+def _check_dirs(declared: Declaration, root: str, where: str) -> None:
+    lists = [("", declared)]
+    lists += [(f"packages.{name}.", package) for name, package in declared.packages.items()]
+    for prefix, owner in lists:
+        for tier, steps in (("lite", owner.lite), ("full", owner.full)):
+            for index, step in enumerate(steps or ()):
+                if resolve_dir(root, step.dir) is None:
+                    raise _invalid(
+                        f"{where}{prefix}{tier}.{index}.dir: not a directory inside the tree"
+                    )
+
+
+def read_committed(root: str) -> tuple[Declaration, dict[str, Any]]:
+    """Parse and check the committed file, enabled or not. ``run`` goes through ``load``."""
+    # TODO(#8): ``validate`` also checks a committed file that is not used.
+    file = os.path.join(root, FILE_NAME)
+    try:
+        if not stat.S_ISREG(os.lstat(file).st_mode):
+            raise _invalid(f"{file}: not a regular file (a symlink is not followed)")
+        parsed = parse_mapping(read_regular(file, follow=False, limit=BASE_FILE_LIMIT))
+        declared = parse_declaration(parsed)
+    except OSError as error:
+        raise _invalid(f"{file}: cannot read: {error.strerror}") from None
+    except (YamlError, DeclarationError) as error:
+        raise _invalid(f"{file}: {error}") from None
+    _check_dirs(declared, root, f"{file}: ")
+    return declared, parsed
+
+
+def load(root: str, config: Config, repo_id: str | None) -> Loaded:
+    """The effective declaration of the tree at ``root``."""
+    decision = decide(root, config, repo_id)
+    if decision.source is Source.COMMITTED:
+        declared, parsed = read_committed(root)
+        return Loaded(decision.source, None, declared, parsed)
+    if decision.source is Source.NONE:
+        return Loaded(decision.source, decision.reason)
+    assert repo_id is not None  # only an entry of an id holds a declaration
+    mapping = config.repo(repo_id).declaration
+    assert mapping is not None
+    declared = parse_declaration(mapping)  # config loading has checked the shape
+    where = f"{config.declaration_file(repo_id)}: repos.{repo_id}.declaration."
+    _check_dirs(declared, root, where)
+    return Loaded(decision.source, None, declared)
+
+
+def _same(one: object, other: object) -> bool:
+    """Equality that does not take ``true`` or ``1.0`` for ``1``."""
+    if type(one) is not type(other):
+        return False
+    if isinstance(one, dict) and isinstance(other, dict):
+        return one.keys() == other.keys() and all(_same(v, other[k]) for k, v in one.items())
+    if isinstance(one, list) and isinstance(other, list):
+        return len(one) == len(other) and all(map(_same, one, other))
+    return one == other
+
+
+def differs_from_base(repo: RepoGit, merge_base: str | None, loaded: Loaded) -> bool | None:
+    """``None`` for a user-config declaration, with no base commit and with nothing declared."""
+    if loaded.parsed is None or merge_base is None:
+        return None
+    data = base_file(repo, merge_base, FILE_NAME)
+    if data is None:
+        return True
+    try:
+        base = parse_mapping(data)
+    except YamlError:
+        return True
+    return not _same(loaded.parsed, base)

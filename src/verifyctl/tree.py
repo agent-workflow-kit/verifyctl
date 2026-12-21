@@ -1,4 +1,4 @@
-"""Locating the working tree (interface.md, Working tree).
+"""Locating the working tree (interface.md, Working tree) and its repo id (Repo identity).
 
 Git is never left to discover a repository: ``.git`` and ``commondir`` are read here, and the
 result is passed to every command as ``--git-dir`` and ``--work-tree``.
@@ -7,16 +7,25 @@ result is passed to every command as ``--git-dir`` and ``--work-tree``.
 from __future__ import annotations
 
 import os
+import re
 import stat
 from collections.abc import Callable
 from dataclasses import dataclass
 
+from .config import Config
 from .errors import ErrorCode, RefusalReason, VerifyctlError
 from .hardgit import HardGit, RepoGit
 
-# TODO(#7): derive the repo id (interface.md, Repo identity) with ``RepoGit.origin_url``.
-
 _POINTER_LIMIT = 64 * 1024  # bytes; `.git`, `commondir` and `gitdir` hold one path
+
+_URL_LIMIT = 2048
+_DEFAULT_PORTS = {"http": 80, "https": 443, "ssh": 22, "git": 9418}
+_HOST = re.compile(r"[a-z0-9][a-z0-9.-]*")
+_PORT = re.compile(r"[1-9][0-9]{0,4}")
+_SEGMENT = re.compile(r"[A-Za-z0-9._-]+")
+# Printable ASCII, without what one URL parser reads differently from another.
+_URL_TEXT = re.compile(r"[!-~]+")
+_AMBIGUOUS = frozenset("?#\\%[]")
 
 
 @dataclass(frozen=True)
@@ -141,3 +150,73 @@ def locate(start: str, git: HardGit, *, owner_of: Callable[[str], int] = _owner)
                 f"the git directory does not point back at this tree (core.worktree): {root!r}"
             )
     return WorkTree(root, git_dir, common_dir)
+
+
+def remote_id(url: str) -> str | None:
+    """``host/<project path>`` of a remote URL; ``None`` for anything else.
+
+    A URL that could be read as naming another host than the one it contacts gives no id: the
+    id decides what may run.
+    """
+    if len(url) > _URL_LIMIT or not _URL_TEXT.fullmatch(url) or _AMBIGUOUS & set(url):
+        return None
+    port = ""
+    if "://" in url:
+        scheme, _, rest = url.partition("://")
+        if scheme not in _DEFAULT_PORTS:
+            return None
+        authority, _, path = rest.partition("/")
+        if authority.count("@") > 1:
+            return None
+        host, colon, port = authority.rpartition("@")[2].partition(":")
+        if colon:
+            if not _PORT.fullmatch(port) or int(port) > 65535:
+                return None
+            port = "" if int(port) == _DEFAULT_PORTS[scheme] else f":{port}"
+    else:
+        # scp-like: a colon before the first slash. Otherwise it is a local path.
+        authority, colon, path = url.partition(":")
+        if not colon or "/" in authority or path.startswith(":") or authority.count("@") > 1:
+            return None
+        host = authority.rpartition("@")[2]
+        if host.lower() in ("file", *_DEFAULT_PORTS):  # a mistyped URL
+            return None
+        path = path.removeprefix("/")
+    host = host.lower()
+    segments = path.removesuffix(".git").split("/")
+    if not _HOST.fullmatch(host) or host == "local":  # only a ``local/`` entry names that
+        return None
+    if not all(_SEGMENT.fullmatch(s) and s not in (".", "..", ".git") for s in segments):
+        return None
+    return f"{host}{port}/{'/'.join(segments)}"
+
+
+def _common_dir_of(clone: str, git: HardGit) -> str | None:
+    """The common dir of the repository ``clone`` is in; ``None`` if it is not in one."""
+    try:
+        return locate(clone, git).common_dir
+    except VerifyctlError as error:
+        no_tree = (ErrorCode.USAGE, ErrorCode.NOT_A_WORK_TREE, ErrorCode.REFUSED)
+        if error.code in no_tree:
+            return None
+        raise
+
+
+def repo_id(tree: WorkTree, git: HardGit, config: Config) -> str | None:
+    """A ``local/`` entry of this repository, else the id of ``origin``, else ``None``."""
+    local = [
+        key
+        for key, entry in config.repos.items()
+        if key.startswith("local/")
+        and entry.clone is not None
+        and _common_dir_of(entry.clone, git) == tree.common_dir
+    ]
+    if len(local) > 1:
+        raise VerifyctlError(
+            ErrorCode.INVALID_CONFIG,
+            f"repos.{local[0]} and repos.{local[1]}: both have a clone of this repository",
+        )
+    if local:
+        return local[0]
+    url = tree.git(git).origin_url(tree.common_dir)
+    return None if url is None else remote_id(url)

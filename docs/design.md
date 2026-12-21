@@ -198,7 +198,8 @@ step first and then signal the group, accepting a theoretical pid reuse; the mac
 - Dependencies: `pyyaml` (config and declarations) and `pydantic` (validation), as the design
   guide lists them. Nothing else at run time.
 - One gateway module for `git`, step processes, the clock and signals.
-- Modules: `tree` (locate the working tree and repo id), `hardgit`, `changes`, `declaration`,
-  `select`, `runner`, `logs`, `records`, `lock`, `config`, `cli`, with `duration` and `yamlio`
-  (strict YAML) as helpers of `config` and `declaration`.
+- Modules: `tree` (locate the working tree and repo id), `hardgit`, `changes`, `declaration`
+  (opt-in, loading), `select`, `runner`, `logs`, `records`, `lock`, `config`, `cli`, with
+  `declschema` (the shape of a declaration), `duration` and `yamlio` (strict YAML) as helpers of
+  `config` and `declaration`.
 - The hardened recipe needs a `live` regression test with marker programs, as in G1 to G3.

@@ -29,6 +29,7 @@ from pydantic import (
     model_validator,
 )
 
+from verifyctl.declschema import parse_declaration
 from verifyctl.duration import parse_duration
 from verifyctl.errors import ErrorCode, VerifyctlError
 from verifyctl.yamlio import YamlError, parse_mapping, read_regular
@@ -83,6 +84,11 @@ def _clone(value: str) -> str:
     return _home().rstrip("/") + value[1:] if value.startswith("~") else value
 
 
+def _declaration(value: dict[str, Any]) -> dict[str, Any]:
+    parse_declaration(value)  # its ValueError names the key
+    return value
+
+
 def _env_name(value: str) -> str:
     if not value or "=" in value or "\0" in value:
         raise ValueError("must be a variable name")
@@ -125,8 +131,7 @@ class StepTimeoutOverride(_Model):
 
 class RepoEntry(_Model):
     enabled: bool = False
-    # TODO(#7): validate the shape (schemas/declaration.json); only "a mapping" is checked here.
-    declaration: dict[str, Any] | None = None
+    declaration: Annotated[dict[str, Any], AfterValidator(_declaration)] | None = None
     clone: Annotated[str, AfterValidator(_clone)] | None = None  # ~/ expanded, not resolved
     step_timeout: StepTimeoutOverride = Field(default_factory=StepTimeoutOverride)
 

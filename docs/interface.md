@@ -519,21 +519,30 @@ invalid declaration runs nothing and writes no record.
   joined into one pipe, and **its own session and process group**, so it has no controlling
   terminal.
 - A command name without a slash is looked up on `PATH`; relative and empty `PATH` entries are
-  dropped, both for the lookup and in the step's environment. A name with a slash is resolved
-  from the step's `dir`. A command that cannot be started makes the step `error`.
-- **Timeout:** the step's process group gets SIGTERM, then SIGKILL after `kill_grace`. The step
+  dropped, both for the lookup and in the step's environment; when no entry is left, or there is
+  no `PATH`, the step gets no `PATH` and no such name is found. A name with a slash is resolved
+  from the step's `dir`. A command that cannot be started makes the step `error`, as does a
+  `dir` that at that moment is not a directory inside the working tree.
+- **Timeout:** every process group in the step's session gets SIGTERM, then SIGKILL after `kill_grace`. The step
   is `timeout` whatever it exits with. Later steps still run.
-- **Leftovers:** when the step's first process exits, anything left in its group is stopped the
-  same way. A step cannot leave a background process behind through `verifyctl`.
+- **Leftovers:** when the step's first process exits, anything left in its session is stopped the
+  same way, also in a process group made inside the step (as `timeout` and `set -m` do). A step
+  cannot leave a background process behind through `verifyctl`.
+- **Not stopped:** if a process of the step is still there after SIGKILL, or the step's first
+  process was reaped by something else, a step that would be `pass` is `error`; `fail`, `timeout`
+  and `interrupted` stay as they are.
 - **Output after exit:** `verifyctl` waits at most `kill_grace` plus 5 seconds for the pipe to
   close, then stops reading.
-- **Signals:** SIGINT, SIGTERM or SIGHUP stops the current group as for a timeout, skips the
+- **Signals:** SIGINT, SIGTERM or SIGHUP stops the current step as for a timeout, skips the
   remaining steps (`not_run`) and records `fail`, `interrupted`. A second signal sends SIGKILL at
-  once. A signal that was ignored when `verifyctl` started (as under `nohup`) stays ignored for
+  once and stops waiting for output. A signal that was ignored when `verifyctl` started (as under `nohup`) stays ignored for
   SIGHUP.
-- `verifyctl` signals only process groups it created for a step, never by name or pattern.
+- `verifyctl` signals only process groups in a session it created for a step, never by name or
+  pattern.
 
-A process that starts its own session leaves the group and is not stopped. SIGKILL of
+Only a process that starts its own session escapes and is not stopped. Finding the other groups
+of a session needs `/proc`: without it (macOS) only the step's first process group is stopped,
+and whether something is left cannot be told. SIGKILL of
 `verifyctl` itself leaves the current step running; on Linux the step's first process is also
 asked to receive SIGTERM when `verifyctl` dies (`PR_SET_PDEATHSIG`, best effort). The next run
 in that tree [refuses](#locking) while the step's processes are still there.
@@ -683,7 +692,7 @@ block each other. A step process does not inherit the lock.
 
 While a step runs, the lock file records the run id and the step: its session id (also its
 process group id), the start time of its first process and the boot id. The entry is cleared once
-the group has been stopped. A run that gets the lock and finds an entry checks whether that group
+the step's processes have been stopped. A run that gets the lock and finds an entry checks whether that group
 is **verifiably still the same**: the same boot, and either a live process with that id and that
 start time, or, with that process gone, a live process in that session that started no earlier.
 If so, the run exits 20 with `reason: stale_step`, naming the earlier run and the session id.

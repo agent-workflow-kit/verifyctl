@@ -19,7 +19,7 @@
             },
             {
               "type": "string",
-              "pattern": "^[0-9]+(\\.[0-9]+)?(ms|s|m)?$"
+              "pattern": "^(?!0+(\\.0+)?(ms|s|m)?$)[0-9]+(\\.[0-9]+)?(ms|s|m)?$"
             }
           ]
         },
@@ -31,7 +31,7 @@
             },
             {
               "type": "string",
-              "pattern": "^[0-9]+(\\.[0-9]+)?(ms|s|m)?$"
+              "pattern": "^(?!0+(\\.0+)?(ms|s|m)?$)[0-9]+(\\.[0-9]+)?(ms|s|m)?$"
             }
           ]
         }
@@ -73,7 +73,7 @@
         },
         {
           "type": "string",
-          "pattern": "^[0-9]+(\\.[0-9]+)?(ms|s|m)?$"
+          "pattern": "^(?!0+(\\.0+)?(ms|s|m)?$)[0-9]+(\\.[0-9]+)?(ms|s|m)?$"
         }
       ]
     },
@@ -85,7 +85,7 @@
         },
         {
           "type": "string",
-          "pattern": "^[0-9]+(\\.[0-9]+)?(ms|s|m|h|d)?$"
+          "pattern": "^(?!0+(\\.0+)?(ms|s|m|h|d)?$)[0-9]+(\\.[0-9]+)?(ms|s|m|h|d)?$"
         }
       ]
     },
@@ -134,7 +134,7 @@
                         },
                         {
                           "type": "string",
-                          "pattern": "^[0-9]+(\\.[0-9]+)?(ms|s|m)?$"
+                          "pattern": "^(?!0+(\\.0+)?(ms|s|m)?$)[0-9]+(\\.[0-9]+)?(ms|s|m)?$"
                         }
                       ]
                     },
@@ -146,38 +146,10 @@
                         },
                         {
                           "type": "string",
-                          "pattern": "^[0-9]+(\\.[0-9]+)?(ms|s|m)?$"
+                          "pattern": "^(?!0+(\\.0+)?(ms|s|m)?$)[0-9]+(\\.[0-9]+)?(ms|s|m)?$"
                         }
                       ]
                     }
-                  }
-                },
-                "lock_wait": {
-                  "anyOf": [
-                    {
-                      "type": "number",
-                      "minimum": 0
-                    },
-                    {
-                      "type": "string",
-                      "pattern": "^[0-9]+(\\.[0-9]+)?(ms|s|m)?$"
-                    }
-                  ]
-                },
-                "log_max_bytes": {
-                  "type": "integer",
-                  "minimum": 1024
-                },
-                "mask_env": {
-                  "type": "array",
-                  "items": {
-                    "type": "string"
-                  }
-                },
-                "drop_env": {
-                  "type": "array",
-                  "items": {
-                    "type": "string"
                   }
                 }
               }
@@ -187,7 +159,7 @@
             "clone"
           ]
         },
-        "^(?!local/)[a-z0-9.-]+(:[0-9]+)?(/[A-Za-z0-9._-]+)+$": {
+        "^(?!local(:[0-9]+)?/)[a-z0-9.-]+(:[0-9]+)?(/[A-Za-z0-9._-]+)+$": {
           "allOf": [
             {
               "type": "object",
@@ -217,7 +189,7 @@
                         },
                         {
                           "type": "string",
-                          "pattern": "^[0-9]+(\\.[0-9]+)?(ms|s|m)?$"
+                          "pattern": "^(?!0+(\\.0+)?(ms|s|m)?$)[0-9]+(\\.[0-9]+)?(ms|s|m)?$"
                         }
                       ]
                     },
@@ -229,38 +201,10 @@
                         },
                         {
                           "type": "string",
-                          "pattern": "^[0-9]+(\\.[0-9]+)?(ms|s|m)?$"
+                          "pattern": "^(?!0+(\\.0+)?(ms|s|m)?$)[0-9]+(\\.[0-9]+)?(ms|s|m)?$"
                         }
                       ]
                     }
-                  }
-                },
-                "lock_wait": {
-                  "anyOf": [
-                    {
-                      "type": "number",
-                      "minimum": 0
-                    },
-                    {
-                      "type": "string",
-                      "pattern": "^[0-9]+(\\.[0-9]+)?(ms|s|m)?$"
-                    }
-                  ]
-                },
-                "log_max_bytes": {
-                  "type": "integer",
-                  "minimum": 1024
-                },
-                "mask_env": {
-                  "type": "array",
-                  "items": {
-                    "type": "string"
-                  }
-                },
-                "drop_env": {
-                  "type": "array",
-                  "items": {
-                    "type": "string"
                   }
                 }
               }

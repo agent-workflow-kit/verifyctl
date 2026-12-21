@@ -33,6 +33,7 @@
         "reason": {
           "enum": [
             "busy",
+            "stale_step",
             "untrusted_tree"
           ]
         },

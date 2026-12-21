@@ -12,9 +12,10 @@
     "commit",
     "started",
     "finished",
-    "scope",
+    "coverage",
     "dirty",
     "tree",
+    "any_branch",
     "declaration"
   ],
   "properties": {
@@ -31,14 +32,7 @@
       "$ref": "../defs.json#/$defs/run_id"
     },
     "commit": {
-      "anyOf": [
-        {
-          "$ref": "../defs.json#/$defs/sha"
-        },
-        {
-          "type": "null"
-        }
-      ]
+      "$ref": "../defs.json#/$defs/sha"
     },
     "started": {
       "$ref": "../defs.json#/$defs/time"
@@ -46,7 +40,7 @@
     "finished": {
       "$ref": "../defs.json#/$defs/time"
     },
-    "scope": {
+    "coverage": {
       "const": "all"
     },
     "dirty": {
@@ -54,6 +48,9 @@
     },
     "tree": {
       "type": "string"
+    },
+    "any_branch": {
+      "type": "boolean"
     },
     "declaration": {
       "$ref": "../defs.json#/$defs/declaration_info"

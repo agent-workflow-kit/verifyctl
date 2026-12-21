@@ -320,6 +320,88 @@
           }
         }
       }
+    },
+    {
+      "if": {
+        "properties": {
+          "reason": {
+            "enum": [
+              "no_declaration",
+              "not_enabled"
+            ]
+          }
+        },
+        "required": [
+          "reason"
+        ]
+      },
+      "then": {
+        "properties": {
+          "base": {
+            "type": "null"
+          },
+          "dirty": {
+            "type": "null"
+          },
+          "changed_count": {
+            "type": "null"
+          },
+          "scope": {
+            "type": "null"
+          },
+          "packages": {
+            "maxItems": 0
+          },
+          "missing": {
+            "maxItems": 0
+          },
+          "steps": {
+            "maxItems": 0
+          },
+          "declaration": {
+            "properties": {
+              "source": {
+                "const": "none"
+              }
+            }
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "dirty": {
+            "type": "boolean"
+          },
+          "changed_count": {
+            "type": "integer"
+          },
+          "scope": {
+            "type": "object"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "reason": {
+            "enum": [
+              "no_changes",
+              "no_steps"
+            ]
+          }
+        },
+        "required": [
+          "reason"
+        ]
+      },
+      "then": {
+        "properties": {
+          "steps": {
+            "maxItems": 0
+          }
+        }
+      }
     }
   ]
 }

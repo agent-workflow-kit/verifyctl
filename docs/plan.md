@@ -22,6 +22,9 @@ The order of work and the versions it leads to. Behaviour is specified in
 | 4: Release readiness | #16, #17, #18, #19, #20 | security pass, live tests, platform checks, README, first usable release | #16, #17 and #19 in parallel; #18 after #17; #20 last |
 | 1.0 | #21 | frozen interface | after a caller has used it unchanged |
 
+#20 also waits for awkit-docs issue #110, which brings the shared rules in line with repo-declared
+commands.
+
 Tracking issues: #22 (follow-ups in other tools) and #23 (1.x ideas).
 
 ## Version roadmap

@@ -61,7 +61,6 @@
       "additionalProperties": false,
       "required": [
         "source",
-        "digest",
         "differs_from_base"
       ],
       "properties": {
@@ -70,17 +69,6 @@
             "user_config",
             "committed",
             "none"
-          ]
-        },
-        "digest": {
-          "anyOf": [
-            {
-              "type": "string",
-              "pattern": "^sha256:[0-9a-f]{64}$"
-            },
-            {
-              "type": "null"
-            }
           ]
         },
         "differs_from_base": {
@@ -135,7 +123,9 @@
       "additionalProperties": false,
       "required": [
         "requested",
-        "coverage"
+        "coverage",
+        "uncovered",
+        "uncovered_repo_wide"
       ],
       "properties": {
         "requested": {
@@ -150,6 +140,15 @@
             "all",
             "partial"
           ]
+        },
+        "uncovered": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/name"
+          }
+        },
+        "uncovered_repo_wide": {
+          "type": "boolean"
         }
       }
     },

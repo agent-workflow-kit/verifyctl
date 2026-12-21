@@ -50,8 +50,9 @@
               "path_missing",
               "tier_missing",
               "dependency_cycle",
-              "command_not_found",
-              "mask_value_short"
+              "mask_value_short",
+              "filters_blanked",
+              "remote_entry_shadowed"
             ]
           },
           "message": {

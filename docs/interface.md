@@ -59,9 +59,14 @@ Every working tree has one **repo id**, the key of its `repos:` entry. `run`, `v
    the branch of the main checkout). Of several URL values the first counts, as for a fetch. No
    id is given when any value is empty (newer git resets the list there), or when a file that
    supplies a value lies, by its path or by what it resolves to, outside the common dir and
-   inside the current tree or the main checkout: a branch could change such a file and so choose
-   its own id. The main checkout is the parent of a common dir named `.git`, else the
-   `core.worktree` of the common dir's `config`. A path outside the characters of a local id (below) gives no id,
+   inside a working tree of the repository: a branch could change such a file and so choose
+   its own id. The same holds for a file that has an include directive (`include.path`,
+   `includeIf.<condition>.path`), as it chooses which file supplies the value. "By its path"
+   covers the file and each directory the path passes through, however the tree is reached
+   (only the directory holding each is resolved); a directory that holds the common dir does
+   not count. The working trees are the current tree, the main checkout and each linked
+   worktree named by a `<common dir>/worktrees/*/gitdir`. The main checkout is the parent of a
+   common dir named `.git`, else the `core.worktree` of the common dir's `config`. A path outside the characters of a local id (below) gives no id,
    and so does the host `local`, which only rule 1 can name. The scp-like form is a `:` before
    the first `/`, with or without `user@`. So that the id cannot name another host than the one
    git contacts, a URL also gives no id when it holds a space, a control or non-ASCII character
@@ -356,6 +361,7 @@ These are the only commands run (each with the recipe's options; `<REF>` is the 
 ```text
 git version
 git config --file <common dir>/config --includes --show-origin -z --get-all remote.origin.url
+git config --file <common dir>/config --includes --show-origin -z --get-regexp '^include\.path$|^includeif\..*\.path$'
 git config --file <git dir>/config --get core.worktree
 git config --list -z
 git rev-parse --git-common-dir
@@ -370,7 +376,7 @@ git cat-file -s <object>
 git cat-file blob <object>
 ```
 
-The `remote.origin.url` query gets `--git-dir=<common dir>`
+The `remote.origin.url` and include directive queries get `--git-dir=<common dir>`
 ([Repo identity](#repo-identity)). `core.worktree` is read from the common dir's `config` too,
 to find the main checkout when the common dir is not named `.git`.
 

@@ -117,6 +117,7 @@ def everything(repo: Path, base: str) -> changes.Changes:
     changes.base_file(at, base, "one.a")
     at.is_ancestor(base, "HEAD")
     at.origin_urls(found.common_dir)
+    at.include_origins(found.common_dir)
     at.worktree_setting(found.git_dir)
     return result
 
@@ -342,6 +343,7 @@ def test_only_the_listed_commands_run(tmp_path: Path, markers: Markers) -> None:
     changes.base_file(at, first, "one.a")
     at.is_ancestor(first, result.head or "")
     at.origin_urls(found.common_dir)
+    at.include_origins(found.common_dir)
     at.worktree_setting(found.git_dir)
     head = result.head or ""
     sha = git(repo, "-c", "core.fsmonitor=", "rev-parse", f"{first}:one.a").decode().strip()
@@ -352,6 +354,8 @@ def test_only_the_listed_commands_run(tmp_path: Path, markers: Markers) -> None:
         ("rev-parse", "--git-common-dir"),
         ("config", "--file", f"{found.common_dir}/config", "--includes", "--show-origin", "-z",
          "--get-all", "remote.origin.url"),
+        ("config", "--file", f"{found.common_dir}/config", "--includes", "--show-origin", "-z",
+         "--get-regexp", r"^include\.path$|^includeif\..*\.path$"),
         ("config", "--file", f"{found.git_dir}/config", "--get", "core.worktree"),
         ("rev-parse", "--verify", "--quiet", "--end-of-options", "HEAD^{commit}"),
         ("rev-parse", "--verify", "--quiet", "--end-of-options", f"{first}^{{commit}}"),

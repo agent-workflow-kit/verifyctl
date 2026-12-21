@@ -217,6 +217,59 @@ def _inside(path: str, directory: str) -> bool:
     return os.path.commonpath((path, directory)) == directory
 
 
+def _linked_roots(common_dir: str) -> list[str]:
+    """The roots of the linked worktrees the common dir names; a broken entry names none."""
+    worktrees = os.path.join(common_dir, "worktrees")
+    try:
+        names = os.listdir(worktrees)
+    except OSError:
+        return []
+    roots = []
+    for name in names:
+        entry = os.path.join(worktrees, name)
+        try:
+            dot_git = _read_path(os.path.join(entry, "gitdir"))
+        except VerifyctlError:
+            continue
+        if os.path.basename(dot_git) == ".git":
+            roots.append(_resolve(entry, os.path.dirname(dot_git)))
+    return roots
+
+
+def _checkouts(tree: WorkTree, repo: RepoGit) -> list[str]:
+    """Every working tree of the repository that is known."""
+    checkouts = [tree.root, *_linked_roots(tree.common_dir)]
+    if os.path.basename(tree.common_dir) == ".git":
+        checkouts.append(os.path.dirname(tree.common_dir))
+    else:
+        main = repo.worktree_setting(tree.common_dir)
+        if main is not None:
+            checkouts.append(_resolve(tree.common_dir, main))
+    return checkouts
+
+
+def _branch_controlled(file: str, common_dir: str, checkouts: list[str]) -> bool:
+    """Whether a checkout of a branch can change what ``file`` reads.
+
+    Tested are the target of ``file``, and ``file`` and each directory it passes through by
+    name, with only the directory holding it resolved: a symlink in a tree counts however the
+    tree was reached. ``file`` is not normalised, as ``..`` after a symlink is not lexical.
+    """
+    paths = [os.path.realpath(file)]
+    while (parent := os.path.dirname(file)) != file:
+        name = os.path.basename(file)
+        if name not in ("", ".", ".."):
+            paths.append(os.path.join(os.path.realpath(parent), name))
+        file = parent
+    return any(
+        # what holds the common dir holds more than a branch's files
+        not _inside(path, common_dir)
+        and not _inside(common_dir, path)
+        and any(path != c and _inside(path, c) for c in checkouts)
+        for path in paths
+    )
+
+
 def _origin_url(tree: WorkTree, git: HardGit) -> str | None:
     """The URL a fetch from ``origin`` uses, unless a branch could have chosen it."""
     repo = tree.git(git)
@@ -224,21 +277,15 @@ def _origin_url(tree: WorkTree, git: HardGit) -> str | None:
     # an empty value resets the list in newer git: what is used then depends on the version
     if not values or not all(value for _, value in values):
         return None
-    checkouts = [tree.root]
-    if os.path.basename(tree.common_dir) == ".git":
-        checkouts.append(os.path.dirname(tree.common_dir))
-    else:
-        main = repo.worktree_setting(tree.common_dir)
-        if main is not None:
-            checkouts.append(_resolve(tree.common_dir, main))
-    for origin in dict.fromkeys(origin for origin, _ in values):
+    checkouts = _checkouts(tree, repo)
+    # a file that only includes another chooses the URL as much as one that holds it
+    origins = [origin for origin, _ in values] + repo.include_origins(tree.common_dir)
+    for origin in dict.fromkeys(origins):
         if not origin.startswith("file:"):
             return None
         file = os.path.join(tree.root, origin.removeprefix("file:"))
-        # by name and by target: a branch controls a symlink in the tree as much as a file
-        for path in (os.path.normpath(file), os.path.realpath(file)):
-            if not _inside(path, tree.common_dir) and any(_inside(path, c) for c in checkouts):
-                return None
+        if _branch_controlled(file, tree.common_dir, checkouts):
+            return None
     return values[0][1]
 
 

@@ -184,7 +184,7 @@ verifyctl run --tier lite|full [--base REF] [--scope auto|all|PACKAGE]...
 | `--base REF` | commit the changes are measured from; default `HEAD` |
 | `--scope` | default `auto`; `all`, or one or more package names (repeat the flag) |
 | `--wait DURATION` | how long to wait for [the lock](#locking); default `lock_wait` |
-| `--output FILE` | also write the JSON result to `FILE`, atomically, whenever there is a result |
+| `--output FILE` | also write the JSON result, or on an error exit the error envelope, to `FILE`, atomically |
 | `--dry-run` | report what would run; runs no step, takes no lock, writes nothing |
 
 `run` works on a dirty tree. In order it:
@@ -203,8 +203,8 @@ verifyctl run --tier lite|full [--base REF] [--scope auto|all|PACKAGE]...
 
 **`--output`.** Once the command line has been accepted, `run` first removes an existing regular
 file or symlink at `FILE` (exit 2 if it cannot), so an older result never survives. It then
-writes the result, or on an error exit the [error envelope](#errors). A killed run leaves no
-file. A command line that cannot be parsed leaves `FILE` alone. Put `FILE` outside the working
+writes the result, or on an error exit the [error envelope](#errors). A run killed with SIGKILL
+leaves no file. A command line that cannot be parsed leaves `FILE` alone. Put `FILE` outside the working
 tree: inside it, it makes the tree dirty and, as a file in no package, selects every package.
 
 **Calling `run`.** Set the caller's own timeout above the step timeouts, and stop `verifyctl`
@@ -240,6 +240,10 @@ Prints the newest **clean pass** of the tier that applies to the caller's branch
 passes of the repo id, from any of its working trees, the newest whose commit is `HEAD` or an
 ancestor of `HEAD`. `--any-branch` drops the ancestry filter. So does `--repo ID`, which needs no
 working tree; without it the id is the current tree's.
+
+For the filter, a record whose commit equals `HEAD` qualifies without a git call. Otherwise
+`git merge-base --is-ancestor` exiting 0 qualifies it; any other exit, including for a commit
+that is not in this clone, skips the record and is not an error. A timeout is still `internal`.
 
 A clean pass is a run whose result is `pass`, that has a commit, whose `scope.coverage` is `all`,
 that started on a clean tree (`dirty` false) and whose `changed_during_run` is false. A failed,
@@ -564,7 +568,8 @@ ever on disk.
    or at a character boundary if there is none. When output was dropped, `truncated` is true and
    the log starts with the line `[verifyctl: earlier output dropped; <n> bytes received]`.
 
-The extra 64 KiB means the cut does not expose part of a secret shorter than that.
+When the raw buffer dropped output, whatever remains of its first 64 KiB after steps 2 and 3 is
+discarded before step 4, so part of a secret shorter than that is not exposed.
 
 The log of a step is written when the step ends, also after a timeout or interruption. Log
 content is untrusted text.
@@ -616,7 +621,7 @@ hold text chosen by a repository.
   "steps": [
     {"package": "core", "name": "step-1", "argv": ["uv", "run", "ruff", "check"],
      "status": "fail", "exit_code": 1, "signal": null, "duration_s": 0.4,
-     "log": "/home/u/.local/state/verifyctl/runs/.../01-step-1.log", "truncated": false}
+     "log": "/home/u/.local/state/verifyctl/runs/.../001-step-1.log", "truncated": false}
   ]
 }
 ```

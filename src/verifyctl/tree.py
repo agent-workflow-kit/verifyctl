@@ -83,8 +83,13 @@ def _find_root(start: str) -> str:
     if not os.path.isdir(current):
         current = os.path.dirname(current)
     while True:
-        if os.path.lexists(os.path.join(current, ".git")):
+        try:
+            os.lstat(os.path.join(current, ".git"))
             return current
+        except (FileNotFoundError, NotADirectoryError):
+            pass
+        except OSError as e:  # absent is not the same as unreadable
+            raise _not_a_tree(f"cannot check {current!r} for .git: {e.strerror}") from None
         if _looks_like_git_dir(current):
             raise _Outside(f"inside a git directory or a bare repository: {current!r}")
         parent = os.path.dirname(current)

@@ -179,6 +179,12 @@ def test_clone_missing(repo: Path, tmp_path: Path, capsys) -> None:
     assert "local/below" in message(document, "clone_missing")
 
 
+def test_clone_missing_message_covers_refused_clones(repo: Path, tmp_path: Path, capsys) -> None:
+    configure({"local/gone": {"clone": str(tmp_path / "gone")}})
+    text = message(validate(capsys), "clone_missing")
+    assert "does not name a usable working tree root (missing, not a root, or refused)" in text
+
+
 def test_a_local_entry_shadows_the_remote_entry(repo: Path, capsys) -> None:
     configure({"local/shop": {"clone": str(repo)}})
     assert validate(capsys)["warnings"] == []
@@ -207,6 +213,26 @@ def test_path_missing_and_tier_missing(repo: Path, capsys) -> None:
     assert "full" in full and full.endswith(": a")
 
 
+def test_path_missing_does_not_follow_a_symlink_out_of_the_tree(
+    repo: Path, tmp_path: Path, capsys
+) -> None:
+    outside = tmp_path / "outside"
+    (outside / "exists").mkdir(parents=True)
+    (repo / "link").symlink_to(outside)
+    put(repo, "version: 1\npackages:\n  a: {paths: [link/exists, link/nope], lite: [], full: []}\n")
+    configure(ENABLED)
+    text = message(validate(capsys), "path_missing")
+    assert "link/exists" in text and "link/nope" in text
+
+
+def test_path_missing_follows_a_symlink_inside_the_tree(repo: Path, capsys) -> None:
+    (repo / "real" / "exists").mkdir(parents=True)
+    (repo / "link").symlink_to("real")
+    put(repo, "version: 1\npackages:\n  a: {paths: [link/exists], lite: [], full: []}\n")
+    configure(ENABLED)
+    assert validate(capsys)["warnings"] == []
+
+
 @pytest.mark.parametrize(
     "text, missing",
     [
@@ -230,6 +256,20 @@ def test_warnings_also_cover_an_unused_file(repo: Path, capsys) -> None:
     assert codes(validate(capsys)) == ["not_enabled", "tier_missing"]
 
 
+def test_declaration_warnings_start_with_their_origin(repo: Path, capsys) -> None:
+    put(repo, "version: 1\nlite: []\n")
+    document = validate(capsys)
+    assert codes(document) == ["not_enabled", "tier_missing"]
+    assert document["warnings"][1]["message"].startswith(".verifyctl.yaml: ")
+    mine = {"version": 1, "lite": []}
+    configure({ID: {"declaration": mine}})
+    document = validate(capsys)
+    assert codes(document) == ["file_unused", "tier_missing", "tier_missing"]
+    origins = [w["message"].split(": ")[0] for w in document["warnings"][1:]]
+    assert origins == ["user config", ".verifyctl.yaml"]
+    assert document["warnings"][1]["message"].startswith("user config: ")
+
+
 @pytest.mark.parametrize("size", [1, 2, 400])
 def test_dependency_cycle(repo: Path, capsys, size: int) -> None:
     packages = {
@@ -241,7 +281,19 @@ def test_dependency_cycle(repo: Path, capsys, size: int) -> None:
     (repo / "x").mkdir()
     document = validate(capsys)
     assert codes(document) == ["dependency_cycle"]
-    assert len(message(document, "dependency_cycle")) < 1000
+    text = message(document, "dependency_cycle")
+    assert all(f"p{i}" in text.replace(",", " ").split() for i in range(size))
+
+
+def test_a_cycle_of_eight_names_every_member(repo: Path, capsys) -> None:
+    packages = {
+        f"pkg{i}": {"paths": ["x"], "depends_on": [f"pkg{(i + 1) % 8}"], "lite": [], "full": []}
+        for i in range(8)
+    }
+    configure({ID: {"declaration": {"version": 1, "packages": packages}}})
+    (repo / "x").mkdir()
+    text = message(validate(capsys), "dependency_cycle")
+    assert all(f"pkg{i}" in text for i in range(8)) and "more" not in text
 
 
 def test_no_cycle_in_a_diamond(repo: Path, capsys) -> None:
@@ -281,6 +333,24 @@ def test_filters_in_gitattributes(repo: Path, capsys, attributes: str) -> None:
 def test_gitattributes_without_a_filter(repo: Path, capsys, attributes: str) -> None:
     (repo / ".gitattributes").write_text(attributes)
     assert validate(capsys)["warnings"] == []
+
+
+def test_a_symlinked_gitattributes_is_not_followed(repo: Path, tmp_path: Path, capsys) -> None:
+    target = tmp_path / "attrs"
+    target.write_text("* filter=x\n")
+    (repo / ".gitattributes").symlink_to(target)
+    assert validate(capsys)["warnings"] == []
+
+
+def test_an_unsearchable_tree_is_not_valid(repo: Path, capsys) -> None:
+    if os.geteuid() == 0:
+        pytest.skip("root searches every directory")
+    repo.chmod(0o600)
+    try:
+        error = out_of(capsys, "cli/error", "validate", "--tree", str(repo), code=2)["error"]
+    finally:
+        repo.chmod(0o700)
+    assert error["code"] == "not_a_work_tree"
 
 
 def test_an_oversized_gitattributes_is_said_to_be_unchecked(repo: Path, capsys) -> None:

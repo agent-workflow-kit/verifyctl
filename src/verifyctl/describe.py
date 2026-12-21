@@ -54,9 +54,19 @@ def _listed(items: Iterable[str]) -> str:
 # --- warnings about a declaration ---
 
 
+def _exists(root: str, path: str) -> bool:
+    """Whether ``path`` exists in the tree. A symlink that leads out of the tree is not
+    followed, so that this is no oracle for the host; the last component is never followed."""
+    parent, name = os.path.split(os.path.join(root, path))
+    real = os.path.realpath(parent)
+    if os.path.commonpath((real, root)) != root:
+        return False
+    return os.path.lexists(os.path.join(real, name))
+
+
 def _missing_paths(declared: Declaration, root: str) -> Iterable[str]:
     for name, package in declared.packages.items():
-        missing = [p for p in package.paths if not os.path.lexists(os.path.join(root, p))]
+        missing = [p for p in package.paths if not _exists(root, p)]
         if missing:
             yield f"packages.{name}.paths do not exist: {_listed(missing)}"
 
@@ -78,7 +88,8 @@ def _cycle(declared: Declaration) -> str | None:
     try:
         graphlib.TopologicalSorter(needs).prepare()
     except graphlib.CycleError as error:
-        return f"packages depend on each other: {_listed(sorted(set(error.args[1])))}"
+        members = dict.fromkeys(error.args[1])  # in cycle order, each once
+        return f"packages depend on each other: {', '.join(n[:_MAX_SHOWN] for n in members)}"
     return None
 
 
@@ -96,7 +107,11 @@ def _declaration_warnings(declared: Declaration, root: str, origin: str) -> Warn
 
 def _clone_warnings(config: Config, git: HardGit) -> Warnings:
     return [
-        ("clone_missing", f"repos.{key[:_MAX_SHOWN]}.clone is not the root of a working tree")
+        (
+            "clone_missing",
+            f"repos.{key[:_MAX_SHOWN]}.clone does not name a usable working tree root"
+            " (missing, not a root, or refused)",
+        )
         for key, entry in config.repos.items()
         if entry.clone is not None and tree.clone_common_dir(entry.clone, git) is None
     ]

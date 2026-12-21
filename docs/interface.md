@@ -250,8 +250,8 @@ with SIGTERM, never SIGKILL ([Locking](#locking)).
 
 `verifyctl validate` checks the user config and, when the current directory or `--tree` is in a
 working tree, the declaration that would apply to it, and also a committed file that is not
-used. It is offline, read-only and runs no declared command. It exits 0 when everything parses
-(warnings allowed) and 2 otherwise. A directory in no working tree (also a bare repository or the
+used. It is offline, read-only and runs no declared command. It exits 2 for an invalid
+config or declaration; other errors exit as in [Errors](#errors). A directory in no working tree (also a bare repository or the
 inside of a git dir) has only the config checked: `repo` is null, `source` is `none` and no
 `clone` is resolved. A `.git` that is [refused](#working-tree) is an error, not skipped. Schema: [`schemas/cli/validate.json`](../schemas/cli/validate.json).
 
@@ -264,7 +264,9 @@ repository config defines a `filter.<name>`; see [Changed files](#changed-files)
   was checked, also an unused committed file; the message starts with where it came from.
 - `tier_missing`, for each tier: a package does not declare it, or, with no packages, it is not
   declared.
-- `dependency_cycle` names the packages of one cycle.
+- `path_missing`: a symlink in the path that leads out of the working tree is not followed, so the
+  path counts as missing; the last component is not followed either.
+- `dependency_cycle` names every package of one cycle.
 - `remote_entry_shadowed`: the repo id is a `local/` one and `repos:` also has an entry for the id
   of `origin`.
 - `mask_value_short`: a variable named in `mask_env` is set and its value is not empty and has

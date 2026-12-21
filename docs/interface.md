@@ -287,6 +287,9 @@ outside any repository, inside a git dir or in a bare repository is a usage erro
 (`not_a_work_tree`). A tree root, git dir or common dir not owned by the effective user is
 refused (exit 20, `untrusted_tree`).
 
+A `.git` that is a symlink, and a `.git` directory that holds a `commondir` file, are
+`not_a_work_tree`: neither has a back-pointer, so either could borrow another repository.
+
 A `.git` **file** is accepted only when the git dir points back at this tree; otherwise the
 error is `not_a_work_tree`:
 

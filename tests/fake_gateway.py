@@ -12,6 +12,7 @@ import signal
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
+from typing import IO
 
 from verifyctl.gateway import ChildSpec, Completed, Stderr
 
@@ -29,8 +30,10 @@ class FakeChild:
         self.pid = pid
         self.new_session = spec.new_session
         joined = result.stderr if spec.stderr is Stderr.STDOUT else b""
-        self.stdout = io.BytesIO(result.stdout + joined)
-        self.stderr = io.BytesIO(result.stderr) if spec.stderr is Stderr.PIPE else None
+        self.stdout: IO[bytes] | None = io.BytesIO(result.stdout + joined)
+        self.stderr: IO[bytes] | None = (
+            io.BytesIO(result.stderr) if spec.stderr is Stderr.PIPE else None
+        )
         self.signals: list[int] = []
         self.reaped = False
         self._code = None if result.running else result.returncode
@@ -81,7 +84,7 @@ class FakeGateway:
         if code is None:
             child.kill()
             raise TimeoutError(f"fake child {child.pid} did not finish")
-        assert child.stderr is not None
+        assert child.stdout is not None and child.stderr is not None
         return Completed(code, child.stdout.read(), child.stderr.read())
 
 

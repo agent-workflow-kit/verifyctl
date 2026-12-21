@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
-import re
 from enum import IntEnum, StrEnum
 from typing import Any
+
+from verifyctl.output import well_formed
 
 
 class ExitCode(IntEnum):
@@ -52,10 +53,6 @@ _EXIT_CODES = {
     ErrorCode.INTERNAL: ExitCode.INTERNAL,
 }
 
-# A non-UTF-8 byte of an argument or file name arrives as a lone surrogate, which is not
-# valid in JSON text.
-_SURROGATE = re.compile("[\ud800-\udfff]")
-
 
 class VerifyctlError(Exception):
     """A command that has no result. ``reason`` is given exactly when ``code`` is ``refused``."""
@@ -77,5 +74,5 @@ class VerifyctlError(Exception):
         error = {"code": self.code.value}
         if self.reason is not None:
             error["reason"] = self.reason.value
-        error["message"] = _SURROGATE.sub("\ufffd", self.message)
+        error["message"] = well_formed(self.message)
         return {"error": error}

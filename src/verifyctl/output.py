@@ -3,9 +3,18 @@
 from __future__ import annotations
 
 import json
+import re
 import unicodedata
 from collections.abc import Mapping
 from typing import Any
+
+_SURROGATE = re.compile("[\ud800-\udfff]")
+
+
+def well_formed(text: str) -> str:
+    """``text`` as it can stand in JSON: a lone surrogate (a non-UTF-8 byte of an argument or
+    file name) becomes ``U+FFFD``."""
+    return _SURROGATE.sub("\ufffd", text)
 
 
 def render_json(payload: Mapping[str, Any]) -> str:

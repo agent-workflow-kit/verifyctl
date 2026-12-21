@@ -10,7 +10,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, NoReturn, TextIO
 
-from verifyctl import __version__
+from verifyctl import __version__, describe
 from verifyctl.duration import parse_duration
 from verifyctl.errors import ErrorCode, ExitCode, VerifyctlError
 from verifyctl.output import printable, render_json
@@ -42,12 +42,22 @@ def _not_implemented(command: str) -> Handler:
     return handler
 
 
+def _validate(args: argparse.Namespace) -> Result:
+    found = describe.validate(args.config, args.tree)
+    return Result(found.payload, found.human, ExitCode.OK)
+
+
+def _show_declaration(args: argparse.Namespace) -> Result:
+    found = describe.show_declaration(args.config, args.tree)
+    code = ExitCode.OK if found.declared else ExitCode.NOT_FOUND
+    return Result(found.payload, found.human, code)
+
+
 HANDLERS: dict[str, Handler] = {
     # TODO(#13): run. It also owns --output and the rules that need the declaration.
     "run": _not_implemented("run"),
-    # TODO(#8): validate and show-declaration.
-    "validate": _not_implemented("validate"),
-    "show-declaration": _not_implemented("show-declaration"),
+    "validate": _validate,
+    "show-declaration": _show_declaration,
     # TODO(#15): last.
     "last": _not_implemented("last"),
     # TODO(#12): prune.

@@ -22,6 +22,8 @@ SHAPES: dict[str, str] = {
     "error-refused": "cli/error",
     "error-not-implemented": "cli/error",
     "error-interrupted": "cli/error",
+    "validate": "cli/validate",
+    "show-declaration-none": "cli/show-declaration",
 }
 
 

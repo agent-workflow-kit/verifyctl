@@ -1,0 +1,1 @@
+{"schema_version":1,"valid":true,"repo":null,"source":"none","warnings":[{"code":"not_enabled","message":".verifyctl.yaml is not used: user config does not enable this repository"},{"code":"no_repo_id","message":"this working tree has no repo id; only a local/ entry with a clone can name it"}]}

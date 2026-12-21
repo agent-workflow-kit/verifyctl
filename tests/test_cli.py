@@ -52,8 +52,10 @@ def error_of(out: str) -> dict[str, str]:
 
 # --- no unimplemented path looks like a pass ---
 
+IMPLEMENTED = {"validate", "show-declaration"}
 
-@pytest.mark.parametrize("name", COMMANDS)
+
+@pytest.mark.parametrize("name", [n for n in COMMANDS if n not in IMPLEMENTED])
 def test_an_unimplemented_command_is_an_internal_error(
     name: str, capsys: pytest.CaptureFixture[str]
 ) -> None:

@@ -56,6 +56,22 @@ def _looks_like_git_dir(path: str) -> bool:
     )
 
 
+class _Outside(VerifyctlError):
+    """There is no working tree here, as opposed to one that is refused."""
+
+    def __init__(self, message: str) -> None:
+        super().__init__(ErrorCode.NOT_A_WORK_TREE, message)
+
+
+def find_root(start: str) -> str | None:
+    """The root of the working tree around ``start``; ``None`` when it is in none. The root is
+    not checked: ``locate`` does that."""
+    try:
+        return _find_root(start)
+    except _Outside:
+        return None
+
+
 def _find_root(start: str) -> str:
     """The first directory at or above ``start`` with a ``.git`` entry."""
     if "\0" in start or not os.path.exists(start):
@@ -70,10 +86,10 @@ def _find_root(start: str) -> str:
         if os.path.lexists(os.path.join(current, ".git")):
             return current
         if _looks_like_git_dir(current):
-            raise _not_a_tree(f"inside a git directory or a bare repository: {current!r}")
+            raise _Outside(f"inside a git directory or a bare repository: {current!r}")
         parent = os.path.dirname(current)
         if parent == current:
-            raise _not_a_tree(f"not inside a git working tree: {start!r}")
+            raise _Outside(f"not inside a git working tree: {start!r}")
         current = parent
 
 
@@ -191,7 +207,9 @@ def remote_id(url: str) -> str | None:
     return f"{host}{port}/{'/'.join(segments)}"
 
 
-def _common_dir_of(clone: str, git: HardGit, owner_of: Callable[[str], int]) -> str | None:
+def clone_common_dir(
+    clone: str, git: HardGit, owner_of: Callable[[str], int] = _owner
+) -> str | None:
     """The common dir of the repository whose tree root ``clone`` is; ``None`` if it is none.
 
     A directory below a root does not count: a clone that stops being a repository would
@@ -289,6 +307,12 @@ def _origin_url(tree: WorkTree, git: HardGit) -> str | None:
     return values[0][1]
 
 
+def origin_id(tree: WorkTree, git: HardGit) -> str | None:
+    """The id that ``origin`` gives, whether or not a ``local/`` entry wins over it."""
+    url = _origin_url(tree, git)
+    return None if url is None else remote_id(url)
+
+
 def repo_id(
     tree: WorkTree, git: HardGit, config: Config, *, owner_of: Callable[[str], int] = _owner
 ) -> str | None:
@@ -298,7 +322,7 @@ def repo_id(
         for key, entry in config.repos.items()
         if key.startswith("local/")
         and entry.clone is not None
-        and _common_dir_of(entry.clone, git, owner_of) == tree.common_dir
+        and clone_common_dir(entry.clone, git, owner_of) == tree.common_dir
     ]
     if len(local) > 1:
         raise VerifyctlError(
@@ -307,5 +331,4 @@ def repo_id(
         )
     if local:
         return local[0]
-    url = _origin_url(tree, git)
-    return None if url is None else remote_id(url)
+    return origin_id(tree, git)

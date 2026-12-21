@@ -18,6 +18,7 @@ import fcntl
 import hashlib
 import json
 import os
+import re
 import stat
 import time
 from collections.abc import Callable, Mapping
@@ -26,6 +27,7 @@ from typing import Any
 
 from verifyctl.errors import ErrorCode, RefusalReason, VerifyctlError
 from verifyctl.gateway import boot_id, step_alive
+from verifyctl.recordschema import RUN_ID_PATTERN
 from verifyctl.runner import StepProcess
 from verifyctl.statedir import open_existing_dir, open_state_dir
 
@@ -83,7 +85,7 @@ class Entry:
         )
         ok = (
             isinstance(run_id, str)
-            and len(run_id) <= 64
+            and re.fullmatch(RUN_ID_PATTERN, run_id) is not None
             and type(session) is int
             and session > 1
             and (started is None or (type(started) is int and started >= 0))
@@ -200,10 +202,13 @@ class Lease:
                 "cannot record the step in the lock file", error.strerror or ""
             ) from None
 
-    def clear_step(self) -> None:
+    def clear_step(self, session_id: int) -> None:
+        """Empty the entry if it is the one of ``session_id``; any other stays."""
         assert self._fd is not None
         with contextlib.suppress(OSError):  # best effort: the next run verifies what it finds
-            os.ftruncate(self._fd, 0)
+            entry = _read_entry(self._fd)
+            if entry is not None and entry.session_id == session_id:
+                os.ftruncate(self._fd, 0)
 
 
 def acquire(state: str, tree_root: str, wait_s: float, interrupted: Callable[[], bool]) -> Lease:
@@ -239,12 +244,15 @@ class LeaseObserver:
     def __init__(self, lease: Lease, run_id: str) -> None:
         self._lease = lease
         self._run_id = run_id
+        self._session: int | None = None
 
     def started(self, process: StepProcess) -> None:
+        self._session = process.session_id
         self._lease.record_step(self._run_id, process)
 
     def stopped(self) -> None:
-        self._lease.clear_step()
+        if self._session is not None:
+            self._lease.clear_step(self._session)
 
 
 def in_use(state: str, tree_root: str, *, own: Lease | None = None) -> bool:

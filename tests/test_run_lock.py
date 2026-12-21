@@ -7,16 +7,21 @@ import os
 import signal
 import sys
 import time
+from datetime import timedelta
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 from tests import schema_util
 from tests.git_util import commit_all, git
 from tests.proc_util import needs_proc
+from tests.record_util import add_run, incomplete
 from tests.run_util import ID, project, record_dirs, state_root, touch, verify
 from verifyctl import lock
+from verifyctl.errors import ErrorCode, VerifyctlError
 from verifyctl.gateway import Child, ChildSpec, SubprocessGateway, step_alive
+from verifyctl.runner import Step, StepProcess, StepResult, StepRunner, StepStatus
 
 # Waits for a file the test creates, and ignores SIGTERM so that it outlives a killed verifyctl.
 HOLD = """\
@@ -36,6 +41,23 @@ def wait_for(path: Path) -> None:
     deadline = time.monotonic() + 30
     while not path.exists():
         assert time.monotonic() < deadline, f"{path} never appeared"
+        time.sleep(0.05)
+
+
+def wait_until_waiting(child: Child, repo: Path) -> None:
+    """Until ``child`` has the lock file of ``repo`` open, which a run does only after its signal
+    handlers are in and while it waits for the lock."""
+    target = os.path.realpath(state_root() / "locks" / f"{lock.tree_key(str(repo))}.lock")
+    deadline = time.monotonic() + 30
+    while True:
+        for name in os.listdir(f"/proc/{child.pid}/fd"):
+            try:
+                if os.path.realpath(os.readlink(f"/proc/{child.pid}/fd/{name}")) == target:
+                    return
+            except OSError:
+                continue
+        assert child.poll() is None, "the second run ended before it waited"
+        assert time.monotonic() < deadline, "the second run never opened the lock file"
         time.sleep(0.05)
 
 
@@ -108,12 +130,13 @@ def test_lock_wait_from_the_config_is_the_default(
     finish(first)
 
 
+@needs_proc
 def test_a_waiting_run_goes_on_when_the_first_finishes(
     held: tuple[Path, Path, Child],
 ) -> None:
     repo, marks, first = held
     second = start(repo, "--wait", "60s")
-    time.sleep(0.5)
+    wait_until_waiting(second, repo)
     assert second.poll() is None  # waiting, not refused
     (marks / "go").write_text("")
     assert finish(first)[0] == 0
@@ -122,6 +145,7 @@ def test_a_waiting_run_goes_on_when_the_first_finishes(
     assert len(record_dirs(ID)) == 2
 
 
+@needs_proc
 @pytest.mark.parametrize("signum", [signal.SIGTERM, signal.SIGINT, signal.SIGHUP])
 def test_a_signal_ends_the_wait_as_interrupted_with_no_record(
     signum: signal.Signals, held: tuple[Path, Path, Child]
@@ -129,7 +153,7 @@ def test_a_signal_ends_the_wait_as_interrupted_with_no_record(
     repo, marks, first = held
     (before,) = record_dirs(ID)
     second = start(repo, "--wait", "120s")
-    time.sleep(1.0)
+    wait_until_waiting(second, repo)
     assert second.poll() is None
     second.signal_group(signum)
     code, document = finish(second)
@@ -258,3 +282,71 @@ def test_lock_module_key_is_shared_with_the_run(
     assert file.name == f"{lock.tree_key(str(repo))}.lock"
     (marks / "go").write_text("")
     finish(first)
+
+
+TWO = """\
+version: 1
+lite:
+  - {name: first, run: ['true']}
+  - {name: second, run: ['true']}
+"""
+
+
+def test_the_end_of_run_prune_gets_the_runs_own_lease(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The run holds the lock of its tree while it prunes: without its lease the prune would
+    find the lock held and keep an old incomplete record of the same tree."""
+    repo = project(tmp_path, monkeypatch, QUICK)
+    touch(repo)
+    old = add_run(state_root(), timedelta(days=400), repo=ID, tree=str(repo), **incomplete())
+    verify(capsys, "run", "--tier", "lite")
+    assert not old.exists()
+    assert len(record_dirs(ID)) == 1
+
+
+def test_a_step_that_could_not_be_stopped_ends_the_run_and_keeps_its_entry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = project(tmp_path, monkeypatch, TWO)
+    touch(repo)
+    called: list[str] = []
+
+    def stuck(self: StepRunner, step: Step, context: object, **kw: Any) -> StepResult:
+        called.append(step.name)
+        kw["observer"].started(StepProcess(4242, 7, "boot"))
+        return StepResult(
+            StepStatus.ERROR, error="processes of the step could not be stopped", left_behind=True
+        )
+
+    monkeypatch.setattr(StepRunner, "run", stuck)
+    document, _ = verify(capsys, "run", "--tier", "lite", code=12)
+    assert called == ["first"]
+    assert [step["status"] for step in document["steps"]] == ["error", "not_run"]
+    (file,) = (state_root() / "locks").iterdir()
+    assert json.loads(file.read_bytes())["session_id"] == 4242  # kept for the next run to find
+
+
+def test_a_lock_entry_that_cannot_be_written_kills_the_step_and_is_internal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    marks = tmp_path / "marks"
+    marks.mkdir()
+    command = f"echo $$ > {marks}/pid; sleep 60"
+    sleeper = f"version: 1\nlite:\n  - name: long\n    run: [sh, -c, '{command}']\n"
+    repo = project(tmp_path, monkeypatch, sleeper)
+    touch(repo)
+
+    def refuse(self: lock.Lease, run_id: str, process: StepProcess) -> None:
+        raise VerifyctlError(ErrorCode.INTERNAL, "cannot record the step")
+
+    monkeypatch.setattr(lock.Lease, "record_step", refuse)
+    document, _ = verify(capsys, "run", "--tier", "lite", code=1)
+    assert document["error"]["code"] == "internal"
+    pid_file = marks / "pid"
+    if pid_file.exists() and pid_file.read_text().strip():
+        pid = int(pid_file.read_text())
+        with pytest.raises(ProcessLookupError):
+            os.kill(pid, 0)  # no step is left running
+    (run_dir,) = record_dirs(ID)
+    assert json.loads((run_dir / "record.json").read_text())["reason"] == "incomplete"

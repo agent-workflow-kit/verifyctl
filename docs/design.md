@@ -233,8 +233,9 @@ step first and then signal the group, accepting a theoretical pid reuse; the mac
   mount shares one lock. `run` holds the lock until the result is delivered (`Outcome.release`);
   a waiting run polls `flock(LOCK_NB)` every 50 ms so that a signal ends the wait. `prune` asks
   whether a run is going by a shared, non-blocking `flock` on the lock file (held means going)
-  and by the recorded step; what it cannot read safely counts as going. The tree of a record that
-  no longer exists has no lock to find, so its record is not protected.
+  and by the recorded step; what it cannot read safely counts as going. The tree of a record is
+  looked up by path at prune time: one that was renamed, moved, replaced or deleted has no lock
+  to find, so its record is not protected.
 - The hardened recipe needs a `live` regression test with marker programs, as in G1 to G3.
 - `run` (`run.py`) composes the modules and decides only order and outcome. A result is
   decided in one place, after the steps: `pass` needs a step that ran, every step `pass`, no

@@ -341,13 +341,15 @@ def step_alive(session_id: int, start_time: int | None) -> bool:
     A live process with that id and that start time is the step. If that process is gone, a live
     process in the session that started no earlier is. A live process with that id but another
     start time is a reused id, which the kernel only hands out once the session is empty.
-    Without ``/proc`` or a start time nothing can be verified: ``False``.
+    Where the start time could not be read (``None``) but ``/proc`` can, a live process whose
+    session is ``session_id`` counts as the step. Without ``/proc`` nothing can be verified:
+    ``False``.
     TODO(#18): match the process group and start time from ``ps`` on macOS.
     """
-    if session_id <= 1 or start_time is None:
+    if session_id <= 1:
         return False
     leader = _proc_stat(session_id)
-    if leader is not None and _runs(session_id, leader):
+    if start_time is not None and leader is not None and _runs(session_id, leader):
         return leader.start_time == start_time and leader.session == session_id
     try:
         names = os.listdir("/proc")
@@ -359,7 +361,7 @@ def step_alive(session_id: int, start_time: int | None) -> bool:
             if (
                 stat is not None
                 and stat.session == session_id
-                and stat.start_time >= start_time
+                and (start_time is None or stat.start_time >= start_time)
                 and _runs(int(name), stat)
             ):
                 return True

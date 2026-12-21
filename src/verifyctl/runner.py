@@ -104,6 +104,8 @@ class StepResult:
     duration_s: float | None = None
     # Why it is ``error``, or that it could not be stopped; holds no environment value.
     error: str | None = None
+    # Processes of the step are known to be left, so its lock entry stays and no step follows.
+    left_behind: bool = False
 
 
 class Interrupts:
@@ -284,10 +286,14 @@ class StepRunner:
         signum = -code if code is not None and code < 0 else None
         # Without /proc it cannot be told whether something is left (#18).
         error = None if gone or child.blind else _STUCK
+        left = error is not None
         if ended is None:
             if child.lost:
                 return StepResult(
-                    StepStatus.ERROR, duration_s=duration, error="the exit status was lost"
+                    StepStatus.ERROR,
+                    duration_s=duration,
+                    error="the exit status was lost",
+                    left_behind=left,
                 )
             if code is None:
                 ended = StepStatus.ERROR
@@ -295,7 +301,7 @@ class StepRunner:
                 ended = StepStatus.FAIL
             else:
                 ended = StepStatus.PASS if error is None else StepStatus.ERROR
-        return StepResult(ended, exit_code, signum, duration, error)
+        return StepResult(ended, exit_code, signum, duration, error, left)
 
     def _not_started(self, began: float, reason: str) -> StepResult:
         duration = self._clock.monotonic() - began

@@ -331,6 +331,8 @@ def _execute_steps(
             steps[index] = _step_json(selection.steps[index], result, log_path, cut)
             if result.error:
                 warnings.append(f"step {step.name}: {result.error}")
+            if result.left_behind:
+                break  # its lock entry stays for the next run to find; the rest stay not_run
             # After every step, the last one too: a signal during clean-up leaves the step as it
             # was (it can be ``pass``), and the run still is not.
             if index + 1 < len(plan):

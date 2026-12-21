@@ -374,6 +374,7 @@ def test_a_step_that_cannot_be_stopped_is_not_a_pass(
     result, events, sent = run_fake(interrupts, tree, scripted)
     assert (result.status, result.exit_code) == (status, code)
     assert result.error == "processes of the step could not be stopped"
+    assert result.left_behind  # the run must not go on to another step
     assert "stopped" not in events
     # SIGKILL again for as long as something is left.
     assert sent[0] == signal.SIGTERM and sent[1:].count(signal.SIGKILL) == len(sent) - 1 > 10
@@ -383,6 +384,7 @@ def test_leftovers_that_end_on_sigterm_leave_a_pass(tree: Path, interrupts: Inte
     scripted = FakeResult(leftovers=True, stopped_by=(signal.SIGTERM,))
     result, events, sent = run_fake(interrupts, tree, scripted)
     assert (result.status, result.error) == (StepStatus.PASS, None)
+    assert not result.left_behind
     assert events[-1] == "stopped"
     assert sent == [signal.SIGTERM, signal.SIGKILL, signal.SIGKILL]
 

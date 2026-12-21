@@ -129,6 +129,18 @@ def test_the_lock_goes_when_its_holder_dies(state: str, tree: str) -> None:
     lock.acquire(state, tree, 5, NEVER).close()
 
 
+def test_the_lock_descriptor_is_close_on_exec(state: str, tree: str) -> None:
+    """Python's own default would hide a dropped ``O_CLOEXEC`` from a behavioural check, so the
+    flag and the descriptor are looked at."""
+    assert lock._FILE_FLAGS & os.O_CLOEXEC
+    fd = lock._open_lock(state, lock.tree_key(tree))
+    try:
+        assert fcntl.fcntl(fd, fcntl.F_GETFD) & fcntl.FD_CLOEXEC
+        assert not os.get_inheritable(fd)
+    finally:
+        os.close(fd)
+
+
 def test_a_step_that_outlives_the_run_does_not_keep_the_lock(state: str, tree: str) -> None:
     lease = lock.acquire(state, tree, 0, NEVER)
     child = sleeper()  # started while the lock is held, as a step is
@@ -214,12 +226,33 @@ def test_a_hostile_file_is_refused_not_followed(
 
 @pytest.mark.parametrize(
     "content",
-    [b"garbage", b"{", b"[]", b'{"run_id": 1}', b"\xff\xfe", b"x" * 100000, b'{"run_id":"a"}'],
-    ids=["text", "partial", "list", "wrong-type", "binary", "huge", "missing-keys"],
+    [
+        b"garbage",
+        b"{",
+        b"[]",
+        b'{"run_id": 1}',
+        b"\xff\xfe",
+        b"x" * 100000,
+        b'{"run_id":"a"}',
+        b'{"run_id":"bad\\u001b[31m\\nid","session_id":4242,"start_time":7,"boot_id":"b"}',
+        b'{"run_id":"20261221T140000Z-abcdef","session_id":4242,"start_time":7,"boot_id":"b"} x',
+    ],
+    ids=[
+        "text",
+        "partial",
+        "list",
+        "wrong-type",
+        "binary",
+        "huge",
+        "missing-keys",
+        "control-characters-in-run-id",
+        "trailing-text",
+    ],
 )
 def test_an_entry_that_is_not_understood_is_discarded(
     content: bytes, state: str, tree: str
 ) -> None:
+    assert lock.Entry.parse(content) is None
     lock.acquire(state, tree, 0, NEVER).close()
     lock_path(state, tree).write_bytes(content)
     lock.acquire(state, tree, 0, NEVER).close()
@@ -260,8 +293,8 @@ def test_a_step_that_is_still_there_is_refused_and_not_signalled(state: str, tre
 @needs_proc
 @pytest.mark.parametrize(
     "over",
-    [{"start_time": 1}, {"boot_id": "0000"}, {"boot_id": None}, {"start_time": None}],
-    ids=["other-start", "other-boot", "no-boot", "no-start"],
+    [{"start_time": 1}, {"boot_id": "0000"}, {"boot_id": None}],
+    ids=["other-start", "other-boot", "no-boot"],
 )
 def test_an_entry_that_cannot_be_verified_is_discarded(
     over: dict[str, object], state: str, tree: str
@@ -275,6 +308,22 @@ def test_an_entry_that_cannot_be_verified_is_discarded(
     finally:
         child.signal_group(signal.SIGKILL)
         child.wait(30)
+
+
+@needs_proc
+def test_without_a_start_time_a_live_member_of_the_session_is_the_step(
+    state: str, tree: str
+) -> None:
+    """Linux where the start time could not be read when the entry was written."""
+    child = sleeper()
+    try:
+        record(state, tree, child, start_time=None)
+        assert refused(state, tree).reason is RefusalReason.STALE_STEP
+        assert child.poll() is None  # never signalled
+    finally:
+        child.signal_group(signal.SIGKILL)
+        child.wait(30)
+    lock.acquire(state, tree, 0, NEVER).close()  # the session is empty: discarded
 
 
 @needs_proc
@@ -320,6 +369,18 @@ def test_stopped_clears_the_entry(state: str, tree: str) -> None:
         }
         observer.stopped()
         assert lock_path(state, tree).read_bytes() == b""
+
+
+def test_stopped_leaves_an_entry_that_is_not_its_own(state: str, tree: str) -> None:
+    with lock.acquire(state, tree, 0, NEVER) as lease:
+        first = lock.LeaseObserver(lease, "20261221T140000Z-abcdef")
+        first.started(StepProcess(4242, 7, "boot"))
+        lease.record_step("20261221T140000Z-bcdefg", StepProcess(4343, 8, "boot"))
+        first.stopped()
+        assert json.loads(lock_path(state, tree).read_bytes())["session_id"] == 4343
+        other = lock.LeaseObserver(lease, "20261221T140000Z-bcdefg")
+        other.stopped()  # never started a step: nothing of its own
+        assert json.loads(lock_path(state, tree).read_bytes())["session_id"] == 4343
 
 
 # --- prune: is a run in progress? ---
@@ -369,6 +430,15 @@ def test_prune_does_not_create_locks_and_keeps_what_it_cannot_judge(
     assert run.is_dir()
 
 
+def test_an_old_incomplete_record_of_a_tree_that_is_gone_is_pruned(
+    tmp_path: Path, state: str
+) -> None:
+    """The tree is looked up by path: one that was renamed, replaced or deleted has no lock to
+    find, so its record is not protected (design.md, Implementation notes)."""
+    run = add_run(state, timedelta(days=40), tree=str(tmp_path / "vanished"), **incomplete())
+    assert pruned_ids(state) == [run.name]
+
+
 def test_the_run_that_holds_the_lock_does_not_count_itself(state: str, tree: str) -> None:
     run = incomplete_run(state, tree)
     with lock.acquire(state, tree, 0, NEVER) as lease:
@@ -379,7 +449,7 @@ def test_the_run_that_holds_the_lock_does_not_count_itself(state: str, tree: str
     assert run.is_dir()
 
 
-def test_probing_does_not_block_a_run(state: str, tree: str) -> None:
+def test_a_prune_probe_makes_a_zero_wait_run_busy_for_that_instant(state: str, tree: str) -> None:
     lock.acquire(state, tree, 0, NEVER).close()
     fd = os.open(lock_path(state, tree), os.O_RDONLY)
     fcntl.flock(fd, fcntl.LOCK_SH)  # a prune in the middle of looking

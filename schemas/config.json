@@ -15,10 +15,12 @@
           "anyOf": [
             {
               "type": "number",
-              "exclusiveMinimum": 0
+              "exclusiveMinimum": 0,
+              "maximum": 1000000000
             },
             {
               "type": "string",
+              "description": "At most 1000000000 seconds.",
               "pattern": "^(?!0+(\\.0+)?(ms|s|m)?$)[0-9]+(\\.[0-9]+)?(ms|s|m)?$"
             }
           ]
@@ -27,10 +29,12 @@
           "anyOf": [
             {
               "type": "number",
-              "exclusiveMinimum": 0
+              "exclusiveMinimum": 0,
+              "maximum": 1000000000
             },
             {
               "type": "string",
+              "description": "At most 1000000000 seconds.",
               "pattern": "^(?!0+(\\.0+)?(ms|s|m)?$)[0-9]+(\\.[0-9]+)?(ms|s|m)?$"
             }
           ]
@@ -41,38 +45,45 @@
       "anyOf": [
         {
           "type": "number",
-          "minimum": 0
+          "minimum": 0,
+          "maximum": 1000000000
         },
         {
           "type": "string",
+          "description": "At most 1000000000 seconds.",
           "pattern": "^[0-9]+(\\.[0-9]+)?(ms|s|m)?$"
         }
       ]
     },
     "log_max_bytes": {
       "type": "integer",
-      "minimum": 1024
+      "minimum": 1024,
+      "maximum": 1000000000000
     },
     "mask_env": {
       "type": "array",
       "items": {
-        "type": "string"
+        "type": "string",
+        "pattern": "^[^=\u0000]+$"
       }
     },
     "drop_env": {
       "type": "array",
       "items": {
-        "type": "string"
+        "type": "string",
+        "pattern": "^[^=\u0000]+$"
       }
     },
     "kill_grace": {
       "anyOf": [
         {
           "type": "number",
-          "exclusiveMinimum": 0
+          "exclusiveMinimum": 0,
+          "maximum": 1000000000
         },
         {
           "type": "string",
+          "description": "At most 1000000000 seconds.",
           "pattern": "^(?!0+(\\.0+)?(ms|s|m)?$)[0-9]+(\\.[0-9]+)?(ms|s|m)?$"
         }
       ]
@@ -81,10 +92,12 @@
       "anyOf": [
         {
           "type": "number",
-          "exclusiveMinimum": 0
+          "exclusiveMinimum": 0,
+          "maximum": 1000000000
         },
         {
           "type": "string",
+          "description": "At most 1000000000 seconds.",
           "pattern": "^(?!0+(\\.0+)?(ms|s|m|h|d)?$)[0-9]+(\\.[0-9]+)?(ms|s|m|h|d)?$"
         }
       ]
@@ -93,7 +106,7 @@
       "anyOf": [
         {
           "type": "string",
-          "pattern": "^/"
+          "pattern": "^/[^\u0000]*$"
         },
         {
           "type": "null"
@@ -104,7 +117,7 @@
       "type": "object",
       "additionalProperties": false,
       "patternProperties": {
-        "^local(/[A-Za-z0-9._-]+)+$": {
+        "^local(/(?!(\\.|\\.\\.|\\.git)(/|$))[A-Za-z0-9._-]+)+$": {
           "allOf": [
             {
               "type": "object",
@@ -119,7 +132,7 @@
                 },
                 "clone": {
                   "type": "string",
-                  "minLength": 1
+                  "pattern": "^~?/[^\u0000]*$"
                 },
                 "step_timeout": {
                   "type": "object",
@@ -130,10 +143,12 @@
                       "anyOf": [
                         {
                           "type": "number",
-                          "exclusiveMinimum": 0
+                          "exclusiveMinimum": 0,
+                          "maximum": 1000000000
                         },
                         {
                           "type": "string",
+                          "description": "At most 1000000000 seconds.",
                           "pattern": "^(?!0+(\\.0+)?(ms|s|m)?$)[0-9]+(\\.[0-9]+)?(ms|s|m)?$"
                         }
                       ]
@@ -142,10 +157,12 @@
                       "anyOf": [
                         {
                           "type": "number",
-                          "exclusiveMinimum": 0
+                          "exclusiveMinimum": 0,
+                          "maximum": 1000000000
                         },
                         {
                           "type": "string",
+                          "description": "At most 1000000000 seconds.",
                           "pattern": "^(?!0+(\\.0+)?(ms|s|m)?$)[0-9]+(\\.[0-9]+)?(ms|s|m)?$"
                         }
                       ]
@@ -174,7 +191,7 @@
                 },
                 "clone": {
                   "type": "string",
-                  "minLength": 1
+                  "pattern": "^~?/[^\u0000]*$"
                 },
                 "step_timeout": {
                   "type": "object",
@@ -185,10 +202,12 @@
                       "anyOf": [
                         {
                           "type": "number",
-                          "exclusiveMinimum": 0
+                          "exclusiveMinimum": 0,
+                          "maximum": 1000000000
                         },
                         {
                           "type": "string",
+                          "description": "At most 1000000000 seconds.",
                           "pattern": "^(?!0+(\\.0+)?(ms|s|m)?$)[0-9]+(\\.[0-9]+)?(ms|s|m)?$"
                         }
                       ]
@@ -197,10 +216,12 @@
                       "anyOf": [
                         {
                           "type": "number",
-                          "exclusiveMinimum": 0
+                          "exclusiveMinimum": 0,
+                          "maximum": 1000000000
                         },
                         {
                           "type": "string",
+                          "description": "At most 1000000000 seconds.",
                           "pattern": "^(?!0+(\\.0+)?(ms|s|m)?$)[0-9]+(\\.[0-9]+)?(ms|s|m)?$"
                         }
                       ]

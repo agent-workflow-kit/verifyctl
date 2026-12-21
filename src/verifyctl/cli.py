@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from typing import Any, NoReturn, TextIO
 
 from verifyctl import __version__
+from verifyctl.duration import parse_duration
 from verifyctl.errors import ErrorCode, ExitCode, VerifyctlError
 from verifyctl.output import printable, render_json
 
@@ -28,7 +29,9 @@ class Result:
     exit_code: ExitCode
 
 
-# The namespace has every global flag (json, config, tree, verbose, quiet) and the command's own.
+# The namespace has every global flag (json, config, tree, verbose, quiet) and the command's own;
+# ``wait`` and ``older_than`` are seconds or None. A handler that needs the user config calls
+# ``config.load_config(args.config)``.
 Handler = Callable[[argparse.Namespace], Result]
 
 
@@ -160,7 +163,6 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="auto|all|PACKAGE",
         help="default auto; repeat to name several packages",
     )
-    # TODO(#5): refuse a --wait or --older-than value that is not a duration.
     _value(run, "--wait", metavar="DURATION", help="how long to wait for the lock")
     _value(run, "--output", metavar="FILE", help="also write the JSON result to FILE")
     run.add_argument("--dry-run", action="store_true", help="report what would run")
@@ -191,6 +193,17 @@ def _merge_globals(args: argparse.Namespace) -> None:
             setattr(args, name, value)
 
 
+def _duration(
+    flag: str, value: str | None, *, zero: bool = False, days: bool = False
+) -> float | None:
+    if value is None:
+        return None
+    try:
+        return parse_duration(value, zero=zero, days=days)
+    except ValueError as error:
+        raise _UsageError(f"argument {flag}: {error}") from None
+
+
 def _check(args: argparse.Namespace, usage: str) -> None:
     """The flag rules that argparse does not express."""
     if args.version and args.command is not None:
@@ -201,8 +214,11 @@ def _check(args: argparse.Namespace, usage: str) -> None:
         raise _UsageError("--verbose and --quiet cannot be combined")
     if args.config is not None and (not os.path.exists(args.config) or os.path.isdir(args.config)):
         raise _UsageError(f"--config does not name a file: {args.config}")
+    if args.command == "prune":
+        args.older_than = _duration("--older-than", args.older_than, days=True)
     if args.command != "run":
         return
+    args.wait = _duration("--wait", args.wait, zero=True)
     if args.base is None:
         args.base = "HEAD"
     if args.scope is None:

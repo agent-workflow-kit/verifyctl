@@ -560,21 +560,30 @@ invalid declaration runs nothing and writes no record.
   joined into one pipe, and **its own session and process group**, so it has no controlling
   terminal.
 - A command name without a slash is looked up on `PATH`; relative and empty `PATH` entries are
-  dropped, both for the lookup and in the step's environment. A name with a slash is resolved
-  from the step's `dir`. A command that cannot be started makes the step `error`.
-- **Timeout:** the step's process group gets SIGTERM, then SIGKILL after `kill_grace`. The step
+  dropped, both for the lookup and in the step's environment; when no entry is left, or there is
+  no `PATH`, the step gets no `PATH` and no such name is found. A name with a slash is resolved
+  from the step's `dir`. A command that cannot be started makes the step `error`, as does a
+  `dir` that at that moment is not a directory inside the working tree.
+- **Timeout:** every process group in the step's session gets SIGTERM, then SIGKILL after `kill_grace`. The step
   is `timeout` whatever it exits with. Later steps still run.
-- **Leftovers:** when the step's first process exits, anything left in its group is stopped the
-  same way. A step cannot leave a background process behind through `verifyctl`.
+- **Leftovers:** when the step's first process exits, anything left in its session is stopped the
+  same way, also in a process group made inside the step (as `timeout` and `set -m` do). A step
+  cannot leave a background process behind through `verifyctl`.
+- **Not stopped:** if a process of the step is still there after SIGKILL, or the step's first
+  process was reaped by something else, a step that would be `pass` is `error`; `fail`, `timeout`
+  and `interrupted` stay as they are.
 - **Output after exit:** `verifyctl` waits at most `kill_grace` plus 5 seconds for the pipe to
   close, then stops reading.
-- **Signals:** SIGINT, SIGTERM or SIGHUP stops the current group as for a timeout, skips the
+- **Signals:** SIGINT, SIGTERM or SIGHUP stops the current step as for a timeout, skips the
   remaining steps (`not_run`) and records `fail`, `interrupted`. A second signal sends SIGKILL at
-  once. A signal that was ignored when `verifyctl` started (as under `nohup`) stays ignored for
+  once and stops waiting for output. A signal that was ignored when `verifyctl` started (as under `nohup`) stays ignored for
   SIGHUP.
-- `verifyctl` signals only process groups it created for a step, never by name or pattern.
+- `verifyctl` signals only process groups in a session it created for a step, never by name or
+  pattern.
 
-A process that starts its own session leaves the group and is not stopped. SIGKILL of
+Only a process that starts its own session escapes and is not stopped. Finding the other groups
+of a session needs `/proc`: without it (macOS) only the step's first process group is stopped,
+and whether something is left cannot be told. SIGKILL of
 `verifyctl` itself leaves the current step running; on Linux the step's first process is also
 asked to receive SIGTERM when `verifyctl` dies (`PR_SET_PDEATHSIG`, best effort). The next run
 in that tree [refuses](#locking) while the step's processes are still there.
@@ -603,7 +612,11 @@ A step inherits the caller's environment, without the variables named in `drop_e
 ## Records and logs
 
 State is under `$XDG_STATE_HOME/verifyctl/` (default `~/.local/state/verifyctl/`), mode 0700,
-files 0600. There is no database.
+files 0600. There is no database. A relative `XDG_STATE_HOME` is ignored. A directory of the state
+tree, from `verifyctl/` down, that is a symlink, is owned by another user or is group- or
+world-writable is not used (`internal`); one that others can only read is set back to 0700.
+Directories above `verifyctl/` may be symlinks. A log is created exclusively: nothing already at
+its path is written to or followed. A log that cannot be written leaves no file.
 
 ```text
 runs/<repo key>/<run id>/record.json    the run result
@@ -638,12 +651,16 @@ A log holds the step's combined output, processed before it is written; no unpro
 ever on disk.
 
 1. While the step runs, the last `log_max_bytes` plus 64 KiB of raw output are held.
-2. Terminal escape sequences are removed. Carriage returns become newlines. Other control,
-   bidirectional and invisible characters and invalid UTF-8 become `U+FFFD`.
+2. Terminal escape sequences are removed; a string sequence (such as OSC) without its
+   terminator ends before the end of its line. Carriage returns become newlines. Other control
+   characters except tab and newline, bidirectional and invisible characters (variation
+   selectors among them) and each byte of invalid UTF-8 become `U+FFFD`.
 3. [Secrets are masked](#masking).
 4. The result is cut to its last `log_max_bytes`, from the first line start after the cut point,
-   or at a character boundary if there is none. When output was dropped, `truncated` is true and
-   the log starts with the line `[verifyctl: earlier output dropped; <n> bytes received]`.
+   or at a character boundary if only blank text would be left from there. When output was dropped,
+   `truncated` is true and the log starts with the line
+   `[verifyctl: earlier output dropped; <n> bytes received]`, which is not counted in
+   `log_max_bytes`.
 
 When the raw buffer dropped output, whatever remains of its first 64 KiB after steps 2 and 3 is
 discarded before step 4, so part of a secret shorter than that is not exposed.
@@ -653,18 +670,38 @@ content is untrusted text.
 
 ### Masking
 
-Replaced by `[masked]`, in step logs:
+Replaced by `[masked]`, in step logs, whether it is found before or after escape sequences are
+removed:
 
-- every value, of 8 characters or more, of a variable named in `mask_env`, as the caller had it;
+- every value, of 8 characters or more, of a variable named in `mask_env`, as the caller had it
+  (also when `drop_env` names it), and each line of a multi-line value that has 8 characters or
+  more without its surrounding blanks. A multi-line value is also matched whole when it was
+  printed with CRLF (which step 2 makes two newlines);
 - tokens, not preceded by a letter, digit or `_`, matching `gh[pousr]_[A-Za-z0-9]{20,}`, `github_pat_[A-Za-z0-9_]{20,}`,
   `glpat-[A-Za-z0-9_-]{20,}`, `sk-[A-Za-z0-9_-]{20,}`, `xox[abposr]-[A-Za-z0-9-]{10,}` or
   `AKIA[0-9A-Z]{16}`;
 - the path of a `https://hooks.slack.com/services/...` URL;
-- the userinfo of a URL that holds a password;
-- the value of an `Authorization:` header;
-- a PEM private key block, including one whose first or last line is missing.
+- the userinfo of a URL that holds a password. A password holding `/`, `?` or `#` is found
+  after `://user:` when it has no `@`, blank, quote `"`, `<` or `>` and is at most 256 characters,
+  as is the user name; digits followed by `/`, `?` or `#` are a port, not a password;
+- the value of an `Authorization:` header: the word in any case, also as the end of a longer word
+  (`HTTP_AUTHORIZATION`, `Proxy-Authorization`), also with its quotes escaped as in JSON, and not
+  when followed by a second colon (`authorization::`);
+- a PEM private key block, including one whose first or last line is missing. Such a block
+  covers the adjoining lines that look like key material (blank, a PEM header, base64 only, or
+  ending in 16 or more base64 characters, trailing quotes and commas ignored). Without its first
+  line, the one line just before the END line also counts when its last blank-separated word is
+  base64 of 4 or more characters, in a multiple of 4. A BEGIN line followed by another BEGIN line
+  before any END line is a block without its end. Everything between a BEGIN line and the END
+  line that closes it is masked, whatever it looks like.
 
-Masking is a safeguard, not a guarantee.
+Masking is a safeguard, not a guarantee. Known gaps, where a secret or part of it may be written:
+
+- a stray escape introducer in front of a token that also has a colour code inside it;
+- a token split by an invisible or control character or a byte that is not UTF-8;
+- part of a URL password that holds `@` and also `/`, `?` or `#`;
+- part of a secret longer than 64 KiB, escape sequences inside it counted, that the raw buffer
+  cut.
 
 ## Run result
 
@@ -724,7 +761,7 @@ block each other. A step process does not inherit the lock.
 
 While a step runs, the lock file records the run id and the step: its session id (also its
 process group id), the start time of its first process and the boot id. The entry is cleared once
-the group has been stopped. A run that gets the lock and finds an entry checks whether that group
+the step's processes have been stopped. A run that gets the lock and finds an entry checks whether that group
 is **verifiably still the same**: the same boot, and either a live process with that id and that
 start time, or, with that process gone, a live process in that session that started no earlier.
 If so, the run exits 20 with `reason: stale_step`, naming the earlier run and the session id.
@@ -795,8 +832,9 @@ that says to use minutes. A value is at most 1000000000 seconds, in config, step
 ## Environment
 
 No config key is read from the environment. `XDG_CONFIG_HOME` and `XDG_STATE_HOME` are honored.
-`HOME` chooses the default [config](#config) location when `XDG_CONFIG_HOME` is unset or relative
-(a relative one is ignored), and expands a leading `~/`. When `HOME` is unset, the user's passwd
+`HOME` chooses the default [config](#config) location when `XDG_CONFIG_HOME` is unset or relative,
+and the default [state](#records-and-logs) directory when `XDG_STATE_HOME` is (a relative one is
+ignored), and expands a leading `~/`. When `HOME` is unset, the user's passwd
 entry is used. Where `HOME` is needed, an empty or relative one, or none and no passwd entry, is
 `invalid_config`.
 The `VERIFYCTL_*` variables that [steps receive](#step-environment) are outputs, not settings.

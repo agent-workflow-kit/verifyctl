@@ -240,7 +240,8 @@
               {
                 "type": "null"
               }
-            ]
+            ],
+            "x-untrusted": true
           },
           "truncated": {
             "type": "boolean"

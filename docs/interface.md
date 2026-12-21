@@ -658,6 +658,7 @@ Masking is a safeguard, not a guarantee. Known gaps, where a secret or part of i
 
 - a stray escape introducer in front of a token that also has a colour code inside it;
 - a token split by an invisible or control character or a byte that is not UTF-8;
+- part of a URL password that holds `@` and also `/`, `?` or `#`;
 - part of a secret longer than 64 KiB, escape sequences inside it counted, that the raw buffer
   cut.
 

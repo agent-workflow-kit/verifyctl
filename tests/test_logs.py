@@ -191,9 +191,12 @@ def test_a_value_holding_an_escape_is_masked_when_printed_without_it() -> None:
 
 
 @pytest.mark.parametrize("newline", ["\n", "\r\n"])
-def test_a_multi_line_value_printed_with_crlf_is_masked_whole(newline: str) -> None:
+@pytest.mark.parametrize("printed_newline", ["\n", "\r\n"])
+def test_a_multi_line_value_is_masked_whole_with_either_line_end(
+    newline: str, printed_newline: str
+) -> None:
     value = newline.join(["first-line-of-it", "ab", "last-line-of-it"])
-    printed = "first-line-of-it\r\nab\r\nlast-line-of-it"
+    printed = printed_newline.join(["first-line-of-it", "ab", "last-line-of-it"])
     assert clean(f"<{printed}>", secrets=(value,)) == f"<{MARK}>"
 
 
@@ -336,6 +339,13 @@ def test_a_key_cut_within_a_line_before_the_next_key() -> None:
     assert "MIIE" not in clean(f"{begin}{cut}{begin}{lines}")
 
 
+def test_a_key_block_without_its_end_printed_as_json_array_lines() -> None:
+    begin, _, _ = pem()
+    lines = [begin.strip()] + ["MIIEowIBAAKCAQEA0Zq7abcd"] * 3
+    printed = "".join(f'  "{line}",\n' for line in lines)
+    assert "MIIE" not in clean(f"[\n{printed}")
+
+
 def test_a_mention_of_the_marker_then_a_truncated_key() -> None:
     begin, lines, _ = pem()
     mention = f"looking for {begin.strip()} in the file\nnot found\n"
@@ -398,6 +408,25 @@ def test_the_end_is_kept_from_a_line_start() -> None:
     kept = body(rendered.data)
     assert kept.endswith("line 00999\n") and len(kept.encode()) <= 1024
     assert len(kept.encode()) > 1024 - 11
+
+
+def test_the_header_counts_the_bytes_the_raw_buffer_dropped() -> None:
+    log = StepLog(1024)
+    log.write(b"x" * 200_000)
+    assert log.render().data.startswith(
+        b"[verifyctl: earlier output dropped; 200000 bytes received]\n"
+    )
+
+
+def test_write_does_not_process_the_output(monkeypatch: pytest.MonkeyPatch) -> None:
+    def fail(*args: object) -> str:
+        raise AssertionError("output processed inside write")
+
+    monkeypatch.setattr(logs, "_process", fail)
+    log = StepLog(1024, (SECRET,))
+    log.write(SECRET.encode())
+    log.write(b"x" * (1024 + KIB64 + 1))
+    log.write(SECRET.encode())
 
 
 def test_exactly_the_limit_is_not_truncated() -> None:
@@ -464,10 +493,11 @@ def test_a_value_cut_by_the_raw_buffer_does_not_appear(cut: int) -> None:
 
 
 def test_a_value_cut_by_the_raw_buffer_when_masking_shortened_it() -> None:
-    long_value = "v" * 4000
     size = 1024 + KIB64
-    rest = SECRET[4:] + long_value * 16
-    rest += "." * (size - len(rest))
+    # One mask replaces nearly the whole buffer, so little enough follows the remains of the
+    # cut value for them to be within the last log_max_bytes.
+    long_value = "v" * (size - len(SECRET[4:]) - 500)
+    rest = SECRET[4:] + long_value + "." * 500
     log = StepLog(1024, (SECRET, long_value))
     log.write((SECRET[:4] + rest).encode())
     kept = body(log.render().data)

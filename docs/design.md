@@ -40,7 +40,7 @@ answer they can act on without reading the output.
 | D11 | The tool finds the git dir by reading `.git` and `commondir` itself, and refuses a tree owned by another user. | Git is then only run with explicit `--git-dir`, so a planted `core.worktree` has no effect (spike G5). The ownership check replaces git's `safe.directory`, which explicit paths skip. |
 | D12 | A no-remote repo is `local/<name>` with a configured `clone`; matching is by canonical git common dir, a `local/` entry wins over the remote id, and a remote whose host is `local` gives no id. | The same id form as `wtctl` local mode, so `last --repo` takes the same string in both; each tool has its own config, so the entry is written in each. The common dir is shared by linked worktrees. A `local/` entry also lets a user enable one clone only. |
 | D13 | `--repo` exists only on `last`. | `--repo` on `run` would apply one repo's enable to another tree. |
-| D14 | Steps run in their own session; leftovers in the group are stopped when the step ends. | A step then cannot block on a terminal prompt, and a forgotten server does not survive the run (spikes P1 to P4). |
+| D14 | Steps run in their own session; what is left in the session is stopped when the step ends, whatever its process group. | A step then cannot block on a terminal prompt, and a forgotten server does not survive the run (spikes P1 to P4). |
 | D15 | Output goes through a pipe into a bounded buffer and is cleaned and masked before anything is written. | No unmasked output reaches disk, and disk use is bounded. The cost: a log appears when its step ends, and is lost if `verifyctl` is killed with SIGKILL. |
 | D16 | A clean pass for `last` requires a commit, coverage `all`, a clean tree at the start and no tracked change or `HEAD` move during the run; in a tree, `last` only returns passes on `HEAD`'s own history unless `--any-branch`. | A commit made while a long suite ran was not the thing tested, and the newest pass of another worktree's branch neither helps to narrow a failure nor says this branch passed. |
 | D17 | `--output FILE`, not `--result-file`. | The design guide gives `--result-file` a different meaning (a TUI's selection file). |
@@ -172,6 +172,10 @@ the pid was reaped, and signalled only that group.
 | P7 | SIGKILL of the runner | the step **survived** |
 | P8 | the step's session after the runner was SIGKILLed, with the first process alive and then gone | the members kept the session id and had start times no earlier than the recorded one (the basis of D21) |
 
+The implementation stops the step's session, not only its first group: `timeout` and shell job
+control make further groups in it. The session is read from `/proc`, and every group with a member
+in it is signalled.
+
 P6 is a limit that is documented and not worked around; P7 is detected by the next run (D21).
 The survivors of P6 to P8 were stopped by their recorded pids after checking their command lines.
 
@@ -182,7 +186,8 @@ step first and then signal the group, accepting a theoretical pid reuse; the mac
 ## Residual risks
 
 - An enabled repo runs whatever its working tree declares, including on a foreign branch.
-- A process that leaves the step's group, or a SIGKILL of `verifyctl`, leaves processes behind.
+- A process that starts its own session, or a SIGKILL of `verifyctl`, leaves processes behind.
+  Without `/proc` (macOS, #18) so does any process that leaves the step's first group.
 - `PR_SET_PDEATHSIG` reaches only the step's first process; the rest is caught by the next run,
   not stopped.
 - With Git LFS, other filters or `core.autocrlf`, a tree can stay `dirty` until `git status`
@@ -199,6 +204,11 @@ step first and then signal the group, accepting a theoretical pid reuse; the mac
 - Dependencies: `pyyaml` (config and declarations) and `pydantic` (validation), as the design
   guide lists them. Nothing else at run time.
 - One gateway module for `git`, step processes, the clock and signals.
+- `PR_SET_PDEATHSIG` is set with `ctypes` between fork and exec (`preexec_fn`), which is safe
+  only while `verifyctl` starts steps from a single thread.
+- Which groups of a step's session still run is read from `/proc`; a zombie does not count,
+  unless only its main thread has exited. Without `/proc` (macOS, #18) it cannot be told, so
+  every stop takes the whole grace and reaches the first group only.
 - Modules: `tree` (locate the working tree and repo id), `hardgit`, `changes`, `declaration`
   (opt-in, loading), `select`, `runner`, `logs`, `records`, `lock`, `config`, `cli`, with
   `declschema` (the shape of a declaration), `duration` and `yamlio` (strict YAML) as helpers of

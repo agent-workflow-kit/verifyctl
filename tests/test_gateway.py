@@ -3,13 +3,14 @@ import signal
 import sys
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 
 import pytest
 
 from tests.fake_gateway import FakeClock, FakeGateway, FakeResult
 from tests.proc_util import Tracker, alive, needs_proc, needs_waitid, proc_stat
+from verifyctl import gateway as gateway_module
 from verifyctl.gateway import ChildSpec, Stderr, SubprocessGateway, SystemClock, signal_handlers
 
 
@@ -147,6 +148,8 @@ def test_fake_kill_does_not_reap_either() -> None:
     assert child.wait() == 0
     child.signal_group(signal.SIGTERM)  # reaped: a no-op
     assert child.signals == [signal.SIGKILL]
+    assert child.stdout is not None
+    child.stdout.close()
 
 
 @pytest.mark.parametrize(
@@ -196,6 +199,89 @@ def test_signal_group_refuses_a_child_without_its_own_group() -> None:
     child.wait(60)
     assert child.stdout is not None
     child.stdout.close()
+
+
+@needs_proc
+@needs_waitid
+def test_only_groups_other_than_the_callers_are_signalled(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Whatever the scan says: never group 0 or 1, never the caller's own."""
+    spec = ChildSpec(py("pass"), env=os.environ, stderr=Stderr.DEVNULL, new_session=True)
+    child = SubprocessGateway().start(spec)
+    assert child.wait_exited(30)
+    sent: list[int] = []
+    found = {0, 1, -5, os.getpgrp(), 999_999_999}
+    with monkeypatch.context() as patched:
+        patched.setattr(os, "killpg", lambda group, sig: sent.append(group))
+        patched.setattr(gateway_module, "_session_groups", lambda session: set(found))
+        child.signal_group(signal.SIGKILL)
+    assert sent == sorted({child.pid, 999_999_999})
+    child.wait(30)
+    assert child.stdout is not None
+    child.stdout.close()
+
+
+@needs_proc
+@needs_waitid
+def test_a_process_whose_main_thread_exited_still_runs() -> None:
+    code = (
+        "import ctypes,threading,time\n"
+        "threading.Thread(target=time.sleep, args=(30,)).start()\n"
+        "ctypes.CDLL(None).pthread_exit(None)\n"
+    )
+    spec = ChildSpec(py(code), env=os.environ, stderr=Stderr.DEVNULL, new_session=True)
+    child = SubprocessGateway().start(spec)
+    try:
+        deadline = time.monotonic() + 20
+        while (stat := proc_stat(child.pid)) is not None and stat[0] != "Z":
+            assert time.monotonic() < deadline
+            time.sleep(0.01)
+        assert not child.wait_exited(0)
+        assert child.group_alive()
+    finally:
+        child.signal_group(signal.SIGKILL)
+        child.kill()
+        child.wait(30)
+        assert child.stdout is not None
+        child.stdout.close()
+
+
+@needs_waitid
+@pytest.mark.skipif(sys.platform != "linux", reason="needs PR_SET_PDEATHSIG")
+def test_sigterm_before_exec_is_not_swallowed(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The forked child still has the caller's handlers until exec."""
+    real = gateway_module._parent_death_hook  # pyright: ignore[reportPrivateUsage]
+
+    def hook() -> Callable[[], None]:
+        arm = real()
+        assert arm is not None
+
+        def armed_then_told_to_end() -> None:
+            arm()
+            os.kill(os.getpid(), signal.SIGTERM)
+
+        return armed_then_told_to_end
+
+    monkeypatch.setattr(gateway_module, "_parent_death_hook", hook)
+    spec = ChildSpec(py("pass"), env=os.environ, stderr=Stderr.DEVNULL, die_with_parent=True)
+    with signal_handlers([signal.SIGTERM], lambda number: None):
+        child = SubprocessGateway().start(spec)
+    assert child.wait(30) == -signal.SIGTERM
+    assert child.stdout is not None
+    child.stdout.close()
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="needs PR_SET_PDEATHSIG")
+def test_an_ignored_sighup_stays_ignored_in_the_child() -> None:
+    code = "import signal; print(signal.getsignal(signal.SIGHUP) is signal.SIG_IGN)"
+    previous = signal.signal(signal.SIGHUP, signal.SIG_IGN)
+    try:
+        spec = ChildSpec(py(code), env=os.environ, die_with_parent=True)
+        done = SubprocessGateway().start(spec).communicate(30)
+    finally:
+        signal.signal(signal.SIGHUP, previous)
+    assert done.stdout == b"True\n"
 
 
 def test_signal_handlers_are_called_then_restored() -> None:

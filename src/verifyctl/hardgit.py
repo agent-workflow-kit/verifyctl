@@ -310,13 +310,21 @@ class RepoGit:
         The common dir stands for the git dir, so that a conditional include decides the same
         in every worktree.
         """
+        return self._shared_config(common_dir, "--get-all", "remote.origin.url")
+
+    def include_origins(self, common_dir: str) -> list[str]:
+        """The origin of every include directive met while reading the shared config file."""
+        pattern = r"^include\.path$|^includeif\..*\.path$"
+        return [origin for origin, _ in self._shared_config(common_dir, "--get-regexp", pattern)]
+
+    def _shared_config(self, common_dir: str, *query: str) -> list[tuple[str, str]]:
+        """``(origin, record)`` of what ``query`` finds from ``<common dir>/config``."""
         output = self._config_get(
             os.path.join(common_dir, "config"),
             "--includes",
             "--show-origin",
             "-z",
-            "--get-all",
-            "remote.origin.url",
+            *query,
             location=(f"--git-dir={common_dir}", f"--work-tree={self.root}"),
         )
         fields = [os.fsdecode(f) for f in (output or b"").split(b"\0")[:-1]]

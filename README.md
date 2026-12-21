@@ -1,12 +1,259 @@
 # verifyctl
 
-Run a repo's declared checks and report the result.
+Run the checks a repository declares and report the result.
+
+`verifyctl` reads a declaration (`.verifyctl.yaml`: a `lite` and a `full` list of commands, optionally
+per package), works out which parts of the working tree changed, runs the matching steps, and
+prints a result a person or a script can read. It is a standalone command line tool: it needs no
+forge, network, remote, credentials or model.
 
 ## Status
 
-Partly implemented: `validate`, `show-declaration` and `prune` work; no command runs a check yet. See
-[`docs/interface.md`](docs/interface.md) (normative), [`docs/design.md`](docs/design.md),
-[`docs/plan.md`](docs/plan.md), [`schemas/`](schemas/) and [`examples/`](examples/).
+Pre-1.0. Implemented: `run` (with records, logs, `--output` and `--dry-run`), `validate`,
+`show-declaration`, `last` and `prune`. Not yet implemented:
+
+- **Locking.** `run` does not yet take the per-tree lock that
+  [`docs/interface.md`](docs/interface.md#locking) describes, so two runs in one working tree are
+  not serialized and `--wait` has no effect. The `busy` and `stale_step` refusals (exit 20) cannot
+  occur yet; tracked in issue #14.
+- Hooks, audit log and TUI: not part of 0.x.
+
+## Install
+
+Requirements: Python 3.12 or newer (CI tests 3.12 and 3.13) and git 2.34 or newer. Linux is the
+tested platform; macOS and WSL are checked by hand; Windows without WSL is not supported.
+
+```sh
+uv tool install git+https://github.com/agent-workflow-kit/verifyctl
+verifyctl --version
+```
+
+The Python dependencies are `pydantic` and `pyyaml`. Without `uv`, `pipx install
+git+https://github.com/agent-workflow-kit/verifyctl` works the same way.
+
+## The opt-in model
+
+`verifyctl` runs commands that a repository (or you) wrote, with your full environment and
+permissions. It is not a sandbox. So by default it runs **nothing**:
+
+- A `.verifyctl.yaml` committed in a repository is used only if **your user config enables that
+  repository**. A repository cannot enable itself, and no flag or environment variable can.
+- A declaration written in your own user config needs no enable: it is yours.
+- There is no built-in, guessed or detected command.
+
+Enabling a repository trusts whatever is checked out in every working tree and clone with that
+repo id, including a branch or pull request from someone else. Never run `verifyctl run` (or let a
+tool run it) on a checkout of third-party code, or on a working tree that a session reading
+third-party content has written: it could have changed `.verifyctl.yaml` or a script a step
+calls. `verifyctl` cannot tell who wrote a tree.
+
+A repository is identified by its **repo id**: `host/<project path>` taken from the `origin`
+remote (for example `github.com/example/shop`). A repository without a remote, or one you want to
+enable for one clone only, gets a local id `local/<name>` with a `clone:` path in user config.
+
+## Quick start
+
+Everything below runs as written; it uses a throwaway repository and does not touch your real
+config if you keep the two `export` lines.
+
+```sh
+# Optional: keep the experiment away from your real config and state.
+export XDG_CONFIG_HOME="$PWD/scratch-home/config" XDG_STATE_HOME="$PWD/scratch-home/state"
+
+# 1. A small repository with a declaration.
+mkdir demo && cd demo
+git init -q
+git config user.email you@example.com && git config user.name You
+git remote add origin https://github.com/example/demo.git
+cat > .verifyctl.yaml <<'EOF'
+version: 1
+lite:
+  - name: hello
+    run: [sh, -c, "echo hello"]
+full:
+  - name: hello-full
+    run: [sh, -c, "echo hello from full"]
+EOF
+git add .verifyctl.yaml && git commit -q -m "declare checks"
+
+# 2. Without opt-in nothing runs: exit 10, not_declared (not_enabled).
+verifyctl run --tier lite
+
+# 3. Enable this repo in your user config.
+mkdir -p "$XDG_CONFIG_HOME/verifyctl"
+cat > "$XDG_CONFIG_HOME/verifyctl/config.yaml" <<'EOF'
+repos:
+  github.com/example/demo:
+    enabled: true
+EOF
+
+# 4. Check the config and declaration, and see what would run.
+verifyctl validate
+verifyctl show-declaration
+verifyctl run --tier lite --scope all --dry-run
+
+# 5. Run it. The tree is clean, so ask for every package: with the default
+#    --scope auto and no changed file nothing would be verified (exit 22).
+verifyctl run --tier lite --scope all
+
+# 6. The newest clean pass of the tier for this branch, then old-record cleanup.
+verifyctl last --tier lite
+verifyctl prune --dry-run
+```
+
+`run` prints one line per step and the path of its log. Add `--json` to any command for machine
+output (schemas are in [`schemas/cli/`](schemas/cli/)).
+
+## Declarations
+
+`.verifyctl.yaml` at the root of the working tree. A step is an argv array, never a shell string
+and never templated; a step that needs a shell names one (`[sh, -c, "..."]`). A tier never
+includes the other, and steps run in order. Optional per step: `name`, `dir` (relative to the tree
+root) and `timeout`.
+
+Single package ([`examples/single-package.verifyctl.yaml`](examples/single-package.verifyctl.yaml)):
+
+```yaml
+version: 1
+lite:
+  - name: ruff
+    run: [uv, run, ruff, check, .]
+full:
+  - name: verify
+    run: [make, verify]
+    timeout: 30m
+```
+
+Multiple packages ([`examples/multi-package.verifyctl.yaml`](examples/multi-package.verifyctl.yaml)):
+each package has `paths`, optional `depends_on` and its own tiers; top-level steps are repo-wide.
+
+```yaml
+version: 1
+lite:
+  - name: toml-and-yaml
+    run: [scripts/check-config]
+packages:
+  core:
+    paths: [libs/core]
+    lite:
+      - run: [uv, run, ruff, check, libs/core]
+  api:
+    paths: [services/api]
+    depends_on: [core]
+    lite:
+      - run: [uv, run, ruff, check, services/api]
+```
+
+An empty list (`lite: []`) says there is deliberately nothing to run; a missing tier says nothing
+and is reported (`tier_missing`).
+
+## Tiers and scope
+
+- `--tier lite|full` is required.
+- `--scope auto` (the default) runs the repo-wide steps plus the packages that contain a changed
+  file, and every package that depends on one of those. A changed file in no package, or a change
+  to `.verifyctl.yaml` itself, selects every package. With no changed file nothing is selected.
+- `--scope all` runs the repo-wide steps and every package. `--scope NAME` (repeatable) runs
+  exactly those packages.
+- `--base REF` sets what changes are measured from (default `HEAD`, so uncommitted changes only).
+  After committing, pass `--base main` (or `--scope all`); with the default base a committed,
+  clean tree reports `no_changes`, which is not a pass.
+- The result's `scope.coverage` is `all` only if every declared step list for the tier ran;
+  `scope.uncovered` lists what a narrower request left out. Callers that name packages should
+  check both.
+
+Changes are detected from git (committed since the merge base, staged, unstaged and untracked).
+Git is run with a hardened invocation: no hook, filter, fsmonitor or pager runs and the index is
+not written.
+
+## User config
+
+`~/.config/verifyctl/config.yaml` (or `$XDG_CONFIG_HOME/verifyctl/config.yaml`), then
+`config.d/*.yaml`. No file is needed. Unknown keys are rejected. See
+[`config.example.yaml`](config.example.yaml) and [`examples/config.yaml`](examples/config.yaml).
+
+```yaml
+step_timeout: {lite: 10m, full: 120m}   # default per step
+kill_grace: 10s
+lock_wait: 60s                          # used once locking lands
+log_max_bytes: 5242880
+retention: 30d                          # how long `prune` keeps records
+mask_env: [GH_TOKEN, GITHUB_TOKEN]      # values masked in logs
+drop_env: []                            # variables removed from each step's environment
+repos:
+  github.com/example/shop:
+    enabled: true                       # its committed .verifyctl.yaml may run
+  local/notes:                          # no remote: name it and point at the clone
+    clone: ~/projects/notes
+    declaration:                        # your own declaration; wins over any committed file
+      version: 1
+      lite:
+        - run: [make, lint]
+```
+
+## Exit codes
+
+| Code | Meaning |
+|---|---|
+| 0 | success; for `run`, `pass` |
+| 1 | internal or unexpected error, including git missing or older than 2.34 |
+| 2 | usage error, invalid config or declaration, bad base, not a working tree |
+| 10 | `run`: `not_declared` (`no_declaration`, `not_enabled`, `no_steps`); `show-declaration`: nothing declared; `last`: no clean pass found |
+| 12 | `run`: `fail` (a step failed, timed out or could not start, or the run was interrupted) |
+| 20 | refused: `busy`, `stale_step` (pending with locking, #14) or `untrusted_tree` |
+| 22 | `run`: `not_declared`, `no_changes` |
+| 23 | `run`: `not_declared`, `tier_missing` |
+
+**Read `reason`, not only the exit code.** With `--json`, `result` is `pass`, `fail` or
+`not_declared` and `reason` says why. `not_declared` means nothing was verified although nothing
+failed.
+
+| `reason` | Exit | The caller should |
+|---|---|---|
+| `no_declaration`, `not_enabled` | 10 | fall back to its own instructions |
+| `no_steps` | 10 | treat it as deliberately nothing to run |
+| `no_changes` | 22 | fix its call: pass `--base` or `--scope all` |
+| `tier_missing` | 23 | report the packages in `missing`; the steps that ran passed |
+
+## Calling verifyctl from a tool
+
+- Set your own timeout above the step timeouts, and stop `verifyctl` with SIGTERM, never SIGKILL:
+  it then stops the running step and records `interrupted`.
+- Use `--json` (or `--output FILE`, outside the working tree) and read `result` and `reason`.
+- Do not run it on third-party or tainted trees (see [the opt-in model](#the-opt-in-model)).
+
+## Where state lives
+
+Under `$XDG_STATE_HOME/verifyctl/` (default `~/.local/state/verifyctl/`), directories mode 0700
+and files 0600; there is no database:
+
+```text
+runs/<repo key>/<run id>/record.json     the run result
+runs/<repo key>/<run id>/changed-files
+runs/<repo key>/<run id>/<nnn>-<step>.log
+log.jsonl                                one line per recorded run or prune
+```
+
+Step logs have terminal escapes and control characters removed and known secret shapes (and the
+values of `mask_env` variables) replaced by `[masked]`; masking is a safeguard, not a guarantee.
+`verifyctl prune` removes runs older than `retention`, always keeping the newest clean pass of each
+repo and tier, and a `run` prunes its own repo's expired runs when it finishes.
+
+## Safety stance
+
+`verifyctl` protects against accidents, not against a caller that sets out to fake a result. It
+runs no declared code unless you enabled the repository, never uses a shell unless a step names
+one, runs each step in its own session with a timeout (and stops anything it left behind), gives
+steps no stdin, strips git environment variables, and never signals a process it did not start.
+It does not sandbox: a step has your permissions.
+
+## Documentation
+
+- [`docs/interface.md`](docs/interface.md): the normative command line, files and JSON.
+- [`docs/design.md`](docs/design.md): decisions; [`docs/plan.md`](docs/plan.md): order of work.
+- [`schemas/`](schemas/) and [`examples/`](examples/).
+- awkit [architecture](https://github.com/agent-workflow-kit/awkit-docs/blob/main/architecture.md)
+  and [design guide](https://github.com/agent-workflow-kit/awkit-docs/blob/main/design-guide.md).
 
 ## License
 

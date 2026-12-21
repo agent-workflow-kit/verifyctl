@@ -222,7 +222,7 @@ def _seconds(value: float) -> int | float:
     return int(value) if value.is_integer() else value
 
 
-# TODO(#13): run and its dry run fill in a step's timeout by the same rule.
+# ``run`` fills in a step's timeout by the same rule (``Config.step_timeout_s``).
 def _steps(steps: tuple[Step, ...], timeout: float) -> list[dict[str, Any]]:
     return [
         {

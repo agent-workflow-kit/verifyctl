@@ -78,7 +78,7 @@ def decide(root: str, config: Config, repo_id: str | None) -> Decision:
 def resolve_dir(root: str, directory: str) -> str | None:
     """The directory a step's ``dir`` names, following symlinks; ``None`` if it is not one inside
     the tree and outside ``.git``."""
-    # TODO(#13): call this again when a step starts; an earlier step can replace the directory.
+    # ``run`` calls this again when each step starts: an earlier step can replace the directory.
     top = os.path.realpath(root)
     joined = os.path.join(top, directory)
     try:

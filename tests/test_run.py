@@ -81,7 +81,7 @@ def test_a_step_gets_its_environment_and_the_changed_files(
 ) -> None:
     out = tmp_path / "env.txt"
     script = (
-        f"printf '%s|%s|%s|%s|%s|%s' \"$VERIFYCTL_TIER\" \"$VERIFYCTL_PACKAGE\" "
+        f'printf \'%s|%s|%s|%s|%s|%s\' "$VERIFYCTL_TIER" "$VERIFYCTL_PACKAGE" '
         f'"$VERIFYCTL_PACKAGES" "$VERIFYCTL_RUN_ID" "$VERIFYCTL_TREE" "$VERIFYCTL_BASE" > {out}; '
         f'cp "$VERIFYCTL_CHANGED_FILES" {tmp_path}/changed.bin'
     )
@@ -139,7 +139,10 @@ def test_a_user_config_declaration_needs_no_enable(
 
 @pytest.mark.parametrize(
     ("declaration", "enabled", "reason"),
-    [(None, True, "no_declaration"), ("version: 1\nlite: [{run: ['true']}]\n", False, "not_enabled")],
+    [
+        (None, True, "no_declaration"),
+        ("version: 1\nlite: [{run: ['true']}]\n", False, "not_enabled"),
+    ],
 )
 def test_nothing_declared(
     tmp_path: Path,
@@ -340,7 +343,11 @@ def test_tier_missing_in_a_package_runs_the_rest_and_lists_the_gap(
     assert stored(document["run_id"])["reason"] == "tier_missing"
     # The steps that ran are on record, so the exit code is the only thing that is not 0.
     log = json.loads((state_root() / "log.jsonl").read_text().splitlines()[0])
-    assert (log["result"], log["reason"], log["coverage"]) == ("not_declared", "tier_missing", "partial")
+    assert (log["result"], log["reason"], log["coverage"]) == (
+        "not_declared",
+        "tier_missing",
+        "partial",
+    )
 
 
 def test_a_failed_step_wins_over_a_missing_tier(
@@ -781,7 +788,9 @@ def test_output_replaces_a_symlink_and_never_writes_through_it(
 def test_output_that_is_not_a_file_is_a_usage_error_and_nothing_runs(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    repo = project(tmp_path, monkeypatch, "version: 1\nlite:\n  - run: [sh, -c, 'echo > ran.txt']\n")
+    repo = project(
+        tmp_path, monkeypatch, "version: 1\nlite:\n  - run: [sh, -c, 'echo > ran.txt']\n"
+    )
     touch(repo)
     out = tmp_path / "dir"
     out.mkdir()
@@ -828,7 +837,9 @@ def test_a_signal_before_the_first_step_is_an_error_and_runs_nothing(
 ) -> None:
     from verifyctl import changes
 
-    repo = project(tmp_path, monkeypatch, "version: 1\nlite:\n  - run: [sh, -c, 'echo > ran.txt']\n")
+    repo = project(
+        tmp_path, monkeypatch, "version: 1\nlite:\n  - run: [sh, -c, 'echo > ran.txt']\n"
+    )
     touch(repo)
     real = changes.detect
 
@@ -851,7 +862,9 @@ def test_a_signal_after_the_record_exists_marks_it_not_passed(
 ) -> None:
     from verifyctl import changes
 
-    repo = project(tmp_path, monkeypatch, "version: 1\nlite:\n  - run: [sh, -c, 'echo > ran.txt']\n")
+    repo = project(
+        tmp_path, monkeypatch, "version: 1\nlite:\n  - run: [sh, -c, 'echo > ran.txt']\n"
+    )
     touch(repo)
     real = changes.write_changed_files
 
@@ -885,7 +898,10 @@ def test_a_signal_after_the_last_step_passed_still_fails_the_run(
         return found
 
     monkeypatch.setattr(logs.StepLog, "save", save_then_signal)
-    text = "version: 1\nlite:\n  - {name: a, run: ['true']}\n  - {name: b, run: [sh, -c, 'echo > b.txt']}\n"
+    text = (
+        "version: 1\nlite:\n  - {name: a, run: ['true']}\n"
+        "  - {name: b, run: [sh, -c, 'echo > b.txt']}\n"
+    )
     repo = project(tmp_path, monkeypatch, text)
     touch(repo)
     document, _ = verify(capsys, "run", "--tier", "lite", code=12)
@@ -925,3 +941,53 @@ def test_the_second_signal_before_a_step_aborts_at_once() -> None:
     interrupts.abort_on_second = False
     interrupts._note(15)  # during steps the runner decides what a second signal does
     assert interrupts.count == 3
+
+
+# --- hostile input ---
+
+
+def test_huge_and_hostile_step_output_is_capped_and_the_run_still_passes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    script = "yes '\\033[31m\u00e9x' | head -c 200000; printf '\\377\\000end'"
+    text = json.dumps({"version": 1, "lite": [{"run": ["sh", "-c", script]}]})
+    repo = project(tmp_path, monkeypatch, text, log_max_bytes=2048)
+    touch(repo)
+    document, _ = verify(capsys, "run", "--tier", "lite")
+    (step,) = document["steps"]
+    assert (document["result"], step["truncated"]) == ("pass", True)
+    data = Path(step["log"]).read_bytes()
+    assert data.startswith(b"[verifyctl: earlier output dropped;") and b"\x1b" not in data
+    assert len(data) < 2048 + 200
+
+
+def test_a_run_of_unicode_paths_and_names_in_the_tree(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = project(tmp_path, monkeypatch, ONE, files={"d\u00e9j\u00e0/f\u00fc": "x\n"})
+    touch(repo, "\u65e5\u672c/\u8a9e.txt")
+    document, _ = verify(capsys, "run", "--tier", "lite")
+    assert (document["result"], document["changed_count"]) == ("pass", 1)
+
+
+def test_argv_is_not_interpreted_by_a_shell(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    text = json.dumps(
+        {"version": 1, "lite": [{"run": ["echo", "$(touch pwned.txt);", "`x`", "*"]}]}
+    )
+    repo = project(tmp_path, monkeypatch, text)
+    touch(repo)
+    document, _ = verify(capsys, "run", "--tier", "lite")
+    assert Path(document["steps"][0]["log"]).read_text() == "$(touch pwned.txt); `x` *\n"
+    assert not (repo / "pwned.txt").exists()
+
+
+def test_a_repeated_run_gets_its_own_record(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    project(tmp_path, monkeypatch, ONE)
+    first, _ = verify(capsys, "run", "--tier", "lite", "--scope", "all")
+    second, _ = verify(capsys, "run", "--tier", "lite", "--scope", "all")
+    assert first["run_id"] != second["run_id"]
+    assert len(record_dirs()) == 2

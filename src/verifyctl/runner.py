@@ -48,9 +48,8 @@ class StepStatus(StrEnum):
     NOT_RUN = "not_run"
 
 
-# TODO(#13): `run` wiring fills these from the loaded declaration, with defaults filled in and
-# ``dir`` checked again with declaration.resolve_dir when the step starts (the runner's own dir
-# check does not refuse ``.git``).
+# ``run.py`` converts ``declschema.Step`` to this, fills in the defaults and checks ``dir`` again
+# with ``declaration.resolve_dir`` when the step starts (the runner's own check allows ``.git``).
 @dataclass(frozen=True)
 class Step:
     name: str

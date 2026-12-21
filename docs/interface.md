@@ -551,7 +551,7 @@ and of every package, was selected and run, and every package declares the tier.
 
 **Tree changes during a run.** `changed_during_run` is true when, after the last step, `HEAD`
 differs from the start, or a tree that started clean has a staged or unstaged change to a tracked
-file. New untracked files do not count. It does not change `result`.
+file. New untracked files do not count. It does not change `result`. If the state after the last step cannot be read, it is true.
 
 ## Exit codes
 
@@ -605,7 +605,8 @@ invalid declaration runs nothing and writes no record.
   dropped, both for the lookup and in the step's environment; when no entry is left, or there is
   no `PATH`, the step gets no `PATH` and no such name is found. A name with a slash is resolved
   from the step's `dir`. A command that cannot be started makes the step `error`, as does a
-  `dir` that at that moment is not a directory inside the working tree.
+  `dir` that at that moment is not a directory inside the working tree (or names `.git`). The reason
+  goes to standard error.
 - **Timeout:** every process group in the step's session gets SIGTERM, then SIGKILL after `kill_grace`. The step
   is `timeout` whatever it exits with. Later steps still run.
 - **Leftovers:** when the step's first process exits, anything left in its session is stopped the
@@ -677,7 +678,9 @@ A run that will start a step writes `record.json` **before the first step** with
 `reason: incomplete` and `finished: null`, replaces it after each step and again at the end.
 Every write goes to a temporary file in the same directory, is synced and renamed, so a record is
 never half written.
-A run that starts no step writes no record.
+A run that starts no step writes no record. A step log that cannot be written is a warning on standard error: the step keeps its
+status and its `log` is null. A signal before the first step, after the record was written,
+ends the record as `fail`, `interrupted` with every step `not_run`.
 
 `record.json` has the shape of the [`run` result](#run-result). The record directory is private;
 callers use the JSON output or `--output`.

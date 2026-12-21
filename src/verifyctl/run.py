@@ -36,7 +36,7 @@ from verifyctl.runner import (
 from verifyctl.select import PlannedStep, Selection, Unverified
 from verifyctl.statedir import state_root
 
-Tier = Literal["lite", "full"]
+type Tier = Literal["lite", "full"]
 
 _UNVERIFIED_EXIT = {
     Unverified.NO_CHANGES: ExitCode.NO_CHANGES,
@@ -116,7 +116,7 @@ class _Run:
     def __init__(self, args: argparse.Namespace, config: Config, clock: SystemClock) -> None:
         self.args = args
         self.config = config
-        self.tier = cast(Tier, args.tier)
+        self.tier: Tier = args.tier
         self.clock = clock
         self.started_at: datetime = clock.now()
         self.began = clock.monotonic()
@@ -275,7 +275,7 @@ def _changed_during_run(repo: RepoGit, start: changes.Changes) -> bool:
 def _execute_steps(
     run: _Run,
     repo: RepoGit,
-    interrupts: Interrupts,
+    interrupts: _Interrupts,
     selection: Selection,
     found: changes.Changes,
 ) -> Outcome:
@@ -403,9 +403,7 @@ def _finish(
         result, reason = "not_declared", selection.unverified.value
     else:
         result, reason = "pass", None
-    return run.document(
-        result, reason, steps, changed_during_run=changed, coverage=coverage
-    )
+    return run.document(result, reason, steps, changed_during_run=changed, coverage=coverage)
 
 
 def _exit_code(document: dict[str, Any], selection: Selection) -> ExitCode:
@@ -450,7 +448,8 @@ def execute(args: argparse.Namespace) -> Outcome:
     """The ``run`` command. Raises ``VerifyctlError`` for anything that is not a result."""
     config = load_config(args.config)
     run = _Run(args, config, SystemClock())
-    with _Interrupts() as interrupts:
+    interrupts = _Interrupts()
+    with interrupts:
         git = _git_of(config)
         found_tree = tree.locate(args.tree or ".", git)
         run.root = found_tree.root

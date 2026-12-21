@@ -79,11 +79,13 @@ def incomplete(**over: Any) -> dict[str, Any]:
     }
 
 
-def add_run(root: str | Path, age: timedelta, *, repo: str = REPO, **over: Any) -> Path:
+def add_run(
+    root: str | Path, age: timedelta, *, repo: str = REPO, tree: str = "/src/shop", **over: Any
+) -> Path:
     """A recorded run that started ``age`` before ``NOW``, with one step log."""
     started = NOW - age
     with records.create_run(root, repo, started) as run:
-        run.write(result(run.run_id, repo=repo, started=stamp(started), **over))
+        run.write(result(run.run_id, repo=repo, tree=tree, started=stamp(started), **over))
         path = Path(run.path)
     (path / "001-step-1.log").write_text("output\n")
     return path

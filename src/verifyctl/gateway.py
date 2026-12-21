@@ -323,6 +323,49 @@ def _session_groups(session: int) -> set[int] | None:
     return groups
 
 
+def boot_id() -> str | None:
+    """The id of this boot (Linux), so that a recorded process is never matched after a reboot
+    that gave its numbers to others. ``None`` where the system has none."""
+    try:
+        with open("/proc/sys/kernel/random/boot_id", encoding="ascii") as f:
+            text = f.read(64).strip()
+    except (OSError, ValueError):
+        return None
+    return text or None
+
+
+def step_alive(session_id: int, start_time: int | None) -> bool:
+    """Whether the step recorded as session ``session_id`` that began at ``start_time`` (its
+    first process, in ``/proc`` clock ticks) is verifiably still there. Signals nothing.
+
+    A live process with that id and that start time is the step. If that process is gone, a live
+    process in the session that started no earlier is. A live process with that id but another
+    start time is a reused id, which the kernel only hands out once the session is empty.
+    Without ``/proc`` or a start time nothing can be verified: ``False``.
+    TODO(#18): match the process group and start time from ``ps`` on macOS.
+    """
+    if session_id <= 1 or start_time is None:
+        return False
+    leader = _proc_stat(session_id)
+    if leader is not None and _runs(session_id, leader):
+        return leader.start_time == start_time and leader.session == session_id
+    try:
+        names = os.listdir("/proc")
+    except OSError:
+        return False
+    for name in names:
+        if name.isdigit():
+            stat = _proc_stat(int(name))
+            if (
+                stat is not None
+                and stat.session == session_id
+                and stat.start_time >= start_time
+                and _runs(int(name), stat)
+            ):
+                return True
+    return False
+
+
 _PR_SET_PDEATHSIG = 1
 
 

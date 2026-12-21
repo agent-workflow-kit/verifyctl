@@ -22,7 +22,15 @@ from dataclasses import dataclass, replace
 from enum import StrEnum
 from typing import IO, Literal, Protocol
 
-from verifyctl.gateway import Child, ChildSpec, Clock, Gateway, Stderr, signal_handlers
+from verifyctl.gateway import (
+    Child,
+    ChildSpec,
+    Clock,
+    Gateway,
+    Stderr,
+    boot_id,
+    signal_handlers,
+)
 
 _TICK = 0.02  # how often the exit, the timeout and signals are looked at
 _GROUP_CHECK = 0.05  # asking whether the session still runs reads all of /proc
@@ -73,13 +81,11 @@ class StepContext:
 
 @dataclass(frozen=True)
 class StepProcess:
-    """What the lock records while a step runs (interface.md, Locking).
-
-    TODO(#14): add the boot id, and record this in the lock file.
-    """
+    """What the lock records while a step runs (interface.md, Locking)."""
 
     session_id: int  # also the process group id
     start_time: int | None  # of the first process, from /proc; None without it (#18)
+    boot_id: str | None = None  # None without /proc
 
 
 class StepObserver(Protocol):
@@ -262,7 +268,7 @@ class StepRunner:
         ended: StepStatus | None = None
         try:
             if observer is not None:
-                observer.started(StepProcess(child.pid, child.start_time()))
+                observer.started(StepProcess(child.pid, child.start_time(), boot_id()))
             assert child.stdout is not None
             output = _Output(child.stdout, sink)
             ended = self._watch(child, output, began + step.timeout_s)

@@ -228,8 +228,13 @@ step first and then signal the group, accepting a theoretical pid reuse; the mac
   longer than 64 KiB cut by the buffer. Closing them would take more guessing about what was
   meant, or holding more raw output.
 - A record is checked against its shape both before it is written and after it is read, so
-  `prune` and `last` never act on a document they only half understand. Until the tree lock
-  exists (#14), every `incomplete` record counts as running and is kept.
+  `prune` and `last` never act on a document they only half understand.
+- `lock.py`: the lock key is the device and inode of the tree root, not its path, so a bind
+  mount shares one lock. `run` holds the lock until the result is delivered (`Outcome.release`);
+  a waiting run polls `flock(LOCK_NB)` every 50 ms so that a signal ends the wait. `prune` asks
+  whether a run is going by a shared, non-blocking `flock` on the lock file (held means going)
+  and by the recorded step; what it cannot read safely counts as going. The tree of a record that
+  no longer exists has no lock to find, so its record is not protected.
 - The hardened recipe needs a `live` regression test with marker programs, as in G1 to G3.
 - `run` (`run.py`) composes the modules and decides only order and outcome. A result is
   decided in one place, after the steps: `pass` needs a step that ran, every step `pass`, no

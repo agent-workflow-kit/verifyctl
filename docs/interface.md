@@ -671,7 +671,8 @@ locks/<tree key>.lock
 log.jsonl
 ```
 
-Keys are the first 16 hex digits of the SHA-256 of the repo id or of the canonical tree root. A
+Keys are the first 16 hex digits of the SHA-256 of the repo id, or of the device and inode of the
+tree root (so that two paths to one directory, such as a bind mount, share a lock). A
 run id is `<UTC yyyymmddThhmmssZ>-<6 characters of a-z2-7>`; its directory is created
 exclusively, with a new id on a collision. `<nnn>` is the step's position in the run, from
 `001`.
@@ -808,15 +809,22 @@ kernel releases when the holder dies. A second `run` waits up to `--wait` or `lo
 exits 20 with `reason: busy`. Runs in different trees, including worktrees of one repo, do not
 block each other. A step process does not inherit the lock.
 
+The lock file is opened in the private `locks/` directory without following a symlink, never
+blocking. A file that is not a regular file of this user with one link is `internal`, as is a
+`locks/` that is unusable. Its mode is set to 0600. Whatever is in it that is not exactly one
+entry is discarded. A wait ends early, with exit 12 (`interrupted`) and no record, on SIGINT,
+SIGTERM or SIGHUP. `--dry-run` and a repo that is not declared take no lock and create no state.
+
 While a step runs, the lock file records the run id and the step: its session id (also its
 process group id), the start time of its first process and the boot id. The entry is cleared once
 the step's processes have been stopped. A run that gets the lock and finds an entry checks whether that group
 is **verifiably still the same**: the same boot, and either a live process with that id and that
 start time, or, with that process gone, a live process in that session that started no earlier.
 If so, the run exits 20 with `reason: stale_step`, naming the earlier run and the session id.
-`verifyctl` never signals that group; the caller stops it or waits for it to end. Otherwise the
+`verifyctl` never signals that group; the caller stops it or waits for it to end. A live process
+with that id but another start time is a reused id, not the step. Otherwise the
 entry is discarded. On Linux the check reads `/proc`; on macOS it matches the process group and
-start time from `ps`.
+start time from `ps` (not yet implemented, #18: there an entry is always discarded).
 
 ## Config
 

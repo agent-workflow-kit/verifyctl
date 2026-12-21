@@ -78,7 +78,14 @@ def resolve_dir(root: str, directory: str) -> str | None:
     the tree and outside ``.git``."""
     # TODO(#13): call this again when a step starts; an earlier step can replace the directory.
     top = os.path.realpath(root)
-    found = os.path.realpath(os.path.join(top, directory))
+    joined = os.path.join(top, directory)
+    try:
+        # The kernel resolves first: past a symlink loop, realpath (Python 3.12) collapses the
+        # rest of the path as text, and it recurses without limit along a long chain.
+        os.stat(joined)
+    except (OSError, ValueError):
+        return None
+    found = os.path.realpath(joined)
     if os.path.commonpath((top, found)) != top or not os.path.isdir(found):
         return None
     inside = os.path.relpath(found, top).split(os.sep)

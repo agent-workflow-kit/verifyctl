@@ -300,3 +300,31 @@ def test_differs_is_null_without_a_base_a_file_or_anything_declared(repo: Path) 
     assert differs(repo, {}) is None
     git(repo, "rm", "-q", ".verifyctl.yaml")
     assert differs(repo) is None
+
+
+@pytest.mark.parametrize(
+    ("links", "value"),
+    [
+        # a symlink loop must not hide what follows it from the check
+        ({"l": "l", "d": "l/../evil", "evil": "OUTSIDE"}, "d"),
+        ({"l": "l", "g": ".git", "d2": "l/../g"}, "d2"),
+    ],
+)
+def test_a_symlink_loop_does_not_hide_where_a_dir_leads(
+    root: Path, tmp_path: Path, links: dict[str, str], value: str
+) -> None:
+    (tmp_path / "outside").mkdir()
+    (root / ".git").mkdir()
+    for name, target in links.items():
+        (root / name).symlink_to(str(tmp_path / "outside") if target == "OUTSIDE" else target)
+    assert declaration.resolve_dir(str(root), value) is None
+    put(root, in_dir(value))
+    assert "dir" in invalid(root)
+
+
+def test_a_very_long_symlink_chain_is_refused(root: Path) -> None:
+    (root / "web").mkdir()
+    for index in range(1500):
+        (root / f"c{index}").symlink_to(f"c{index + 1}" if index < 1499 else "web")
+    put(root, in_dir("c0"))
+    assert "dir" in invalid(root)

@@ -27,11 +27,12 @@ it on Python 3.12 and 3.13; `uv sync --python 3.12` switches the local environme
 | `cli`, `output`, `errors` | command line, the JSON form of output, the error types |
 | `config`, `duration`, `yamlio` | user config, durations, strict YAML |
 | `tree`, `hardgit`, `changes` | working tree and repo id, hardened git, changed files |
-| `declschema`, `declaration` | the shape of a declaration; the opt-in and loading |
-| `describe` | `validate` and `show-declaration` |
+| `select` | changed files to packages, run order |
 | `runner` | one step: environment, timeout, signals, session |
+| `declaration`, `declschema` | opt-in and loading of `.verifyctl.yaml`, its shape |
+| `describe` | `validate` and `show-declaration` |
 | `statedir`, `logs` | private state directories, one step's cleaned and masked log |
-| `select`, `records`, `lock` | not written yet |
+| `records`, `lock` | not written yet |
 
 ## Tests
 

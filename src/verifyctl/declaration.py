@@ -14,12 +14,10 @@ from typing import Any
 
 from verifyctl.changes import BASE_FILE_LIMIT, base_file
 from verifyctl.config import Config
-from verifyctl.declschema import Declaration, DeclarationError, parse_declaration
+from verifyctl.declschema import FILE_NAME, Declaration, DeclarationError, parse_declaration
 from verifyctl.errors import ErrorCode, VerifyctlError
 from verifyctl.hardgit import RepoGit
 from verifyctl.yamlio import YamlError, parse_mapping, read_regular
-
-FILE_NAME = ".verifyctl.yaml"
 
 
 class Source(StrEnum):

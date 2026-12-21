@@ -1,0 +1,463 @@
+"""Package selection (interface.md, Selection and Outcomes)."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+import pytest
+from jsonschema import Draft202012Validator
+from referencing import Registry, Resource
+
+from tests import schema_util
+from tests.git_util import commit_all, git, make_repo
+from tests.hardgit_util import detect
+from verifyctl.declschema import Declaration, parse_declaration
+from verifyctl.errors import ErrorCode, VerifyctlError
+from verifyctl.select import Selection, Unverified, select
+
+STEPS = [{"run": ["true"]}]
+
+
+def declared(packages: dict[str, Any] | None = None, **tiers: Any) -> Declaration:
+    data: dict[str, Any] = {"version": 1, **tiers}
+    if packages is not None:
+        data["packages"] = packages
+    return parse_declaration(data)
+
+
+def package(*paths: str, on: tuple[str, ...] = (), **tiers: Any) -> dict[str, Any]:
+    tiers = tiers or {"lite": STEPS}
+    return {"paths": list(paths), "depends_on": list(on), **tiers}
+
+
+# api and cli depend on core, web on api; docs stands alone.
+SHOP = declared(
+    {
+        "web": package("apps/web", on=("api",)),
+        "api": package("apps/api/", on=("core",)),
+        "cli": package("apps/cli", "bin/cli.py", on=("core",)),
+        "core": package("libs/core"),
+        "docs": package("docs"),
+    },
+    lite=STEPS,
+)
+EVERY = ("core", "api", "cli", "docs", "web")
+
+
+def auto(
+    declaration: Declaration, *changed: str | bytes, scope: tuple[str, ...] = ("auto",)
+) -> Selection:
+    paths = [c if isinstance(c, bytes) else c.encode() for c in changed]
+    return select(declaration, "lite", paths, scope)
+
+
+def test_a_shared_package_selects_its_dependents() -> None:
+    found = auto(SHOP, "libs/core/x.py")
+    assert found.packages == ("core", "api", "cli", "web")
+    assert found.repo_wide
+    assert found.unverified is None
+    assert found.coverage == "partial"
+    assert (found.uncovered, found.uncovered_repo_wide) == ((), False)
+
+
+def test_a_leaf_selects_only_itself_and_not_what_it_depends_on() -> None:
+    assert auto(SHOP, "apps/web/x").packages == ("web",)
+    assert auto(SHOP, "apps/api/x").packages == ("api", "web")
+
+
+def test_steps_are_repo_wide_first_then_packages_in_run_order() -> None:
+    declaration = declared(
+        {
+            "b": package("b", on=("a",), lite=[{"run": ["b1"]}, {"run": ["b2"]}]),
+            "a": package("a", lite=[{"run": ["a1"]}], full=[{"run": ["not-lite"]}]),
+        },
+        lite=[{"run": ["top1"]}, {"run": ["top2"]}],
+    )
+    found = auto(declaration, "a/x")
+    assert [(s.package, s.step.run[0]) for s in found.steps] == [
+        (None, "top1"),
+        (None, "top2"),
+        ("a", "a1"),
+        ("b", "b1"),
+        ("b", "b2"),
+    ]
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "Makefile",
+        ".verifyctl.yaml",
+        "libs/core2/x",
+        "libs",  # the parent of a package path, e.g. replaced by a symlink
+        "libs/",  # a nested repository
+        "Libs/core/x",
+        "apps/web.bak",
+        "docs ",
+        "x/docs/a",
+        "bin/cli.pyc",
+        "docs\n/a",
+        "d\u00f6cs/a",
+    ],
+)
+def test_a_file_in_no_package_selects_everything(path: str) -> None:
+    found = auto(SHOP, "docs/a", path)
+    assert found.packages == EVERY
+    assert found.repo_wide
+    assert found.coverage == "all"
+
+
+def test_a_name_that_is_not_utf8_is_unmatched_or_matched_by_bytes() -> None:
+    assert auto(SHOP, b"\xff\xfe").packages == EVERY
+    assert auto(SHOP, b"docs/\xff").packages == ("docs",)
+
+
+def test_unicode_package_paths_match() -> None:
+    declaration = declared({"a": package("d\u00f6cs"), "b": package("b")})
+    assert auto(declaration, "d\u00f6cs/x").packages == ("a",)
+
+
+@pytest.mark.parametrize("path", ["docs", "docs/", "docs/a/b/c", "bin/cli.py"])
+def test_a_path_matches_itself_and_what_is_below_it(path: str) -> None:
+    expected = ("cli",) if path.startswith("bin") else ("docs",)
+    assert auto(SHOP, path).packages == expected
+
+
+def test_overlapping_paths_match_every_package() -> None:
+    declaration = declared({"wide": package("src"), "one": package("src/one"), "z": package("z")})
+    assert auto(declaration, "src/one/x").packages == ("one", "wide")
+
+
+# "outer" owns what git lists as one entry; "inner" and "tool" declare paths below it.
+NESTED = declared(
+    {
+        "outer": package("third_party", "vendor"),
+        "inner": package("third_party/proto"),
+        "tool": package("vendor/tool/src"),
+        "user": package("user", on=("inner",)),
+        "other": package("other", "third_party-x/y"),
+    }
+)
+
+
+@pytest.mark.parametrize(
+    ("entry", "expected"),
+    [
+        ("third_party/proto", ("inner", "outer", "user")),  # a submodule bump
+        ("third_party", ("inner", "outer", "user")),  # a retargeted symlink directory
+        ("vendor/", ("outer", "tool")),  # a nested repository
+        ("vendor/tool", ("outer", "tool")),
+        ("third_party/other", ("outer",)),
+    ],
+)
+def test_an_entry_above_a_package_path_selects_that_package_too(
+    entry: str, expected: tuple[str, ...]
+) -> None:
+    assert auto(NESTED, entry).packages == expected
+
+
+@pytest.mark.parametrize("entry", ["third_party", "third_party/", "libs"])
+def test_a_package_below_an_entry_does_not_own_it(entry: str) -> None:
+    declaration = declared(
+        {"a": package("third_party/proto", "libs/core"), "b": package("b")},
+    )
+    assert auto(declaration, entry).packages == ("a", "b")
+
+
+def test_a_scope_reports_a_package_below_a_changed_entry() -> None:
+    found = auto(NESTED, "third_party", scope=("outer",))
+    assert found.uncovered == ("inner", "user")
+
+
+@pytest.mark.parametrize("name", [".verifyctl.yaml", ".Verifyctl.yaml", ".VERIFYCTL.YAML"])
+@pytest.mark.parametrize("listed", [".verifyctl.yaml", ".Verifyctl.yaml", "b"])
+def test_a_change_to_the_declaration_file_selects_everything(name: str, listed: str) -> None:
+    declaration = declared({"a": package(listed), "b": package("b")}, lite=STEPS)
+    found = auto(declaration, name)
+    assert (found.packages, found.repo_wide, found.coverage) == (("a", "b"), True, "all")
+    named = auto(declaration, name, scope=("b",))
+    assert (named.uncovered, named.uncovered_repo_wide) == (("a",), True)
+
+
+def test_a_declaration_file_below_the_root_is_an_ordinary_file() -> None:
+    declaration = declared({"a": package("sub"), "b": package("b")})
+    assert auto(declaration, "sub/.verifyctl.yaml").packages == ("a",)
+
+
+def test_no_changed_file_selects_nothing_and_is_not_verified() -> None:
+    found = auto(SHOP)
+    assert (found.packages, found.steps, found.repo_wide) == ((), (), False)
+    assert found.unverified is Unverified.NO_CHANGES
+    assert found.coverage == "partial"
+    assert (found.uncovered, found.uncovered_repo_wide) == ((), False)
+
+
+def test_no_changes_is_not_coverage_all_even_with_nothing_to_cover() -> None:
+    found = auto(declared(full=STEPS))
+    assert (found.unverified, found.coverage) == (Unverified.NO_CHANGES, "partial")
+
+
+def test_scope_all_ignores_the_changes() -> None:
+    for changed in ((), ("docs/a",)):
+        found = auto(SHOP, *changed, scope=("all",))
+        assert found.packages == EVERY
+        assert found.repo_wide
+        assert (found.unverified, found.coverage) == (None, "all")
+        assert (found.uncovered, found.uncovered_repo_wide) == ((), False)
+
+
+def test_named_packages_are_exactly_those_and_the_rest_is_reported() -> None:
+    found = auto(SHOP, "libs/core/x", scope=("web", "core", "web"))
+    assert found.requested == ("web", "core")
+    assert found.packages == ("core", "web")  # indirect dependency through unselected api
+    assert not found.repo_wide
+    assert [s.package for s in found.steps] == ["core", "web"]
+    assert found.uncovered == ("api", "cli")
+    assert found.uncovered_repo_wide
+    assert found.coverage == "partial"
+
+
+def test_a_scope_that_leaves_out_a_changed_package_reports_it() -> None:
+    assert auto(SHOP, "docs/a", scope=("web",)).uncovered == ("docs",)
+
+
+def test_an_unmatched_file_leaves_every_unnamed_package_uncovered() -> None:
+    found = auto(SHOP, "Makefile", scope=("docs",))
+    assert found.uncovered == ("core", "api", "cli", "web")
+    assert found.uncovered_repo_wide
+
+
+def test_named_packages_run_without_changes() -> None:
+    found = auto(SHOP, scope=("docs",))
+    assert found.packages == ("docs",)
+    assert found.unverified is None
+    assert (found.uncovered, found.uncovered_repo_wide) == ((), False)
+
+
+def test_naming_every_package_without_repo_wide_steps_is_full_coverage() -> None:
+    declaration = declared({"a": package("a"), "b": package("b")})
+    found = auto(declaration, "Makefile", scope=("a", "b"))
+    assert found.coverage == "all"
+    assert (found.uncovered, found.uncovered_repo_wide) == ((), False)
+
+
+def test_an_unrun_empty_repo_wide_list_is_still_reported() -> None:
+    found = auto(declared({"a": package("a")}, lite=[]), "a/x", scope=("a",))
+    assert found.coverage == "partial"
+    assert found.uncovered_repo_wide
+
+
+@pytest.mark.parametrize(
+    "scope",
+    [
+        ("nope",),
+        ("web", "nope"),
+        ("Web",),
+        ("",),
+        ("apps/web",),
+        ("web; rm -rf x",),
+        ("x" * 100_000,),
+        ("\udcff",),
+    ],
+)
+def test_an_unknown_package_is_a_usage_error(scope: tuple[str, ...]) -> None:
+    with pytest.raises(VerifyctlError) as caught:
+        auto(SHOP, "docs/a", scope=scope)
+    assert caught.value.code is ErrorCode.USAGE
+    assert len(caught.value.message) < 300
+
+
+def test_any_name_is_unknown_without_packages() -> None:
+    with pytest.raises(VerifyctlError):
+        auto(declared(lite=STEPS), "x", scope=("a",))
+
+
+@pytest.mark.parametrize("scope", [("auto", "all"), ("all", "web"), ("web", "auto")])
+def test_auto_and_all_are_not_mixed(scope: tuple[str, ...]) -> None:
+    with pytest.raises(VerifyctlError) as caught:
+        auto(SHOP, "docs/a", scope=scope)
+    assert caught.value.code is ErrorCode.USAGE
+
+
+def test_no_scope_is_auto_and_a_repeat_counts_once() -> None:
+    assert auto(SHOP, "docs/a", scope=()).requested == ("auto",)
+    assert auto(SHOP, "docs/a", scope=("all", "all")).requested == ("all",)
+
+
+def test_cycles_do_not_loop_and_run_by_name_after_their_dependencies() -> None:
+    declaration = declared(
+        {
+            "z": package("z", on=("y", "base")),
+            "y": package("y", on=("z",)),
+            "self": package("self", on=("self",)),
+            "top": package("top", on=("y",)),
+            "base": package("base"),
+            "aaa": package("aaa", on=("top",)),
+        }
+    )
+    assert auto(declaration, "y/x").packages == ("y", "z", "top", "aaa")
+    assert auto(declaration, "self/x").packages == ("self",)
+    assert auto(declaration, "x").packages == ("base", "self", "y", "z", "top", "aaa")
+    assert auto(declaration, "x", scope=("aaa", "z")).packages == ("z", "aaa")
+
+
+def test_a_cycle_runs_together_and_takes_its_place_by_its_first_name() -> None:
+    declaration = declared(
+        {"m": package("m"), "z": package("z", on=("a",)), "a": package("a", on=("z",))}
+    )
+    assert auto(declaration, "x").packages == ("a", "z", "m")
+
+
+def test_unrelated_packages_are_by_name_whatever_unselected_ones_they_need() -> None:
+    declaration = declared({"b": package("b"), "a": package("a", on=("zz",)), "zz": package("zz")})
+    assert auto(declaration, "x", scope=("b", "a")).packages == ("a", "b")
+
+
+def test_a_long_dependency_chain() -> None:
+    names = [f"p{n:04}" for n in range(1500)]
+    packages = {name: package(name, on=tuple(names[i + 1 : i + 2])) for i, name in enumerate(names)}
+    found = auto(declared(packages), f"{names[-1]}/x")
+    assert found.packages == tuple(reversed(names))
+
+
+def test_a_selected_package_without_the_tier() -> None:
+    declaration = declared(
+        {
+            "a": package("a", full=STEPS),
+            "b": package("b", on=("a",)),
+            "c": package("c", on=("b",), full=STEPS),
+        },
+        lite=STEPS,
+    )
+    found = auto(declaration, "a/x")
+    assert found.unverified is Unverified.TIER_MISSING
+    assert found.missing == ("a", "c")
+    assert [s.package for s in found.steps] == [None, "b"]  # the declared ones still run
+    assert found.coverage == "partial"
+    assert auto(declaration, "c/x").unverified is Unverified.TIER_MISSING
+    assert auto(declaration, "a/x", scope=("b",)).unverified is None
+
+
+def full(declaration: Declaration, *changed: str, scope: tuple[str, ...] = ("auto",)) -> Selection:
+    return select(declaration, "full", [c.encode() for c in changed], scope)
+
+
+def argv(found: Selection) -> list[tuple[str | None, str]]:
+    return [(s.package, s.step.run[0]) for s in found.steps]
+
+
+def test_the_full_tier_takes_the_full_steps_repo_wide_and_per_package() -> None:
+    declaration = declared(
+        {"a": package("a", lite=[{"run": ["a-lite"]}], full=[{"run": ["a-full"]}])},
+        lite=[{"run": ["top-lite"]}],
+        full=[{"run": ["top-full"]}],
+    )
+    found = full(declaration, "a/x")
+    assert argv(found) == [(None, "top-full"), ("a", "a-full")]
+    assert (found.unverified, found.coverage, found.missing) == (None, "all", ())
+    assert argv(full(declaration, "a/x", scope=("a",))) == [("a", "a-full")]
+    assert full(declaration, "a/x", scope=("a",)).uncovered_repo_wide
+
+
+def test_a_package_with_lite_and_no_full_is_missing_the_full_tier() -> None:
+    declaration = declared(
+        {"a": package("a", full=[{"run": ["a-full"]}]), "b": package("b", lite=STEPS)},
+        full=[{"run": ["top-full"]}],
+    )
+    found = full(declaration, "x")
+    assert argv(found) == [(None, "top-full"), ("a", "a-full")]
+    assert (found.unverified, found.missing) == (Unverified.TIER_MISSING, ("b",))
+    assert found.coverage == "partial"
+
+
+def test_an_unselected_package_without_the_tier_is_partial_coverage_only() -> None:
+    declaration = declared({"a": package("a"), "b": package("b", full=STEPS)}, lite=STEPS)
+    found = auto(declaration, "a/x")
+    assert (found.unverified, found.coverage, found.missing) == (None, "partial", ())
+
+
+@pytest.mark.parametrize(
+    "declaration",
+    [declared(full=STEPS), declared({}), declared({}, full=STEPS)],
+)
+def test_nothing_selected_declares_the_tier(declaration: Declaration) -> None:
+    found = auto(declaration, "x")
+    assert (found.unverified, found.missing) == (Unverified.TIER_MISSING, ())
+    assert found.coverage == "partial"
+
+
+@pytest.mark.parametrize(
+    "declaration",
+    [
+        declared(lite=[]),
+        declared({"a": package("a", lite=[])}),
+        declared({"a": package("a", lite=[])}, lite=[]),
+    ],
+)
+def test_only_empty_lists_is_no_steps(declaration: Declaration) -> None:
+    found = auto(declaration, "a/x")
+    assert (found.unverified, found.steps) == (Unverified.NO_STEPS, ())
+
+
+def test_an_empty_package_list_passes_beside_repo_wide_steps() -> None:
+    found = auto(declared({"a": package("a", lite=[])}, lite=STEPS), "a/x")
+    assert found.unverified is None
+    assert len(found.steps) == 1
+
+
+def test_the_repo_wide_list_is_optional_beside_packages() -> None:
+    assert auto(declared({"a": package("a")}), "a/x").unverified is None
+
+
+@pytest.mark.parametrize("scope", [("auto",), ("all",), ("docs",)], ids=["auto", "all", "named"])
+def test_the_scope_matches_the_schema(scope: tuple[str, ...]) -> None:
+    resources = [Resource.from_contents(schema_util.load(n)) for n in schema_util.names()]
+    validator = Draft202012Validator(
+        {"$ref": "verifyctl/defs.json#/$defs/scope"}, registry=resources @ Registry()
+    )
+    validator.validate(auto(SHOP, "Makefile", scope=scope).scope_json())
+
+
+# The paths ``changes.detect`` really gives.
+
+
+@pytest.fixture
+def repo(tmp_path: Path) -> Path:
+    path = make_repo(tmp_path / "repo")
+    for name in ("apps/web/a", "apps/cli/b", "docs/c", "libs/core/d", ".verifyctl.yaml", "root"):
+        (path / name).parent.mkdir(parents=True, exist_ok=True)
+        (path / name).write_text(f"{name}\n" * 5)
+    commit_all(path)
+    return path
+
+
+def chosen(repo: Path, base: str = "HEAD") -> tuple[str, ...]:
+    return select(SHOP, "lite", detect(repo, base).paths, ("auto",)).packages
+
+
+def test_a_rename_across_packages_selects_both(repo: Path) -> None:
+    git(repo, "mv", "apps/web/a", "docs/a")
+    assert chosen(repo) == ("docs", "web")
+    base = git(repo, "rev-parse", "HEAD").decode().strip()
+    commit_all(repo)
+    assert chosen(repo, base) == ("docs", "web")
+
+
+def test_a_move_out_of_every_package_selects_everything(repo: Path) -> None:
+    git(repo, "mv", "docs/c", "c")
+    assert chosen(repo) == EVERY
+
+
+@pytest.mark.parametrize("staged", [False, True])
+def test_a_delete_selects_its_package(repo: Path, staged: bool) -> None:
+    (repo / "libs/core/d").unlink()
+    if staged:
+        git(repo, "add", "-A")
+    assert chosen(repo) == ("core", "api", "cli", "web")
+
+
+@pytest.mark.parametrize("name", [".verifyctl.yaml", "root"])
+def test_the_declaration_and_root_files_select_everything(repo: Path, name: str) -> None:
+    (repo / name).write_text("changed\n")
+    assert chosen(repo) == EVERY

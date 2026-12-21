@@ -77,8 +77,9 @@ main checkout. A `clone` that does not exist or is not in a git repository match
 `.verifyctl.yaml` at the root of the working tree. It is read **from the working tree**, not from
 the base commit; the result reports whether it [differs from the base](#differs-from-the-base).
 It must be a regular file (not a symlink) of at most 256 KiB. YAML anchors, aliases and
-duplicate keys are rejected. The file of a repository that is not enabled is never parsed by
-`run`.
+duplicate keys are rejected, and the other YAML rules of [Config](#config) apply (one document,
+the nesting and event limits, only plain decimal numbers). The file of a repository that is not
+enabled is never parsed by `run`.
 
 Schema: [`schemas/declaration.json`](../schemas/declaration.json).
 
@@ -153,8 +154,8 @@ command runs in. Its `dir`s are checked against the tree when it is used
 ### Opt-in
 
 `repos.<id>.enabled: true` allows the repository's committed file to run. The default is false.
-Only user config enables. Whoever chooses the config file (`--config`, `XDG_CONFIG_HOME`)
-chooses what is enabled; apart from that, no environment variable, flag, default or repository
+Only user config enables. Whoever chooses the config file (`--config`, `XDG_CONFIG_HOME`, and
+[`HOME`](#environment) when `XDG_CONFIG_HOME` is unset or relative) chooses what is enabled; apart from that, no environment variable, flag, default or repository
 file can enable a repository.
 
 `.verifyctl.yaml` is called the **committed file** even while it is untracked. It **exists** when
@@ -294,7 +295,8 @@ without running or checking the rest of the command line.
 
 A usage error: a flag name cut short; an empty value; a flag that takes one value
 given twice (`--scope` is the only one to repeat); `--verbose` with `--quiet`; a `--config`
-that is a directory. An argument that is not understood is never ignored.
+that is a directory; a `--wait` or `--older-than` that is not a [duration](#durations) in its
+range. An argument that is not understood is never ignored.
 
 On an unexpected error `--verbose` adds a traceback that has the frames and the exception type
 names, without any exception message (it can hold a config value or file content).
@@ -731,6 +733,23 @@ repos:
 A `repos.<id>` entry may hold `enabled`, `declaration`, `clone` (local ids) and
 `step_timeout`.
 
+Config is read strictly, and every refusal is `invalid_config`:
+
+- **Files:** each is a regular UTF-8 file of at most 1 MiB. `config.yaml` (or the `--config`
+  file) may be a symlink; `config.d/` and its drop-ins may not. A drop-in is a `*.yaml` file whose
+  name does not start with `.`; other names are skipped. At most 100 drop-ins.
+- **YAML:** one document whose top level is a mapping (an empty one sets nothing), with string
+  keys. No anchors, aliases or duplicate keys. At most 64 levels and 10,000 YAML events. Only
+  plain decimals such as `90` and `1.5` are read as numbers (`0x10`, `1:30` and `1e3` are
+  strings), and a value tagged `!!int` or `!!float` in another form is refused.
+- **Values:** `null` is refused for every key but `git_bin`. `clone` is absolute or starts with
+  `~/`. `git_bin` is null or absolute. `log_max_bytes` is an integer from 1024 to
+  1000000000000. An entry of `mask_env` or `drop_env` is not empty and has no `=` or NUL. A
+  `clone`, `git_bin`, `mask_env` or `drop_env` value that cannot be encoded as UTF-8 (it holds a
+  lone surrogate) is refused.
+- **Merge:** each file is validated on its own, also where a later one overrides it. That a
+  `local/` id has a `clone` is checked after the merge.
+
 Precedence: CLI flags, then the step's own `timeout`, then the per-repo entry, then global
 config, then built-in defaults.
 
@@ -739,11 +758,16 @@ config, then built-in defaults.
 A number of seconds, or a string `[0-9]+(\.[0-9]+)?(ms|s|m)?` (no unit means seconds).
 `retention` and `--older-than` also take `h` and `d`. A value must be above zero, except
 `lock_wait` and `--wait`, where zero means do not wait. `h` elsewhere is rejected with a message
-that says to use minutes.
+that says to use minutes. A value is at most 1000000000 seconds, in config, step timeouts,
+`--wait` and `--older-than`.
 
 ## Environment
 
 No config key is read from the environment. `XDG_CONFIG_HOME` and `XDG_STATE_HOME` are honored.
+`HOME` chooses the default [config](#config) location when `XDG_CONFIG_HOME` is unset or relative
+(a relative one is ignored), and expands a leading `~/`. When `HOME` is unset, the user's passwd
+entry is used. Where `HOME` is needed, an empty or relative one, or none and no passwd entry, is
+`invalid_config`.
 The `VERIFYCTL_*` variables that [steps receive](#step-environment) are outputs, not settings.
 
 ## Hooks, audit and TUI

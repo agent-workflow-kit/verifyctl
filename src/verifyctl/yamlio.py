@@ -7,6 +7,7 @@ document; only plain decimal numbers (YAML 1.1 reads ``1:30`` as 90). Every refu
 
 from __future__ import annotations
 
+import errno
 import os
 import re
 import stat
@@ -20,6 +21,10 @@ MAX_EVENTS = 10_000
 
 _INT_TAG = "tag:yaml.org,2002:int"
 _FLOAT_TAG = "tag:yaml.org,2002:float"
+_DECIMAL_INT = re.compile(r"-?(?:0|[1-9][0-9]*)$")
+_DECIMAL_FLOAT = re.compile(
+    r"(?:-?(?:0|[1-9][0-9]*)\.[0-9]+|-?\.(?:inf|Inf|INF)|\.(?:nan|NaN|NAN))$"
+)
 
 
 class YamlError(ValueError):
@@ -35,7 +40,10 @@ def read_regular(path: str, *, follow: bool, limit: int = MAX_FILE_BYTES) -> byt
                 raise YamlError("not a regular file")
             data = file.read(limit + 1)
     except OSError as error:
-        raise YamlError(f"cannot read: {error.strerror}") from None
+        reason = error.strerror
+        if not follow and error.errno == errno.ELOOP:
+            reason = "is a symlink, which is not followed"
+        raise YamlError(f"cannot read: {reason}") from None
     if len(data) > limit:
         raise YamlError(f"file too large (limit {limit} bytes)")
     return data
@@ -54,17 +62,31 @@ class _Loader(yaml.SafeLoader):
             seen.add(key)
         return super().construct_mapping(node, deep)
 
+    # An explicit ``!!int`` or ``!!float`` skips the implicit resolvers, so check again here.
+    def _plain_decimal(self, node: yaml.ScalarNode, *forms: re.Pattern[str]) -> None:
+        text = self.construct_scalar(node)
+        if not any(form.fullmatch(text) for form in forms):
+            line = node.start_mark.line + 1
+            raise YamlError(f"invalid YAML: a number at line {line} is not a plain decimal")
+
+    def construct_decimal_int(self, node: yaml.ScalarNode) -> int:
+        self._plain_decimal(node, _DECIMAL_INT)
+        return self.construct_yaml_int(node)
+
+    def construct_decimal_float(self, node: yaml.ScalarNode) -> float:
+        self._plain_decimal(node, _DECIMAL_FLOAT, _DECIMAL_INT)
+        return self.construct_yaml_float(node)
+
+
+_Loader.add_constructor(_INT_TAG, _Loader.construct_decimal_int)
+_Loader.add_constructor(_FLOAT_TAG, _Loader.construct_decimal_float)
 
 _Loader.yaml_implicit_resolvers = {
     first: [(tag, rx) for tag, rx in resolvers if tag not in (_INT_TAG, _FLOAT_TAG)]
     for first, resolvers in yaml.SafeLoader.yaml_implicit_resolvers.items()
 }
-_Loader.add_implicit_resolver(_INT_TAG, re.compile(r"-?(?:0|[1-9][0-9]*)$"), list("-0123456789"))
-_Loader.add_implicit_resolver(
-    _FLOAT_TAG,
-    re.compile(r"(?:-?(?:0|[1-9][0-9]*)\.[0-9]+|-?\.(?:inf|Inf|INF)|\.(?:nan|NaN|NAN))$"),
-    list("-0123456789."),
-)
+_Loader.add_implicit_resolver(_INT_TAG, _DECIMAL_INT, list("-0123456789"))
+_Loader.add_implicit_resolver(_FLOAT_TAG, _DECIMAL_FLOAT, list("-0123456789."))
 
 
 def _check_shape(text: str) -> None:

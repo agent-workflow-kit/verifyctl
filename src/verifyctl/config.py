@@ -35,6 +35,7 @@ from verifyctl.errors import ErrorCode, VerifyctlError
 from verifyctl.yamlio import YamlError, parse_mapping, read_regular
 
 MAX_DROPINS = 100
+MAX_LOG_BYTES = 1_000_000_000_000
 _MAX_ERRORS_SHOWN = 5
 _MAX_KEY_SHOWN = 200
 
@@ -50,7 +51,10 @@ def _invalid(message: str) -> VerifyctlError:
 def _home() -> str:
     home = os.environ.get("HOME")
     if home is None:
-        home = pwd.getpwuid(os.getuid()).pw_dir
+        try:
+            home = pwd.getpwuid(os.getuid()).pw_dir
+        except KeyError:
+            raise _invalid("HOME is not set and the user has no passwd entry") from None
     # A relative one would be resolved from the current directory: inside some repository.
     if not home.startswith("/"):
         raise _invalid("HOME is not an absolute path")
@@ -78,6 +82,20 @@ def _repo_id(value: str) -> str:
     return value
 
 
+def _encodable(value: str) -> str:
+    """Refuse a lone surrogate, which YAML can spell and which is not UTF-8 text."""
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:
+        raise ValueError("holds a character that cannot be encoded") from None
+    return value
+
+
+def _byte_count(value: object) -> object:
+    """An integral float such as 1024.0 is an integer, as in the schema."""
+    return int(value) if isinstance(value, float) and value.is_integer() else value
+
+
 def _clone(value: str) -> str:
     if "\0" in value or not value.startswith(("/", "~/")):
         raise ValueError("must be an absolute path or start with ~/")
@@ -102,7 +120,8 @@ def _git_bin(value: str) -> str:
 
 
 Positive = Annotated[float, BeforeValidator(_positive)]
-EnvName = Annotated[str, AfterValidator(_env_name)]
+Encodable = AfterValidator(_encodable)
+EnvName = Annotated[str, AfterValidator(_env_name), Encodable]
 
 
 class _Model(BaseModel):
@@ -132,7 +151,8 @@ class StepTimeoutOverride(_Model):
 class RepoEntry(_Model):
     enabled: bool = False
     declaration: Annotated[dict[str, Any], AfterValidator(_declaration)] | None = None
-    clone: Annotated[str, AfterValidator(_clone)] | None = None  # ~/ expanded, not resolved
+    # ~/ expanded, not resolved
+    clone: Annotated[str, Encodable, AfterValidator(_clone)] | None = None
     step_timeout: StepTimeoutOverride = Field(default_factory=StepTimeoutOverride)
 
 
@@ -142,9 +162,11 @@ class Config(_Model):
     step_timeout: StepTimeouts = Field(default_factory=StepTimeouts)
     kill_grace: Positive = 10.0
     lock_wait: Annotated[float, BeforeValidator(_wait)] = 60.0
-    log_max_bytes: Annotated[int, Field(ge=1024)] = 5 * 1024 * 1024
+    log_max_bytes: Annotated[
+        int, BeforeValidator(_byte_count), Field(ge=1024, le=MAX_LOG_BYTES)
+    ] = 5 * 1024 * 1024
     retention: Annotated[float, BeforeValidator(_retention)] = 30 * 86400.0
-    git_bin: Annotated[str, AfterValidator(_git_bin)] | None = None
+    git_bin: Annotated[str, AfterValidator(_git_bin), Encodable] | None = None
     mask_env: list[EnvName] = Field(
         default_factory=lambda: [
             "GH_TOKEN",

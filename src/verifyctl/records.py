@@ -509,6 +509,10 @@ def clear_output(path: str) -> None:
     ``run`` calls this as soon as the command line is accepted, and ``write_output`` with the
     result or the error envelope.
     """
+    parent = os.path.dirname(path) or "."
+    if not os.path.isdir(parent):
+        # Found now, not after the steps ran and the result could no longer be delivered.
+        raise VerifyctlError(ErrorCode.USAGE, f"--output directory does not exist: {parent}")
     try:
         mode = os.lstat(path).st_mode
         if not (stat.S_ISREG(mode) or stat.S_ISLNK(mode)):

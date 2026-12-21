@@ -34,6 +34,9 @@ class Result:
     human: str  # without --json; may hold untrusted text
     exit_code: ExitCode
     warnings: tuple[str, ...] = ()  # for stderr; may hold untrusted text
+    # Called once the result has been delivered: a command whose result is final before that
+    # keeps its signal handlers until then.
+    release: Callable[[], None] = lambda: None
 
 
 # The namespace has every global flag (json, config, tree, verbose, quiet) and the command's own;
@@ -87,7 +90,9 @@ def _show_declaration(args: argparse.Namespace) -> Result:
 
 def _run_command(args: argparse.Namespace) -> Result:
     outcome = run.execute(args)
-    return Result(outcome.payload, outcome.human, outcome.exit_code, outcome.warnings)
+    return Result(
+        outcome.payload, outcome.human, outcome.exit_code, outcome.warnings, outcome.release
+    )
 
 
 HANDLERS: dict[str, Handler] = {
@@ -343,40 +348,56 @@ def _run(argv: list[str]) -> int:
     as_json = "--json" in (argv[: argv.index("--")] if "--" in argv else argv)
     verbose = False
     output: str | None = None
+    result: Result | None = None
     try:
-        parser = build_parser()
-        args = parser.parse_args(argv)
-        _merge_globals(args)
-        as_json, verbose = args.json, args.verbose
-        _check(args, parser.format_usage())
-        if args.version:
-            _emit(f"{PROG} {__version__}\n")
-            return ExitCode.OK
-        if args.command == "run" and args.output is not None:
-            # The command line is accepted: an older result must not survive.
-            records.clear_output(args.output)
-            output = args.output
-        result = HANDLERS[args.command](args)
-        if output is not None:
-            records.write_output(output, result.payload)
-    except SystemExit as exit_:  # argparse, for --help
-        return int(exit_.code or 0)
-    except VerifyctlError as error:
-        return _report(error, as_json=as_json, output=output)
-    except KeyboardInterrupt:
-        # SIGTERM and SIGHUP are raised as this too (``main``).
-        interrupted = VerifyctlError(ErrorCode.INTERRUPTED, "interrupted")
-        return _report(interrupted, as_json=as_json, output=output)
-    except _LostOutput:  # --help or --version: main() handles it like any other lost output
-        raise
-    except Exception as exc:
-        if verbose:
-            for line in _traceback_without_messages(exc).splitlines():
-                _write(sys.stderr, printable(line) + "\n")
-        # The exception's own text can hold a config value or file content, so it is left out,
-        # here and from the traceback.
-        message = f"unexpected {type(exc).__name__}; --verbose shows where"
-        return _report(VerifyctlError(ErrorCode.INTERNAL, message), as_json=as_json, output=output)
+        try:
+            parser = build_parser()
+            args = parser.parse_args(argv)
+            _merge_globals(args)
+            as_json, verbose = args.json, args.verbose
+            _check(args, parser.format_usage())
+            if args.version:
+                _emit(f"{PROG} {__version__}\n")
+                return ExitCode.OK
+            if args.command == "run" and args.output is not None:
+                # The command line is accepted: an older result must not survive.
+                records.clear_output(args.output)
+                output = args.output
+            result = HANDLERS[args.command](args)
+            if output is not None:
+                # The result is final (a ``run`` keeps its handlers until ``release``): signals
+                # change nothing from here to the end of the output.
+                records.write_output(output, result.payload)
+        except SystemExit as exit_:  # argparse, for --help
+            return int(exit_.code or 0)
+        except VerifyctlError as error:
+            return _report(error, as_json=as_json, output=output)
+        except KeyboardInterrupt:
+            # SIGTERM and SIGHUP are raised as this too (``main``).
+            interrupted = VerifyctlError(ErrorCode.INTERRUPTED, "interrupted")
+            return _report(interrupted, as_json=as_json, output=output)
+        except _LostOutput:  # --help or --version: main() handles it like any other lost output
+            raise
+        except Exception as exc:
+            return _internal_error(exc, as_json=as_json, verbose=verbose, output=output)
+        # Outside the try: an interrupt while writing the output is not an ``interrupted`` result.
+        return _deliver(args, result)
+    finally:
+        if result is not None:
+            result.release()
+
+
+def _internal_error(exc: Exception, *, as_json: bool, verbose: bool, output: str | None) -> int:
+    if verbose:
+        for line in _traceback_without_messages(exc).splitlines():
+            _write(sys.stderr, printable(line) + "\n")
+    # The exception's own text can hold a config value or file content, so it is left out,
+    # here and from the traceback.
+    message = f"unexpected {type(exc).__name__}; --verbose shows where"
+    return _report(VerifyctlError(ErrorCode.INTERNAL, message), as_json=as_json, output=output)
+
+
+def _deliver(args: argparse.Namespace, result: Any) -> int:
     if args.json:
         _emit(render_json(result.payload))
     else:
@@ -384,6 +405,9 @@ def _run(argv: list[str]) -> int:
             _emit(printable(line) + "\n")
     for warning in result.warnings:
         _write(sys.stderr, f"{PROG}: warning: {printable(warning)}\n")
+    for stream in (sys.stdout, sys.stderr):
+        if stream is not None:
+            stream.flush()
     return result.exit_code
 
 

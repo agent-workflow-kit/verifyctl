@@ -813,9 +813,12 @@ def test_a_command_line_that_cannot_be_parsed_leaves_output_alone(
 def test_output_that_cannot_be_written_is_not_success(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    repo = project(tmp_path, monkeypatch, ONE)
+    gone = tmp_path / "gone"
+    gone.mkdir()
+    text = f"version: 1\nlite:\n  - run: [rmdir, '{gone}']\n"
+    repo = project(tmp_path, monkeypatch, text)
     touch(repo)
-    out = tmp_path / "gone" / "result.json"  # the directory does not exist
+    out = gone / "result.json"  # the directory is there at the start, and removed by the step
     document, _ = verify(capsys, "run", "--tier", "lite", "--output", str(out), code=1)
     assert document["error"]["code"] == "internal"
     assert not out.exists()
@@ -991,3 +994,172 @@ def test_a_repeated_run_gets_its_own_record(
     second, _ = verify(capsys, "run", "--tier", "lite", "--scope", "all")
     assert first["run_id"] != second["run_id"]
     assert len(record_dirs()) == 2
+
+
+# --- review round 1: the result is final once the record is written ---
+
+
+def test_a_signal_while_the_tree_is_checked_fails_the_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = project(tmp_path, monkeypatch, ONE)
+    touch(repo)
+
+    def check_then_signal(*_args: Any) -> bool:
+        _signal_self(15)
+        return False
+
+    monkeypatch.setattr(run, "_changed_during_run", check_then_signal)
+    document, _ = verify(capsys, "run", "--tier", "lite", code=12)
+    assert (document["result"], document["reason"]) == ("fail", "interrupted")
+    assert stored(document["run_id"])["reason"] == "interrupted"
+
+
+def test_a_signal_after_the_record_is_written_does_not_change_the_result(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Stdout, --output, the record and the exit code agree: the record said pass."""
+    from verifyctl import records
+
+    repo = project(tmp_path, monkeypatch, ONE)
+    touch(repo)
+    real = records.write_output
+
+    def signal_then_write(path: str, document: Any) -> None:
+        _signal_self(15)
+        real(path, document)
+
+    monkeypatch.setattr(records, "write_output", signal_then_write)
+    out = tmp_path / "result.json"
+    document, _ = verify(capsys, "run", "--tier", "lite", "--output", str(out), code=0)
+    assert (document["result"], document["reason"]) == ("pass", None)
+    assert json.loads(out.read_text()) == {k: v for k, v in document.items() if k != "_exit"}
+    assert stored(document["run_id"])["result"] == "pass"
+
+
+def test_a_signal_while_the_record_is_finished_does_not_change_the_result(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = project(tmp_path, monkeypatch, ONE)
+    touch(repo)
+
+    def after_then_signal(*_args: Any) -> None:
+        _signal_self(15)
+
+    monkeypatch.setattr(run, "_after_record", after_then_signal)
+    document, _ = verify(capsys, "run", "--tier", "lite", code=0)
+    assert document["result"] == "pass" and stored(document["run_id"])["result"] == "pass"
+
+
+def test_two_signals_after_the_run_exists_end_it_as_interrupted_not_incomplete(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from verifyctl import changes
+
+    repo = project(
+        tmp_path, monkeypatch, "version: 1\nlite:\n  - run: [sh, -c, 'echo > ran.txt']\n"
+    )
+    touch(repo)
+    real = changes.write_changed_files
+
+    def write_then_signal_twice(*args: Any, **kwargs: Any) -> None:
+        real(*args, **kwargs)
+        _signal_self(15)
+        _signal_self(15)
+
+    monkeypatch.setattr(changes, "write_changed_files", write_then_signal_twice)
+    document, _ = verify(capsys, "run", "--tier", "lite", code=12)
+    assert document["error"]["code"] == "interrupted"
+    assert not (repo / "ran.txt").exists()
+    (directory,) = record_dirs()
+    record = json.loads((directory / "record.json").read_text())
+    assert (record["result"], record["reason"]) == ("fail", "interrupted")
+
+
+def test_a_failed_progress_write_is_a_warning_and_every_step_still_runs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    text = (
+        "version: 1\nlite:\n"
+        '  - {name: lock, run: [sh, -c, \'chmod 500 "$(dirname "$VERIFYCTL_CHANGED_FILES")"\']}\n'
+        "  - {name: second, run: [sh, -c, 'echo > ran.txt; "
+        'chmod 700 "$(dirname "$VERIFYCTL_CHANGED_FILES")"\']}\n'
+    )
+    repo = project(tmp_path, monkeypatch, text)
+    touch(repo)
+    document, err = verify(capsys, "run", "--tier", "lite", code=None)
+    assert (repo / "ran.txt").exists()
+    assert statuses(document)[:2] == ["pass", "pass"]
+    assert document["_exit"] == 0 and stored(document["run_id"])["result"] == "pass"
+    assert "warning" in err
+
+
+def test_a_final_record_write_that_fails_is_never_a_pass(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    text = (
+        "version: 1\nlite:\n"
+        '  - {name: lock, run: [sh, -c, \'chmod 500 "$(dirname "$VERIFYCTL_CHANGED_FILES")"\']}\n'
+    )
+    repo = project(tmp_path, monkeypatch, text)
+    touch(repo)
+    document, _ = verify(capsys, "run", "--tier", "lite", code=1)
+    assert "error" in document
+    (directory,) = record_dirs()
+    os.chmod(directory, 0o700)
+    assert json.loads((directory / "record.json").read_text())["result"] != "pass"
+
+
+def test_an_output_in_a_missing_directory_is_a_usage_error_and_nothing_runs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = project(
+        tmp_path, monkeypatch, "version: 1\nlite:\n  - run: [sh, -c, 'echo > ran.txt']\n"
+    )
+    touch(repo)
+    for bad in (tmp_path / "missing" / "x.json", repo / "change.txt" / "x.json"):
+        document, _ = verify(capsys, "run", "--tier", "lite", "--output", str(bad), code=2)
+        assert document["error"]["code"] == "usage"
+    assert not (repo / "ran.txt").exists() and not (state_root() / "runs").exists()
+
+
+@pytest.mark.parametrize("dry_run", [False, True])
+def test_a_signal_while_deciding_what_is_declared_is_interrupted(
+    dry_run: bool,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from verifyctl import declaration
+
+    project(tmp_path, monkeypatch, ONE, enabled=False)
+    real = declaration.decide
+
+    def decide_then_signal(*args: Any, **kwargs: Any) -> Any:
+        found = real(*args, **kwargs)
+        _signal_self(15)
+        return found
+
+    monkeypatch.setattr(declaration, "decide", decide_then_signal)
+    argv = ["run", "--tier", "lite"] + (["--dry-run"] if dry_run else [])
+    document, _ = verify(capsys, *argv, code=12)
+    assert document["error"]["code"] == "interrupted"
+
+
+def test_a_signal_during_a_dry_run_selection_is_interrupted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from verifyctl import select
+
+    repo = project(tmp_path, monkeypatch, ONE)
+    touch(repo)
+    real = select.select
+
+    def select_then_signal(*args: Any, **kwargs: Any) -> Any:
+        found = real(*args, **kwargs)
+        _signal_self(15)
+        return found
+
+    monkeypatch.setattr(select, "select", select_then_signal)
+    document, _ = verify(capsys, "run", "--tier", "lite", "--dry-run", code=12)
+    assert document["error"]["code"] == "interrupted"

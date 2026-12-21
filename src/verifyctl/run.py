@@ -10,8 +10,10 @@ the tier.
 from __future__ import annotations
 
 import argparse
+import contextlib
+import dataclasses
 import os
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Literal, cast
@@ -55,6 +57,9 @@ class Outcome:
     human: str
     exit_code: ExitCode
     warnings: tuple[str, ...] = ()
+    # Ends the run's signal handling. The caller calls it once the result has been delivered, so
+    # that a signal between the record and the output cannot make the exit code disagree with it.
+    release: Callable[[], None] = lambda: None
 
 
 class _Interrupts(Interrupts):
@@ -289,6 +294,8 @@ def _execute_steps(
     # marked as not passed.
     _check(interrupts)
     run_dir = records.create_run(root_state, cast(str, run.repo_id), run.started_at)
+    # From here a second signal must not raise: the record has to end as ``interrupted``.
+    interrupts.abort_on_second = False
     with run_dir:
         run.run_id = run_dir.run_id
         changed_file = os.path.join(os.path.abspath(run_dir.path), "changed-files")
@@ -314,7 +321,6 @@ def _execute_steps(
         secrets = secret_values(os.environ, config.mask_env)
         results: list[StepResult | None] = [None] * len(plan)
         for index, step in enumerate(plan):
-            interrupts.abort_on_second = False
             if interrupts.count:
                 break  # the rest stay not_run
             result, log_path, cut = _run_step(
@@ -327,13 +333,14 @@ def _execute_steps(
             # After every step, the last one too: a signal during clean-up leaves the step as it
             # was (it can be ``pass``), and the run still is not.
             if index + 1 < len(plan):
-                run_dir.write(run.document("fail", "incomplete", steps, finished=False))
+                _progress(run_dir, run, steps, warnings)
 
-        interrupted = interrupts.count > 0
         started_any = any(r is not None and r.status is not StepStatus.NOT_RUN for r in results)
-        document = _finish(
-            run, repo, found, selection, steps, interrupted=interrupted, started=started_any
-        )
+        changed = _changed_during_run(repo, found) if started_any else False
+        # The result is final once the record is written: signals are read here, as late as
+        # possible, and later ones are counted but change nothing.
+        interrupted = interrupts.count > 0
+        document = _finish(run, selection, steps, interrupted=interrupted, changed=changed)
         run_dir.write(document)
         _after_record(run, root_state, document, warnings)
     if interrupted and not started_any:
@@ -347,6 +354,17 @@ def _execute_steps(
         _exit_code(document, selection),
         tuple(warnings),
     )
+
+
+def _progress(
+    run_dir: records.RunDir, run: _Run, steps: list[dict[str, Any]], warnings: list[str]
+) -> None:
+    """The record between steps. Failing to write it says nothing about the checks: every step
+    still runs, and only the final write decides."""
+    try:
+        run_dir.write(run.document("fail", "incomplete", steps, finished=False))
+    except VerifyctlError as error:
+        warnings.append(f"record could not be updated during the run: {error.message}")
 
 
 def _run_step(
@@ -382,17 +400,14 @@ def _run_step(
 
 def _finish(
     run: _Run,
-    repo: RepoGit,
-    found: changes.Changes,
     selection: Selection,
     steps: list[dict[str, Any]],
     *,
     interrupted: bool,
-    started: bool,
+    changed: bool,
 ) -> dict[str, Any]:
     """The only place a result is decided after steps ran."""
     statuses = [step["status"] for step in steps]
-    changed = _changed_during_run(repo, found) if started else False
     reached = "not_run" not in statuses
     coverage = selection.coverage if reached and not interrupted else "partial"
     if interrupted:
@@ -445,48 +460,61 @@ def _git_of(config: Config) -> HardGit:
 
 
 def execute(args: argparse.Namespace) -> Outcome:
-    """The ``run`` command. Raises ``VerifyctlError`` for anything that is not a result."""
+    """The ``run`` command. Raises ``VerifyctlError`` for anything that is not a result.
+
+    On success the run's signal handlers stay installed until ``Outcome.release`` is called."""
     config = load_config(args.config)
     run = _Run(args, config, SystemClock())
     interrupts = _Interrupts()
-    with interrupts:
-        git = _git_of(config)
-        found_tree = tree.locate(args.tree or ".", git)
-        run.root = found_tree.root
-        repo = found_tree.git(git)
-        run.repo_id = tree.repo_id(found_tree, git, config)
-        _check(interrupts)
+    with contextlib.ExitStack() as stack:
+        stack.enter_context(interrupts)
+        outcome = _decide_and_run(args, config, run, interrupts)
+        # A signal now is counted by the handler that stays: the result is already final.
+        outcome = dataclasses.replace(outcome, release=stack.pop_all().close)
+    return outcome
 
-        # 2. Is anything declared? Before change detection, the lock and the file are read.
-        decision = declaration.decide(run.root, config, run.repo_id)
-        if decision.source is Source.NONE:
-            assert decision.reason is not None
-            run.commit = repo.head()
-            why = _UNDECLARED_REASON[decision.reason]
-            if args.dry_run:
-                return _dry_run(run, why, ExitCode.NOT_FOUND, ())
-            return _not_declared(run, why, ExitCode.NOT_FOUND, args.base)
-        _check(interrupts)
 
-        # TODO(#14): take the tree lock here (--wait; not for --dry-run) and refuse a stale step.
-        loaded = declaration.load(run.root, config, run.repo_id)
-        assert loaded.declaration is not None
-        run.source = loaded.source
-        found = changes.detect(repo, found_tree, args.base)
-        run.found, run.commit = found, found.head
-        run.differs = declaration.differs_from_base(
-            repo, None if found.base is None else found.base.merge_base, loaded
-        )
-        # ``--scope`` is passed as typed; select checks the names.
-        selection = select.select(loaded.declaration, run.tier, found.paths, args.scope)
-        run.selection = selection
-        _check(interrupts)
+def _decide_and_run(
+    args: argparse.Namespace, config: Config, run: _Run, interrupts: _Interrupts
+) -> Outcome:
+    git = _git_of(config)
+    found_tree = tree.locate(args.tree or ".", git)
+    run.root = found_tree.root
+    repo = found_tree.git(git)
+    run.repo_id = tree.repo_id(found_tree, git, config)
+    _check(interrupts)
 
+    # 2. Is anything declared? Before change detection, the lock and the file are read.
+    decision = declaration.decide(run.root, config, run.repo_id)
+    if decision.source is Source.NONE:
+        assert decision.reason is not None
+        run.commit = repo.head()
+        why = _UNDECLARED_REASON[decision.reason]
+        _check(interrupts)
         if args.dry_run:
-            unverified = selection.unverified
-            code = ExitCode.OK if unverified is None else _UNVERIFIED_EXIT[unverified]
-            reason = None if unverified is None else unverified.value
-            return _dry_run(run, reason, code, _plan(run, selection))
-        if not selection.steps:
-            return _unrecorded(run, selection)
-        return _execute_steps(run, repo, interrupts, selection, found)
+            return _dry_run(run, why, ExitCode.NOT_FOUND, ())
+        return _not_declared(run, why, ExitCode.NOT_FOUND, args.base)
+    _check(interrupts)
+
+    # TODO(#14): take the tree lock here (--wait; not for --dry-run) and refuse a stale step.
+    loaded = declaration.load(run.root, config, run.repo_id)
+    assert loaded.declaration is not None
+    run.source = loaded.source
+    found = changes.detect(repo, found_tree, args.base)
+    run.found, run.commit = found, found.head
+    run.differs = declaration.differs_from_base(
+        repo, None if found.base is None else found.base.merge_base, loaded
+    )
+    # ``--scope`` is passed as typed; select checks the names.
+    selection = select.select(loaded.declaration, run.tier, found.paths, args.scope)
+    run.selection = selection
+    _check(interrupts)
+
+    if args.dry_run:
+        unverified = selection.unverified
+        code = ExitCode.OK if unverified is None else _UNVERIFIED_EXIT[unverified]
+        reason = None if unverified is None else unverified.value
+        return _dry_run(run, reason, code, _plan(run, selection))
+    if not selection.steps:
+        return _unrecorded(run, selection)
+    return _execute_steps(run, repo, interrupts, selection, found)

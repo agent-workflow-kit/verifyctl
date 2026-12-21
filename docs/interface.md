@@ -314,6 +314,7 @@ git version
 git config --file <common dir>/config --includes --get remote.origin.url
 git config --file <git dir>/config --get core.worktree
 git config --list -z
+git rev-parse --git-common-dir
 git rev-parse --verify --quiet --end-of-options "<REF>^{commit}"
 git merge-base <base> <head>
 git merge-base --is-ancestor <commit> <head>
@@ -325,15 +326,24 @@ git cat-file -s <object>
 git cat-file blob <object>
 ```
 
+`rev-parse --git-common-dir` runs once, before the first other command that reads the
+repository. It must name the common dir found above, else the error is `internal`.
+
 `cat-file` never gets `--filters` or `--textconv`. When nothing is declared, only `version`,
-`config` and `rev-parse` of `HEAD` run.
+`config` and `rev-parse` (of the common dir and of `HEAD`) run.
 
 ## Changed files
 
 `--base REF` (default `HEAD`) is resolved to a commit; a ref that does not resolve, or that has
 no merge base with `HEAD`, is a usage error (`bad_base`). The comparison point is the **merge
 base** of that commit and `HEAD`, the first one git prints. `merge-base` exiting 1 with nothing
-on standard error means there is none; any other failure is an `internal` error.
+on standard error means there is none; any other failure is an `internal` error. For `--base`,
+`rev-parse` exiting 1 or 128 means the ref names no commit; any other failure is `internal`.
+
+`HEAD` has no commit when `rev-parse` exits 1 with nothing on standard error; any other failure
+is `internal`, including a `HEAD` that names a blob or a tree. git reports some broken refs (an
+empty or garbled ref file, a missing object) the same way as an unborn branch; they are treated
+as no commit, or fail later as `internal`, so they never give a clean pass.
 
 A shallow clone (`<common dir>/shallow` exists) has its history cut for these commands, so only
 a base that resolves to `HEAD` works there; any other is `bad_base` with a message that says
@@ -344,7 +354,11 @@ The changed files are the union of:
 - **committed:** entries (path, mode, object id) that differ between the merge base and `HEAD`;
 - **staged:** entries that differ between `HEAD` and the index, including unmerged entries;
 - **unstaged and untracked:** every path `git status` reports, untracked files listed one by
-  one.
+  one. If `git status` warns that it `could not open directory`, the error is `internal`: files
+  would be missing from the list;
+- **damaged submodules** (counted as unstaged): each submodule in the index whose path is not a
+  directory reached without a symlink, or is a non-empty directory with no `.git` entry. An
+  empty directory (not initialised) is not listed.
 
 A rename is a deletion and an addition, so both names are listed. Ignored files are not changes.
 In a repository with no commit, every tracked and untracked file is changed; `--base` other
@@ -365,6 +379,8 @@ Limits of detection:
   entry with a trailing `/`. It keeps the tree dirty; the repository should ignore such trees.
 - A submodule pointer committed or staged is seen. A submodule checked out at another commit
   without staging it, and changes inside a submodule, are not.
+- A submodule outside a sparse checkout has no directory and is listed as damaged: the listed
+  commands cannot tell it from a removed one. Such a checkout is always `dirty`.
 - A file marked `assume-unchanged` or `skip-worktree` is not looked at.
 - The user's global git config is not read; the default `~/.config/git/ignore` still applies.
 

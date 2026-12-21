@@ -2,12 +2,14 @@
 
 Committed and staged changes come from comparing listings; only unstaged and untracked ones come
 from ``git status``. Paths are the bytes git prints, relative to the tree root; they are compared
-and written, never opened.
+and written. No listed file is opened. Only submodule paths are looked at on disk (``lstat``, and
+the names in the directory), because ``git status`` is told to ignore submodules.
 """
 
 from __future__ import annotations
 
 import os
+import stat
 from collections.abc import Iterable
 from dataclasses import dataclass
 
@@ -136,10 +138,37 @@ def _status(repo: RepoGit) -> tuple[set[bytes], set[bytes]]:
     return tracked, untracked
 
 
+def _submodule_is_damaged(root: bytes, path: bytes) -> bool:
+    """Whether the gitlink at ``path`` is gone, replaced, or holds files without a ``.git``.
+
+    No symlink is followed. An empty directory (not initialised) is fine; anything that cannot
+    be looked at counts as damaged.
+    """
+    current = root
+    try:
+        for part in path.split(b"/"):
+            current = os.path.join(current, part)
+            if not stat.S_ISDIR(os.lstat(current).st_mode):
+                return True
+        names = os.listdir(current)
+    except OSError:
+        return True
+    return bool(names) and b".git" not in names
+
+
+def _damaged_submodules(repo: RepoGit, index: Entries) -> set[bytes]:
+    return {
+        path
+        for path, (mode, _) in index.items()
+        if mode == b"160000" and _submodule_is_damaged(os.fsencode(repo.root), path)
+    }
+
+
 def _worktree_state(repo: RepoGit, head_entries: Entries) -> WorktreeState:
     index, unmerged = _index_entries(repo)
     tracked, untracked = _status(repo)
     staged = _differing(head_entries, index) | unmerged
+    tracked |= _damaged_submodules(repo, index)
     return WorktreeState(frozenset(staged), frozenset(tracked), frozenset(untracked))
 
 

@@ -28,7 +28,7 @@ class WorkTree:
     common_dir: str
 
     def git(self, git: HardGit) -> RepoGit:
-        return git.at(self.git_dir, self.root)
+        return git.at(self.git_dir, self.root, self.common_dir)
 
 
 def _owner(path: str) -> int:
@@ -51,7 +51,10 @@ def _find_root(start: str) -> str:
     """The first directory at or above ``start`` with a ``.git`` entry."""
     if "\0" in start or not os.path.exists(start):
         raise VerifyctlError(ErrorCode.USAGE, f"no such file or directory: {start!r}")
-    current = os.path.realpath(start)
+    try:
+        current = os.path.realpath(start)
+    except OSError as e:  # a relative start in a deleted current directory
+        raise _not_a_tree(f"cannot resolve {start!r}: {e.strerror}") from None
     if not os.path.isdir(current):
         current = os.path.dirname(current)
     while True:
@@ -132,7 +135,7 @@ def locate(start: str, git: HardGit, *, owner_of: Callable[[str], int] = _owner)
         ):
             raise _not_a_tree(f"the git directory does not point back at this tree: {root!r}")
     elif stat.S_ISREG(mode):
-        setting = git.at(git_dir, root).worktree_setting(git_dir)
+        setting = git.at(git_dir, root, common_dir).worktree_setting(git_dir)
         if setting is None or _resolve(git_dir, setting) != root:
             raise _not_a_tree(
                 f"the git directory does not point back at this tree (core.worktree): {root!r}"

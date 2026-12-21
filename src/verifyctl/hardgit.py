@@ -125,9 +125,9 @@ class HardGit:
         home = environ.get("HOME") or os.path.expanduser("~")
         return cls(gateway, found, home, timeout=timeout)
 
-    def at(self, git_dir: str, work_tree: str) -> RepoGit:
+    def at(self, git_dir: str, work_tree: str, common_dir: str) -> RepoGit:
         """The commands for one working tree. Nothing is discovered by git."""
-        return RepoGit(self, git_dir, work_tree)
+        return RepoGit(self, git_dir, work_tree, common_dir)
 
     def run(
         self,
@@ -204,17 +204,32 @@ def _blanking(entries: Sequence[tuple[str, str | None]]) -> list[tuple[str, str]
 class RepoGit:
     """The listed commands for one working tree, run at its root."""
 
-    def __init__(self, git: HardGit, git_dir: str, work_tree: str) -> None:
+    def __init__(self, git: HardGit, git_dir: str, work_tree: str, common_dir: str) -> None:
         self._git = git
-        self._root = work_tree
+        self.root = work_tree
+        self._common_dir = common_dir
+        self._common_dir_confirmed = False
         self._location = (f"--git-dir={git_dir}", f"--work-tree={work_tree}")
 
     def _run(self, *args: str, blank: Sequence[tuple[str, str]] = ()) -> Completed:
-        return self._git.run([*self._location, *args], cwd=self._root, blank=blank)
+        return self._git.run([*self._location, *args], cwd=self.root, blank=blank)
 
     def _read(self, *args: str) -> Completed:
         """A command that reads the repository: blank what its config names, then run."""
-        return self._run(*args, blank=_blanking(self.config_entries()))
+        blank = _blanking(self.config_entries())
+        if not self._common_dir_confirmed:
+            self._confirm_common_dir(blank)
+        return self._run(*args, blank=blank)
+
+    def _confirm_common_dir(self, blank: Sequence[tuple[str, str]]) -> None:
+        """git must see the common dir ``tree.py`` found (13.2 rule 10), before anything else."""
+        done = self._run("rev-parse", "--git-common-dir", blank=blank)
+        seen = os.fsdecode(done.stdout.removesuffix(b"\n"))  # may be relative to the root
+        if done.returncode != 0 or os.path.realpath(
+            os.path.join(self.root, seen)
+        ) != os.path.realpath(self._common_dir):
+            raise _internal("git does not see the expected common dir")
+        self._common_dir_confirmed = True
 
     def _output(self, *args: str) -> bytes:
         done = self._read(*args)
@@ -251,24 +266,31 @@ class RepoGit:
 
     # commits
 
-    def _rev_parse(self, ref: str) -> tuple[int, str]:
+    def _rev_parse(self, ref: str) -> tuple[Completed, str]:
         done = self._read(
             "rev-parse", "--verify", "--quiet", "--end-of-options", f"{ref}^{{commit}}"
         )
         sha = done.stdout.strip()
         if done.returncode == 0 and not _OBJECT_NAME.fullmatch(sha):
             raise _internal("git rev-parse printed no object name")
-        return done.returncode, sha.decode("ascii", "replace")
+        return done, sha.decode("ascii", "replace")
 
     def resolve_commit(self, ref: str) -> str | None:
         """The commit ``ref`` names, or ``None`` when it names none."""
-        status, sha = self._rev_parse(ref)
-        return sha if status == 0 else None
+        done, sha = self._rev_parse(ref)
+        if done.returncode not in (0, 1, 128):
+            raise _internal(f"git rev-parse failed (exit {done.returncode})")
+        return sha if done.returncode == 0 else None
 
     def head(self) -> str | None:
-        """The ``HEAD`` commit; ``None`` when git reports there is none."""
-        status, sha = self._rev_parse("HEAD")
-        if status not in (0, 1):
+        """The ``HEAD`` commit; ``None`` when git reports there is none.
+
+        An unborn branch is silent. A ``HEAD`` that names a blob or tree is not, and is an error;
+        other broken refs are silent too and cannot be told from an unborn branch.
+        """
+        done, sha = self._rev_parse("HEAD")
+        status = done.returncode
+        if status != 0 and (status != 1 or done.stderr):
             raise _internal(f"HEAD cannot be resolved (git rev-parse exit {status})")
         return sha if status == 0 else None
 
@@ -298,7 +320,7 @@ class RepoGit:
         return self._output("ls-files", "-s", "-z")
 
     def status(self) -> bytes:
-        return self._output(
+        done = self._read(
             "status",
             "--porcelain=v2",
             "-z",
@@ -306,6 +328,11 @@ class RepoGit:
             "--untracked-files=all",
             "--ignore-submodules=all",
         )
+        if done.returncode != 0:
+            raise _internal(f"git status failed (exit {done.returncode})")
+        if b"could not open directory" in done.stderr:  # exit 0, its files are left out
+            raise _internal("git status could not open a directory")
+        return done.stdout
 
     # objects; None when git cannot read it (a partial clone lacks it, say)
 

@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import os
 import shlex
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -15,7 +16,7 @@ from tests.hardgit_util import RecordingGateway, detect, hard_git, open_tree
 from verifyctl import changes, tree
 from verifyctl.errors import ErrorCode, VerifyctlError
 from verifyctl.gateway import ChildSpec, SubprocessGateway
-from verifyctl.hardgit import HardGit, filter_names, parse_config_list
+from verifyctl.hardgit import HardGit, RepoGit, filter_names, parse_config_list
 
 HOOKS = (
     "post-index-change", "pre-commit", "post-checkout", "reference-transaction",
@@ -129,11 +130,12 @@ def test_the_markers_are_armed(tmp_path: Path, markers: Markers) -> None:
     """Control: without hardening these programs do run."""
     repo, _ = hostile_repo(tmp_path / "repo", markers)
     plain_git(repo, "status")
-    assert {"clean", "fsmonitor"} <= set(markers.ran())
+    assert {"clean", "fsmonitor", "hookspath-post-index-change"} <= set(markers.ran())
     plain_git(repo, "-c", "core.fsmonitor=", "diff")
     assert "diff-command" in markers.ran()
 
 
+# TODO(#17): the live-marked hostile-repository regression test is that issue's scope.
 def test_nothing_the_repository_names_runs(tmp_path: Path, markers: Markers) -> None:
     repo, first = hostile_repo(tmp_path / "repo", markers)
     before = index_of(repo)
@@ -157,7 +159,7 @@ def test_a_filter_of_any_name_is_blanked(tmp_path: Path, markers: Markers, name:
     with (repo / ".git" / "config").open("ab") as handle:
         handle.write(os.fsencode(f'[filter "{escaped}"]\n\tclean = {program}\n\trequired\n'))
     (repo / ".git" / "info").mkdir(exist_ok=True)
-    attribute = f"file filter={name}\n" if name and not set(name) & set(' "') else ""
+    attribute = f"file filter={name}\n" if name and " " not in name else ""
     (repo / ".git" / "info" / "attributes").write_bytes(os.fsencode(attribute))
     os.utime(repo / "file", (1, 1))
     _, at = open_tree(repo)
@@ -347,6 +349,7 @@ def test_only_the_listed_commands_run(tmp_path: Path, markers: Markers) -> None:
     assert seen == {
         ("version",),
         ("config", "--list", "-z"),
+        ("rev-parse", "--git-common-dir"),
         ("config", "--file", f"{found.common_dir}/config", "--includes", "--get",
          "remote.origin.url"),
         ("config", "--file", f"{found.git_dir}/config", "--get", "core.worktree"),
@@ -397,7 +400,7 @@ def test_a_failed_listing_runs_nothing(tmp_path: Path) -> None:
         return FakeResult(stderr=b"secret-value", returncode=128)
 
     fake = FakeGateway(answer)
-    at = HardGit(fake, "/bin/sh", str(tmp_path)).at("/g", "/w")
+    at = HardGit(fake, "/bin/sh", str(tmp_path)).at("/g", "/w", "/g")
     for call in (at.status, at.ls_files, lambda: at.ls_tree("HEAD"), at.head):
         fake.calls.clear()
         with pytest.raises(VerifyctlError) as caught:
@@ -506,3 +509,86 @@ def test_status_output_it_does_not_know_is_internal(tmp_path: Path) -> None:
         with pytest.raises(VerifyctlError) as caught:
             changes.worktree_state(Repo(record), None)  # type: ignore[arg-type]
         assert caught.value.code is ErrorCode.INTERNAL
+
+
+def fake_repo(
+    tmp_path: Path, answer: FakeResult, common_dir: bytes = b"/g\n"
+) -> tuple[FakeGateway, RepoGit]:
+    """``version``, the config listing and the common-dir check succeed; the rest ``answer``."""
+
+    def script(spec: ChildSpec) -> FakeResult:
+        if "version" in spec.argv:
+            return FakeResult(b"git version 2.34.1\n")
+        if "--list" in spec.argv:
+            return FakeResult()
+        if "--git-common-dir" in spec.argv:
+            return FakeResult(common_dir)
+        return answer
+
+    fake = FakeGateway(script)
+    return fake, HardGit(fake, "/bin/sh", str(tmp_path)).at("/g", "/w", "/g")
+
+
+def internal(call: Callable[[], object]) -> None:
+    with pytest.raises(VerifyctlError) as caught:
+        call()
+    assert caught.value.code is ErrorCode.INTERNAL
+    assert "secret" not in caught.value.message
+
+
+@pytest.mark.parametrize("status", [1, 128])
+def test_a_ref_git_rejects_names_no_commit(tmp_path: Path, status: int) -> None:
+    _, at = fake_repo(tmp_path, FakeResult(returncode=status))
+    assert at.resolve_commit("x") is None
+
+
+@pytest.mark.parametrize("status", [2, 129, -9])
+def test_a_failed_resolution_is_internal(tmp_path: Path, status: int) -> None:
+    _, at = fake_repo(tmp_path, FakeResult(returncode=status))
+    internal(lambda: at.resolve_commit("x"))
+
+
+@pytest.mark.parametrize(
+    "answer", [FakeResult(returncode=128), FakeResult(stderr=b"secret", returncode=1)]
+)
+def test_a_failed_merge_base_is_not_no_merge_base(tmp_path: Path, answer: FakeResult) -> None:
+    _, at = fake_repo(tmp_path, answer)
+    internal(lambda: at.merge_base("a", "b"))
+
+
+@pytest.mark.parametrize(
+    "answer", [FakeResult(returncode=128), FakeResult(stderr=b"secret", returncode=1)]
+)
+def test_a_failed_head_is_not_no_commit(tmp_path: Path, answer: FakeResult) -> None:
+    _, at = fake_repo(tmp_path, answer)
+    internal(at.head)
+
+
+@pytest.mark.parametrize("answer", [b"/elsewhere\n", b".git\n", b""])
+def test_another_common_dir_stops_every_command(tmp_path: Path, answer: bytes) -> None:
+    fake, at = fake_repo(tmp_path, FakeResult(), answer)
+    for call in (at.status, at.ls_files, at.head):
+        fake.calls.clear()
+        internal(call)
+        assert "--git-common-dir" in fake.calls[-1].argv
+
+
+@pytest.mark.parametrize("kind", ["plain", "linked", "submodule"])
+def test_the_common_dir_is_confirmed(tmp_path: Path, kind: str) -> None:
+    repo = make_repo(tmp_path / "repo")
+    commit_all(repo)
+    start = repo
+    if kind == "linked":
+        start = tmp_path / "linked"
+        git(repo, "worktree", "add", "-q", str(start))
+    elif kind == "submodule":
+        source = make_repo(tmp_path / "source")
+        commit_all(source)
+        git(repo, "-c", "protocol.file.allow=always", "submodule", "add", "-q", str(source), "mod")
+        start = repo / "mod"
+    gateway = RecordingGateway()
+    git_at = hard_git(gateway)
+    found = tree.locate(str(start), git_at)
+    changes.detect(found.git(git_at), found)
+    checks = [c for c in commands(gateway.argvs) if c == ["rev-parse", "--git-common-dir"]]
+    assert len(checks) == 1

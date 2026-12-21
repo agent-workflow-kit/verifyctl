@@ -58,6 +58,15 @@ def test_a_missing_start_is_a_usage_error(start: str) -> None:
     refused(start, ErrorCode.USAGE)
 
 
+def test_a_deleted_current_directory_is_not_a_work_tree(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "doomed").mkdir()
+    monkeypatch.chdir(tmp_path / "doomed")
+    (tmp_path / "doomed").rmdir()
+    refused(".")
+
+
 def test_outside_any_repository(tmp_path: Path) -> None:
     (tmp_path / "plain").mkdir()
     refused(tmp_path / "plain")

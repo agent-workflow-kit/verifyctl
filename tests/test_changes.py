@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import os
+import shutil
 import stat
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -409,3 +411,124 @@ def test_a_sha256_repository(tmp_path: Path) -> None:
     found = detect(repo, first)
     assert len(first) == 64
     assert found.paths == (b"more",)
+
+
+def add_module(repo: Path, tmp_path: Path, name: str = "mod") -> None:
+    source = make_repo(tmp_path / "source")
+    write(source, "inner")
+    commit_all(source)
+    git(repo, "-c", "protocol.file.allow=always", "submodule", "add", "-q", str(source), name)
+    commit_all(repo)
+
+
+def remove(path: Path) -> None:
+    shutil.rmtree(path)
+
+
+def replace_with_file(path: Path) -> None:
+    shutil.rmtree(path)
+    path.write_text("x")
+
+
+def replace_with_symlink(path: Path) -> None:
+    moved = path.parent.parent / "moved-away"
+    path.rename(moved)
+    path.symlink_to(moved)
+
+
+def drop_git_entry(path: Path) -> None:
+    (path / ".git").unlink()
+
+
+@pytest.mark.parametrize(
+    "damage", [remove, replace_with_file, replace_with_symlink, drop_git_entry]
+)
+def test_a_damaged_submodule_is_listed(
+    repo: Path, tmp_path: Path, damage: Callable[[Path], None]
+) -> None:
+    add_module(repo, tmp_path)
+    damage(repo / "mod")
+    found = detect(repo)
+    assert b"mod" in found.paths
+    assert found.dirty
+
+
+@pytest.mark.parametrize("parent", ["symlink", "file", "missing"])
+def test_a_submodule_under_a_replaced_parent_is_listed(
+    repo: Path, tmp_path: Path, parent: str
+) -> None:
+    add_module(repo, tmp_path, "libs/mod")
+    (repo / "libs").rename(tmp_path / "moved")
+    if parent == "symlink":
+        (repo / "libs").symlink_to(tmp_path / "moved")
+    elif parent == "file":
+        (repo / "libs").write_text("x")
+    found = detect(repo)
+    assert b"libs/mod" in found.paths
+    assert found.dirty
+
+
+def test_an_initialised_or_empty_submodule_is_not_listed(repo: Path, tmp_path: Path) -> None:
+    add_module(repo, tmp_path)
+    assert detect(repo).paths == ()
+    git(repo, "submodule", "deinit", "-q", "-f", "mod")
+    assert list((repo / "mod").iterdir()) == []
+    assert detect(repo).paths == ()
+    assert not detect(repo).dirty
+
+
+def test_a_sparse_checkout_lists_an_absent_submodule(repo: Path, tmp_path: Path) -> None:
+    add_module(repo, tmp_path, "dir/mod")
+    write(repo, "kept/file")
+    commit_all(repo)
+    git(repo, "clone", "-q", "--no-checkout", str(repo), str(tmp_path / "sparse"))
+    sparse = tmp_path / "sparse"
+    git(sparse, "sparse-checkout", "init", "--cone")
+    git(sparse, "sparse-checkout", "set", "kept")
+    git(sparse, "checkout", "-q", "main")
+    assert not (sparse / "dir").exists()
+    assert detect(sparse).paths == (b"dir/mod",)  # the stated limit: cannot be told apart
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads any directory")
+@pytest.mark.parametrize("mode", [0o000, 0o111])
+def test_an_unreadable_directory_is_internal(repo: Path, mode: int) -> None:
+    write(repo, "u/x.py")
+    (repo / "u").chmod(mode)
+    try:
+        with pytest.raises(VerifyctlError) as caught:
+            detect(repo)
+    finally:
+        (repo / "u").chmod(0o755)
+    assert caught.value.code is ErrorCode.INTERNAL
+    assert "Permission denied" not in caught.value.message
+
+
+def break_ref(repo: Path, content: str) -> None:
+    (repo / ".git" / "refs" / "heads" / "main").write_text(content)
+
+
+@pytest.mark.parametrize("kind", ["blob", "tree"])
+def test_a_head_that_is_not_a_commit_is_internal(repo: Path, kind: str) -> None:
+    spec = "HEAD:edit" if kind == "blob" else "HEAD^{tree}"
+    break_ref(repo, git(repo, "rev-parse", spec).decode())
+    with pytest.raises(VerifyctlError) as caught:
+        detect(repo)
+    assert caught.value.code is ErrorCode.INTERNAL
+
+
+@pytest.mark.parametrize("content", ["garbage\n", ""])
+def test_a_silently_broken_head_is_never_a_clean_pass(repo: Path, content: str) -> None:
+    """git reports these like an unborn branch: with no commit there is no clean pass."""
+    break_ref(repo, content)
+    found = detect(repo)
+    assert found.head is None
+    assert found.dirty
+
+
+@pytest.mark.parametrize("name", ["0" * 40, "1" * 40])
+def test_a_head_naming_a_missing_object_is_internal(repo: Path, name: str) -> None:
+    break_ref(repo, name + "\n")
+    with pytest.raises(VerifyctlError) as caught:
+        detect(repo)
+    assert caught.value.code is ErrorCode.INTERNAL

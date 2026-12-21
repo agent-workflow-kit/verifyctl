@@ -571,7 +571,11 @@ A step inherits the caller's environment, without the variables named in `drop_e
 ## Records and logs
 
 State is under `$XDG_STATE_HOME/verifyctl/` (default `~/.local/state/verifyctl/`), mode 0700,
-files 0600. There is no database.
+files 0600. There is no database. A relative `XDG_STATE_HOME` is ignored. A directory of the state
+tree, from `verifyctl/` down, that is a symlink, is owned by another user or is group- or
+world-writable is not used (`internal`); one that others can only read is set back to 0700.
+Directories above `verifyctl/` may be symlinks. A log is created exclusively: nothing already at
+its path is written to or followed. A log that cannot be written leaves no file.
 
 ```text
 runs/<repo key>/<run id>/record.json    the run result
@@ -606,12 +610,16 @@ A log holds the step's combined output, processed before it is written; no unpro
 ever on disk.
 
 1. While the step runs, the last `log_max_bytes` plus 64 KiB of raw output are held.
-2. Terminal escape sequences are removed. Carriage returns become newlines. Other control,
-   bidirectional and invisible characters and invalid UTF-8 become `U+FFFD`.
+2. Terminal escape sequences are removed; a string sequence (such as OSC) without its
+   terminator ends before the end of its line. Carriage returns become newlines. Other control
+   characters except tab and newline, bidirectional and invisible characters (variation
+   selectors among them) and each byte of invalid UTF-8 become `U+FFFD`.
 3. [Secrets are masked](#masking).
 4. The result is cut to its last `log_max_bytes`, from the first line start after the cut point,
-   or at a character boundary if there is none. When output was dropped, `truncated` is true and
-   the log starts with the line `[verifyctl: earlier output dropped; <n> bytes received]`.
+   or at a character boundary if no text would be left from there. When output was dropped,
+   `truncated` is true and the log starts with the line
+   `[verifyctl: earlier output dropped; <n> bytes received]`, which is not counted in
+   `log_max_bytes`.
 
 When the raw buffer dropped output, whatever remains of its first 64 KiB after steps 2 and 3 is
 discarded before step 4, so part of a secret shorter than that is not exposed.
@@ -621,16 +629,20 @@ content is untrusted text.
 
 ### Masking
 
-Replaced by `[masked]`, in step logs:
+Replaced by `[masked]`, in step logs, whether it is found before or after escape sequences are
+removed:
 
-- every value, of 8 characters or more, of a variable named in `mask_env`, as the caller had it;
+- every value, of 8 characters or more, of a variable named in `mask_env`, as the caller had it
+  (also when `drop_env` names it), and each line of 8 characters or more of a multi-line value;
 - tokens, not preceded by a letter, digit or `_`, matching `gh[pousr]_[A-Za-z0-9]{20,}`, `github_pat_[A-Za-z0-9_]{20,}`,
   `glpat-[A-Za-z0-9_-]{20,}`, `sk-[A-Za-z0-9_-]{20,}`, `xox[abposr]-[A-Za-z0-9-]{10,}` or
   `AKIA[0-9A-Z]{16}`;
 - the path of a `https://hooks.slack.com/services/...` URL;
 - the userinfo of a URL that holds a password;
 - the value of an `Authorization:` header;
-- a PEM private key block, including one whose first or last line is missing.
+- a PEM private key block, including one whose first or last line is missing. Such a block
+  covers the adjoining lines that look like key material (blank, a PEM header, base64 only, or
+  ending in 16 or more base64 characters).
 
 Masking is a safeguard, not a guarantee.
 

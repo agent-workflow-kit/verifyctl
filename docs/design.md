@@ -210,5 +210,12 @@ step first and then signal the group, accepting a theoretical pid reuse; the mac
   every stop takes the whole grace and reaches the first group only.
 - Modules: `tree` (locate the working tree and repo id), `hardgit`, `changes`, `declaration`,
   `select`, `runner`, `logs`, `records`, `lock`, `config`, `cli`, with `duration` and `yamlio`
-  (strict YAML) as helpers of `config` and `declaration`.
+  (strict YAML) as helpers of `config` and `declaration`, and `statedir` (private state
+  directories) for those that keep files.
+- A step's log is processed after the step, from the buffer: the sink only appends, so the loop
+  that watches the timeout never waits. A 5 MiB log takes a few seconds at worst.
+- Masking looks before and after escape removal, because removal can take the first character of
+  a secret with it (`ESC [` in front of a token) and can also join a secret a colour code split.
+- A key block without its end is not masked to the end of the output: the end is what a log is
+  kept for.
 - The hardened recipe needs a `live` regression test with marker programs, as in G1 to G3.

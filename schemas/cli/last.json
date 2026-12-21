@@ -1,0 +1,59 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "verifyctl/cli/last.json",
+  "title": "verifyctl last",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "repo",
+    "tier",
+    "run_id",
+    "commit",
+    "started",
+    "finished",
+    "coverage",
+    "dirty",
+    "tree",
+    "any_branch",
+    "declaration"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": 1
+    },
+    "repo": {
+      "$ref": "../defs.json#/$defs/repo_id"
+    },
+    "tier": {
+      "$ref": "../defs.json#/$defs/tier"
+    },
+    "run_id": {
+      "$ref": "../defs.json#/$defs/run_id"
+    },
+    "commit": {
+      "$ref": "../defs.json#/$defs/sha"
+    },
+    "started": {
+      "$ref": "../defs.json#/$defs/time"
+    },
+    "finished": {
+      "$ref": "../defs.json#/$defs/time"
+    },
+    "coverage": {
+      "const": "all"
+    },
+    "dirty": {
+      "const": false
+    },
+    "tree": {
+      "type": "string"
+    },
+    "any_branch": {
+      "type": "boolean"
+    },
+    "declaration": {
+      "$ref": "../defs.json#/$defs/declaration_info"
+    }
+  }
+}

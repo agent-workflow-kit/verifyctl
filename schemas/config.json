@@ -1,0 +1,222 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "verifyctl/config.json",
+  "title": "verifyctl config (config.yaml merged with config.d/*.yaml)",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [],
+  "properties": {
+    "step_timeout": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [],
+      "properties": {
+        "lite": {
+          "anyOf": [
+            {
+              "type": "number",
+              "exclusiveMinimum": 0
+            },
+            {
+              "type": "string",
+              "pattern": "^(?!0+(\\.0+)?(ms|s|m)?$)[0-9]+(\\.[0-9]+)?(ms|s|m)?$"
+            }
+          ]
+        },
+        "full": {
+          "anyOf": [
+            {
+              "type": "number",
+              "exclusiveMinimum": 0
+            },
+            {
+              "type": "string",
+              "pattern": "^(?!0+(\\.0+)?(ms|s|m)?$)[0-9]+(\\.[0-9]+)?(ms|s|m)?$"
+            }
+          ]
+        }
+      }
+    },
+    "lock_wait": {
+      "anyOf": [
+        {
+          "type": "number",
+          "minimum": 0
+        },
+        {
+          "type": "string",
+          "pattern": "^[0-9]+(\\.[0-9]+)?(ms|s|m)?$"
+        }
+      ]
+    },
+    "log_max_bytes": {
+      "type": "integer",
+      "minimum": 1024
+    },
+    "mask_env": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "drop_env": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "kill_grace": {
+      "anyOf": [
+        {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        {
+          "type": "string",
+          "pattern": "^(?!0+(\\.0+)?(ms|s|m)?$)[0-9]+(\\.[0-9]+)?(ms|s|m)?$"
+        }
+      ]
+    },
+    "retention": {
+      "anyOf": [
+        {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        {
+          "type": "string",
+          "pattern": "^(?!0+(\\.0+)?(ms|s|m|h|d)?$)[0-9]+(\\.[0-9]+)?(ms|s|m|h|d)?$"
+        }
+      ]
+    },
+    "git_bin": {
+      "anyOf": [
+        {
+          "type": "string",
+          "pattern": "^/"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "repos": {
+      "type": "object",
+      "additionalProperties": false,
+      "patternProperties": {
+        "^local(/[A-Za-z0-9._-]+)+$": {
+          "allOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [],
+              "properties": {
+                "enabled": {
+                  "type": "boolean"
+                },
+                "declaration": {
+                  "$ref": "declaration.json"
+                },
+                "clone": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "step_timeout": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [],
+                  "properties": {
+                    "lite": {
+                      "anyOf": [
+                        {
+                          "type": "number",
+                          "exclusiveMinimum": 0
+                        },
+                        {
+                          "type": "string",
+                          "pattern": "^(?!0+(\\.0+)?(ms|s|m)?$)[0-9]+(\\.[0-9]+)?(ms|s|m)?$"
+                        }
+                      ]
+                    },
+                    "full": {
+                      "anyOf": [
+                        {
+                          "type": "number",
+                          "exclusiveMinimum": 0
+                        },
+                        {
+                          "type": "string",
+                          "pattern": "^(?!0+(\\.0+)?(ms|s|m)?$)[0-9]+(\\.[0-9]+)?(ms|s|m)?$"
+                        }
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          ],
+          "required": [
+            "clone"
+          ]
+        },
+        "^(?!local(:[0-9]+)?/)[a-z0-9.-]+(:[0-9]+)?(/[A-Za-z0-9._-]+)+$": {
+          "allOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [],
+              "properties": {
+                "enabled": {
+                  "type": "boolean"
+                },
+                "declaration": {
+                  "$ref": "declaration.json"
+                },
+                "clone": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "step_timeout": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [],
+                  "properties": {
+                    "lite": {
+                      "anyOf": [
+                        {
+                          "type": "number",
+                          "exclusiveMinimum": 0
+                        },
+                        {
+                          "type": "string",
+                          "pattern": "^(?!0+(\\.0+)?(ms|s|m)?$)[0-9]+(\\.[0-9]+)?(ms|s|m)?$"
+                        }
+                      ]
+                    },
+                    "full": {
+                      "anyOf": [
+                        {
+                          "type": "number",
+                          "exclusiveMinimum": 0
+                        },
+                        {
+                          "type": "string",
+                          "pattern": "^(?!0+(\\.0+)?(ms|s|m)?$)[0-9]+(\\.[0-9]+)?(ms|s|m)?$"
+                        }
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          ],
+          "not": {
+            "required": [
+              "clone"
+            ]
+          }
+        }
+      }
+    }
+  }
+}

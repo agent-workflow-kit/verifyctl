@@ -1,0 +1,11 @@
+# Copy to .verifyctl.yaml at the repo root, then enable the repo in your user config.
+version: 1
+lite:
+  - name: ruff
+    run: [uv, run, ruff, check, .]
+  - name: format
+    run: [uv, run, ruff, format, --check, .]
+full:
+  - name: verify
+    run: [make, verify]
+    timeout: 30m

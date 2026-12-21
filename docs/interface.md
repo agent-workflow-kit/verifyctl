@@ -1,0 +1,713 @@
+# verifyctl: interface
+
+This document is the normative specification of `verifyctl`'s command line, files and JSON.
+Where another document or the code disagrees with it, this document wins. The `schemas/`
+directory describes the same JSON shapes. Reasons for the choices are in
+[`design.md`](design.md). Issues and other repos link to the headings here, so a heading is a
+stable anchor and is not renamed.
+
+## Concepts
+
+`verifyctl` runs the checks a repository declares and reports the result.
+
+- **Declaration:** the `lite` and `full` steps of a repository, optionally per package.
+- **Tier:** `lite` or `full`. A tier never includes the other.
+- **Step:** one command, given as an argv array.
+- **Package:** a named part of a repository with its own paths, steps and dependencies.
+- **Run:** one execution of one tier in one working tree.
+- **Working tree:** the directory `run` operates on (a main checkout or a linked worktree).
+
+`verifyctl` protects against accidents. It does not defend against a caller or an agent that
+sets out to fake a result. It needs no forge, network or remote, holds no credentials and calls
+no model.
+
+## Running repository code
+
+Running a declared step is running code chosen by the repository or by the user, with the
+caller's full environment and permissions. `verifyctl` is not a sandbox.
+
+- By default it runs nothing. There is no built-in, guessed or detected command.
+- A committed [declaration file](#declaration-file) is used only when user config
+  [enables](#opt-in) that repository. A repository cannot enable itself.
+- A [user-config declaration](#user-config-declaration) is the user's own and needs no enable.
+- Enabling a repository trusts whatever is checked out in every working tree and clone that
+  has that repo id, including a branch or pull request from someone else. To limit an enable to
+  one clone, use a [local repo id](#repo-identity).
+- **A tool or automation must not run `verifyctl run` on a checkout of third-party code, nor on
+  a working tree that a third-party-reading or tainted session has written.** Such a session can
+  change `.verifyctl.yaml` or a script it calls, and the steps run unsandboxed. `verifyctl`
+  cannot tell who wrote a tree.
+
+## Repo identity
+
+Every working tree has one **repo id**, the key of its `repos:` entry. `run`, `validate` and
+`show-declaration` derive it from the working tree; no flag overrides it there.
+
+1. **Local entry.** If a `repos:` key that starts with `local/` has a `clone` path that lies in
+   the same repository (the same canonical git common dir), that key is the repo id. Two such
+   entries for one repository are `invalid_config`. Only a command that derives a repo id from a
+   working tree resolves `clone` paths, and only those that exist; `last --repo` and `prune` do
+   not.
+2. **Remote.** Else, if the remote `origin` has a URL with a host, the id is
+   `host/<full project path>`: the host in lower case, a default port dropped, userinfo and a
+   trailing `.git` removed. `https`, `http`, `ssh`, `git` and scp-like `user@host:path` forms
+   are understood. The URL is read from the `config` file of the common dir, so worktree-level
+   config (`config.worktree`) does not change the id, without `insteadOf` rewriting and without
+   reading ssh host aliases. A path outside the characters of a local id (below) gives no id,
+   and so does the host `local`, which only rule 1 can name.
+3. **None.** Else (no `origin`, or a local path or `file` URL) the working tree has no repo id.
+   Nothing can be declared or enabled for it until a `local/` entry names it.
+
+A local id is `local/<name>`, where `<name>` is one or more `/`-separated segments of
+`[A-Za-z0-9._-]` other than `.`, `..` and `.git`. It works with or without a remote, and it
+wins over the remote id of the same repository (`validate` warns `remote_entry_shadowed`). Its `clone`
+is any directory of the main checkout or of a linked worktree; a leading `~/` is expanded.
+Because identity is the common git dir, a linked worktree always has the same repo id as its
+main checkout. A `clone` that does not exist or is not in a git repository matches nothing
+(`validate` warns).
+
+## Declaration
+
+### Declaration file
+
+`.verifyctl.yaml` at the root of the working tree. It is read **from the working tree**, not from
+the base commit; the result reports whether it [differs from the base](#differs-from-the-base).
+It must be a regular file (not a symlink) of at most 256 KiB. YAML anchors, aliases and
+duplicate keys are rejected. The file of a repository that is not enabled is never parsed by
+`run`.
+
+Schema: [`schemas/declaration.json`](../schemas/declaration.json).
+
+| Key | Required | Meaning |
+|---|---|---|
+| `version` | yes | the integer `1` |
+| `lite`, `full` | no | repo-wide [steps](#steps) |
+| `packages` | no | map of package name to [package](#packages) |
+
+A declaration must hold at least one of `lite`, `full` and `packages`. A single-package
+repository uses only the top-level `lite` and `full`:
+
+```yaml
+version: 1
+lite:
+  - run: [uv, run, ruff, check, .]
+full:
+  - run: [make, verify]
+    timeout: 30m
+```
+
+See [`examples/`](../examples/) for both forms.
+
+### Steps
+
+A tier is a list of steps, run in order.
+
+| Key | Required | Meaning |
+|---|---|---|
+| `run` | yes | argv array: a non-empty list of strings without NUL; the first is not empty |
+| `name` | no | `^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`, unique within its list after defaults are filled in; default `step-<n>` (1-based) |
+| `dir` | no | working directory, relative to the tree root; default `.` |
+| `timeout` | no | a [duration](#durations) above zero; default `step_timeout.<tier>` |
+
+`run` is never a string, is never passed to a shell by `verifyctl` and has no template
+substitution. A step that wants a shell names one (`[sh, -c, "..."]`). `dir` must resolve,
+following symlinks, to a directory inside the working tree. The strings of `run` are passed
+as they are.
+
+An **empty list** (`lite: []`) states that there is deliberately nothing to run for that tier.
+A **missing** tier states nothing, and see [outcomes](#outcomes).
+
+### Packages
+
+Package names follow the step name grammar; `auto` and `all` are reserved.
+
+| Key | Required | Meaning |
+|---|---|---|
+| `paths` | yes | non-empty list of directories or files, relative to the tree root |
+| `depends_on` | no | list of package names this package depends on |
+| `lite`, `full` | no | the package's [steps](#steps) |
+
+A path is compared by whole path components: `libs/core` matches `libs/core` and everything
+below it, not `libs/core2`. There are no globs. One trailing `/` is dropped. A path is rejected
+when it is absolute or has an empty, `.`, `..` or `.git` component (so `.`, `./x` and `x//y` are
+invalid). The check is on the text only: paths are compared with the names git prints and
+nothing is opened. A path that does not exist is allowed (a deleted directory still matches) and
+`validate` warns. Paths of
+different packages may overlap. A `depends_on` name that is not a package is invalid.
+Dependency cycles are allowed and do not loop.
+
+### User-config declaration
+
+`repos.<id>.declaration` holds a mapping with the same shape as the file. When present it is used
+instead of the file, whole: nothing is merged, and the file is not read. It needs no enable.
+
+### Opt-in
+
+`repos.<id>.enabled: true` allows the repository's committed file to run. The default is false.
+Only user config enables. Whoever chooses the config file (`--config`, `XDG_CONFIG_HOME`)
+chooses what is enabled; apart from that, no environment variable, flag, default or repository
+file can enable a repository.
+
+`.verifyctl.yaml` is called the **committed file** even while it is untracked. It **exists** when
+`lstat` finds anything of that name at the tree root.
+
+### Differs from the base
+
+For a committed file, the result's `declaration.differs_from_base` is true when the parsed file in
+the working tree is not equal to the parsed file at the [merge base](#changed-files), including
+when the base has no file or an unreadable one. The base file is read with `ls-tree` and
+`cat-file blob` under the same 256 KiB limit; a symlink or other non-blob entry is unreadable.
+It is a report, not a failure. With the default base, a committed change to the declaration
+shows `false`. It is `null` for a user-config declaration, when there is no base commit and
+when nothing is declared.
+
+## Commands
+
+| Command | Purpose | Runs declared code |
+|---|---|---|
+| [`run`](#run) | run a tier | yes |
+| [`validate`](#validate) | check config and declaration | no |
+| [`show-declaration`](#show-declaration) | print the effective declaration and its source | no |
+| [`last`](#last) | find the last clean pass of a tier | no |
+| [`prune`](#prune) | delete old records and logs | no |
+
+### run
+
+```text
+verifyctl run --tier lite|full [--base REF] [--scope auto|all|PACKAGE]...
+              [--wait DURATION] [--output FILE] [--dry-run]
+```
+
+| Flag | Meaning |
+|---|---|
+| `--tier` | required |
+| `--base REF` | commit the changes are measured from; default `HEAD` |
+| `--scope` | default `auto`; `all`, or one or more package names (repeat the flag) |
+| `--wait DURATION` | how long to wait for [the lock](#locking); default `lock_wait` |
+| `--output FILE` | also write the JSON result, or on an error exit the error envelope, to `FILE`, atomically |
+| `--dry-run` | report what would run; runs no step, takes no lock, writes nothing |
+
+`run` works on a dirty tree. In order it:
+
+1. finds the [working tree](#working-tree), loads config and derives the [repo id](#repo-identity);
+2. decides whether anything is **declared**: a user-config declaration, or an enabled repo with a
+   committed file. If not, it reads `HEAD`, reports `not_declared` (`no_declaration` or
+   `not_enabled`) and stops: no lock, no change detection, the file is not parsed, `--base` and
+   `--scope` package names are not checked;
+3. takes the [lock](#locking);
+4. loads the declaration, detects [changed files](#changed-files) and [selects](#selection);
+5. runs every selected step (also after a failure) and writes the [record](#records-and-logs).
+
+`--output FILE` with `--dry-run` is a usage error, as is mixing `auto` or `all` with any other
+`--scope` value, or naming a package that is not declared.
+
+**`--output`.** Once the command line has been accepted, `run` first removes an existing regular
+file or symlink at `FILE` (exit 2 if it cannot), so an older result never survives. It then
+writes the result, or on an error exit the [error envelope](#errors). A run killed with SIGKILL
+leaves no file. A command line that cannot be parsed leaves `FILE` alone. Put `FILE` outside the working
+tree: inside it, it makes the tree dirty and, as a file in no package, selects every package.
+
+**Calling `run`.** Set the caller's own timeout above the step timeouts, and stop `verifyctl`
+with SIGTERM, never SIGKILL ([Locking](#locking)).
+
+### validate
+
+`verifyctl validate` checks the user config and, when the current directory or `--tree` is in a
+working tree, the declaration that would apply to it, and also a committed file that is not
+used. It is offline, read-only and runs no declared command. It exits 0 when everything parses
+(warnings allowed) and 2 otherwise. Schema: [`schemas/cli/validate.json`](../schemas/cli/validate.json).
+
+Warning codes: `not_enabled`, `file_unused` (a user-config declaration wins), `no_repo_id`,
+`clone_missing`, `remote_entry_shadowed`, `path_missing`, `tier_missing`, `dependency_cycle`,
+`mask_value_short`, and `filters_blanked` (the root `.gitattributes` names a `filter=`, or the
+repository config defines a `filter.<name>`; see [Changed files](#changed-files)).
+
+### show-declaration
+
+`verifyctl show-declaration` prints the repo id, the source (`user_config`, `committed` or
+`none`) and the effective declaration with defaults filled in. It runs no declared command and
+does not print a committed file of a repository that is not enabled. It exits 0 with a
+declaration and 10 without one; in both cases the JSON result is printed.
+Schema: [`schemas/cli/show-declaration.json`](../schemas/cli/show-declaration.json).
+
+### last
+
+```text
+verifyctl last --tier lite|full [--any-branch] [--repo ID]
+```
+
+Prints the newest **clean pass** of the tier that applies to the caller's branch: among the clean
+passes of the repo id, from any of its working trees, the newest whose commit is `HEAD` or an
+ancestor of `HEAD`. `--any-branch` drops the ancestry filter. So does `--repo ID`, which needs no
+working tree; without it the id is the current tree's.
+
+For the filter, a record whose commit equals `HEAD` qualifies without a git call. Otherwise
+`git merge-base --is-ancestor` exiting 0 qualifies it; any other exit, including for a commit
+that is not in this clone, skips the record and is not an error. A timeout is still `internal`.
+
+A clean pass is a run whose result is `pass`, that has a commit, whose `scope.coverage` is `all`,
+that started on a clean tree (`dirty` false) and whose `changed_during_run` is false. A failed,
+interrupted, partial or dirty run is never reported. `last` checks the `repo` stored in the
+record. With none, or with no repo id, the exit is 10 (`not_found`). Passes older than
+`retention` may have been pruned. In a shallow clone only a pass at `HEAD` is known to be on the
+branch. Without the filter the commit may not exist in the current clone. In the JSON,
+`any_branch` is true when the ancestry filter was not applied. Schema:
+[`schemas/cli/last.json`](../schemas/cli/last.json).
+
+### prune
+
+```text
+verifyctl prune [--older-than DURATION] [--dry-run]
+```
+
+Deletes run directories (record, changed-file list and step logs) whose run started longer ago
+than `--older-than` (default `retention`), across all repos. It keeps the newest clean pass of
+each repo id and tier, and never deletes a run in progress: an `incomplete` record whose tree
+lock is held, or whose [recorded step](#locking) is still alive. A `run` also prunes its own repo's
+expired runs when it finishes. Schema: [`schemas/cli/prune.json`](../schemas/cli/prune.json).
+
+## Global flags
+
+| Flag | Meaning |
+|---|---|
+| `--json` | machine output on stdout per `schemas/cli/` |
+| `--config PATH` | config file instead of the default; drop-ins are read from its directory's `config.d/`. A path that does not exist is a usage error |
+| `--tree PATH` | operate on the working tree containing `PATH` instead of the current directory |
+| `--verbose`, `--quiet` | more or less human output on stderr |
+| `--version` | print the version |
+
+`--dry-run` exists on `run` and `prune`. There is no `--yes` (nothing asks for confirmation).
+
+## Working tree
+
+`verifyctl` does not let git discover a repository. It walks up from the current directory (or
+`--tree`) to the first directory that has a `.git` entry; that directory is the tree root. It
+follows a `.git` file to the git dir and reads `commondir` for the common dir. A directory
+outside any repository, inside a git dir or in a bare repository is a usage error
+(`not_a_work_tree`). A tree root, git dir or common dir not owned by the effective user is
+refused (exit 20, `untrusted_tree`).
+
+A `.git` **file** is accepted only when the git dir points back at this tree; otherwise the
+error is `not_a_work_tree`:
+
+- a linked worktree: the git dir is `<common dir>/worktrees/<name>` and its `gitdir` file names
+  this tree's `.git`;
+- a submodule or separate git dir: `core.worktree` in the git dir's `config` resolves to this
+  tree root. `git init --separate-git-dir` does not set it; set `core.worktree` to use such a
+  repository.
+
+Git commands run with the hardened invocation of awkit architecture section 13.2 rule 10, with
+explicit `--git-dir` and `--work-tree`, `GIT_ALLOW_PROTOCOL=none` and `GIT_OPTIONAL_LOCKS=0`.
+No repository hook, filter driver, fsmonitor, textconv, external diff or pager runs, and the
+index is not written. Git 2.34 or newer is required. Git is the absolute `git_bin`, else the
+first one found on an absolute `PATH` entry. Each git call is limited to 300 seconds; one that
+exceeds it, or fails unexpectedly, is an `internal` error.
+
+These are the only commands run (each with the recipe's options; `<REF>` is the caller's
+`--base` text):
+
+```text
+git version
+git config --file <common dir>/config --includes --get remote.origin.url
+git config --file <git dir>/config --get core.worktree
+git config --list -z
+git rev-parse --verify --quiet --end-of-options "<REF>^{commit}"
+git merge-base <base> <head>
+git merge-base --is-ancestor <commit> <head>
+git ls-tree -r -z --full-tree <commit>
+git ls-tree -z <commit> -- .verifyctl.yaml
+git ls-files -s -z
+git status --porcelain=v2 -z --no-renames --untracked-files=all --ignore-submodules=all
+git cat-file -s <object>
+git cat-file blob <object>
+```
+
+`cat-file` never gets `--filters` or `--textconv`. When nothing is declared, only `version`,
+`config` and `rev-parse` of `HEAD` run.
+
+## Changed files
+
+`--base REF` (default `HEAD`) is resolved to a commit; a ref that does not resolve, or that has
+no merge base with `HEAD`, is a usage error (`bad_base`). The comparison point is the **merge
+base** of that commit and `HEAD`, the first one git prints. `merge-base` exiting 1 with nothing
+on standard error means there is none; any other failure is an `internal` error.
+
+A shallow clone (`<common dir>/shallow` exists) has its history cut for these commands, so only
+a base that resolves to `HEAD` works there; any other is `bad_base` with a message that says
+the clone is shallow and suggests `--scope all` or `git fetch --unshallow`.
+
+The changed files are the union of:
+
+- **committed:** entries (path, mode, object id) that differ between the merge base and `HEAD`;
+- **staged:** entries that differ between `HEAD` and the index, including unmerged entries;
+- **unstaged and untracked:** every path `git status` reports, untracked files listed one by
+  one.
+
+A rename is a deletion and an addition, so both names are listed. Ignored files are not changes.
+In a repository with no commit, every tracked and untracked file is changed; `--base` other
+than `HEAD` is `bad_base`.
+
+`dirty` is true when anything is staged, unstaged or untracked at the start of the run.
+
+Limits of detection:
+
+- Filter drivers are switched off and the user's line-ending settings are not read, so in a
+  repository that uses Git LFS, another filter or `core.autocrlf`, a file whose timestamp changed
+  can be listed although git would call it clean. It then stays listed, because the index is not
+  written. The effect is that `dirty` is true, so no run is a clean pass and `last` finds
+  nothing, and a file outside every package selects every package. Running a plain `git status`
+  refreshes the index and clears it until the file is touched again. `verifyctl` never runs
+  filters to avoid this.
+- A nested repository or a worktree placed inside the tree and not ignored is listed as one
+  entry with a trailing `/`. It keeps the tree dirty; the repository should ignore such trees.
+- A submodule pointer committed or staged is seen. A submodule checked out at another commit
+  without staging it, and changes inside a submodule, are not.
+- A file marked `assume-unchanged` or `skip-worktree` is not looked at.
+- The user's global git config is not read; the default `~/.config/git/ignore` still applies.
+
+The paths are written to a file, never put in argv: each path relative to the tree root,
+terminated by a NUL byte, sorted by bytes. Steps get its location in
+[`VERIFYCTL_CHANGED_FILES`](#step-environment).
+
+## Selection
+
+With `--scope auto`:
+
+1. If there is no changed file, nothing is selected (`no_changes`).
+2. A package is **matched** when a changed file is at or below one of its `paths`.
+3. If any changed file matches no package, every package is selected.
+4. Otherwise the matched packages are selected, and every package that depends on a selected
+   one, directly or indirectly.
+5. The repo-wide (top-level) steps are selected whenever anything changed.
+
+`--scope all` selects the repo-wide steps and every package, whatever changed. Naming packages
+selects exactly those: no dependents, no dependencies, no repo-wide steps, whatever changed.
+
+The `auto` selection is always computed, so a narrower request is visible: `scope.uncovered`
+lists the packages `auto` would have selected that this run did not select, and
+`scope.uncovered_repo_wide` is true when `auto` would have selected the repo-wide steps and this
+run did not. Neither changes `result`. A caller that names packages checks both.
+
+Order: repo-wide steps first, then packages with every package after those it depends on
+(packages in one cycle, and otherwise unrelated ones, by name). Steps keep their declared order.
+
+A repository that has its own affected-package tool can declare a repo-wide step that calls it
+with [`VERIFYCTL_BASE`](#step-environment) and no packages.
+
+## Outcomes
+
+A run's `result` is `pass`, `fail` or `not_declared`. `not_declared` means **nothing was
+verified** although nothing failed. `reason` is null only for `pass`.
+
+| `result` | `reason` | When | Exit |
+|---|---|---|---|
+| `pass` | null | at least one step ran, every step passed, every selected package declares the tier | 0 |
+| `fail` | `step_failed` | any step failed, timed out or could not start | 12 |
+| `fail` | `interrupted` | SIGINT, SIGTERM or SIGHUP after the first step started | 12 |
+| `fail` | `incomplete` | only in a stored record: the process died without finishing | - |
+| `not_declared` | `no_declaration` | neither a user-config declaration nor a committed file | 10 |
+| `not_declared` | `not_enabled` | a committed file exists and the repo is not enabled or has no repo id | 10 |
+| `not_declared` | `no_changes` | `--scope auto` and no changed file | 22 |
+| `not_declared` | `tier_missing` | a selected package does not declare the tier, or nothing selected does | 23 |
+| `not_declared` | `no_steps` | the tier is declared by everything selected, as empty lists only | 10 |
+
+The rows are checked in this priority: `interrupted`, `step_failed`, then the `not_declared`
+rows in table order. So a failed step gives `fail` even when another package lacks the tier.
+With `tier_missing` the steps that are declared still run, and `missing` lists the packages that
+lack the tier. The repo-wide list is optional when packages are declared: its absence alone is
+not `tier_missing`.
+
+**A caller reads `reason`, not only the exit code.** What to do differs:
+
+| `reason` | Exit | The caller should |
+|---|---|---|
+| `no_declaration`, `not_enabled` | 10 | fall back to its own instructions |
+| `no_steps` | 10 | treat it as deliberately nothing to run |
+| `no_changes` | 22 | fix its call: pass `--base` or `--scope all` |
+| `tier_missing` | 23 | report the gap in `missing`; the steps that ran passed |
+
+`no_changes` is not a pass: a worker that committed and then ran with the default base has
+verified nothing. The human message says so (`no changed files since HEAD; pass --base or
+--scope all`, with the actual base).
+
+**Coverage.** `scope.coverage` is `all` when every step list declared for the tier, repo-wide
+and of every package, was selected and run, and every package declares the tier. Otherwise it is
+`partial`. An `auto` run can therefore have coverage `all`.
+
+**Tree changes during a run.** `changed_during_run` is true when, after the last step, `HEAD`
+differs from the start, or a tree that started clean has a staged or unstaged change to a tracked
+file. New untracked files do not count. It does not change `result`.
+
+## Exit codes
+
+| Code | Meaning |
+|---|---|
+| 0 | success; for `run`, `pass` |
+| 1 | internal or unexpected error, including git missing or older than 2.34 |
+| 2 | usage error, invalid config or declaration, bad base, not a working tree |
+| 10 | `run`: `not_declared` (`no_declaration`, `not_enabled`, `no_steps`); `show-declaration`: none; `last`: none found |
+| 12 | `run`: `fail`, including timeout and interruption |
+| 20 | refused: `reason` `busy`, `stale_step` or `untrusted_tree` |
+| 22 | `run`: `not_declared`, `no_changes` |
+| 23 | `run`: `not_declared`, `tier_missing` |
+
+`run --dry-run` exits with the code of the `not_declared` result the real run would give (10, 22
+or 23, even when steps would run), and 0 otherwise.
+
+## Errors
+
+Errors go to stderr. With `--json`, a command that has no result also prints an error envelope on
+stdout ([`schemas/cli/error.json`](../schemas/cli/error.json)):
+
+```json
+{"error": {"code": "refused", "reason": "busy", "message": "another run holds this tree"}}
+```
+
+A `fail` or `not_declared` outcome is a result, not an error: the result object is printed, with
+no envelope.
+
+| `code` | Exit |
+|---|---|
+| `usage`, `invalid_config`, `invalid_declaration`, `bad_base`, `not_a_work_tree` | 2 |
+| `not_found` | 10 |
+| `interrupted` (before the first step started) | 12 |
+| `refused` (with `reason`) | 20 |
+| `git_unavailable`, `internal` | 1 |
+
+`invalid_config` and `invalid_declaration` messages name the file and key, never the value. An
+invalid declaration runs nothing and writes no record.
+
+## Step execution
+
+- Each step runs from its `dir` with standard input from `/dev/null`, standard output and error
+  joined into one pipe, and **its own session and process group**, so it has no controlling
+  terminal.
+- A command name without a slash is looked up on `PATH`; relative and empty `PATH` entries are
+  dropped, both for the lookup and in the step's environment. A name with a slash is resolved
+  from the step's `dir`. A command that cannot be started makes the step `error`.
+- **Timeout:** the step's process group gets SIGTERM, then SIGKILL after `kill_grace`. The step
+  is `timeout` whatever it exits with. Later steps still run.
+- **Leftovers:** when the step's first process exits, anything left in its group is stopped the
+  same way. A step cannot leave a background process behind through `verifyctl`.
+- **Output after exit:** `verifyctl` waits at most `kill_grace` plus 5 seconds for the pipe to
+  close, then stops reading.
+- **Signals:** SIGINT, SIGTERM or SIGHUP stops the current group as for a timeout, skips the
+  remaining steps (`not_run`) and records `fail`, `interrupted`. A second signal sends SIGKILL at
+  once. A signal that was ignored when `verifyctl` started (as under `nohup`) stays ignored for
+  SIGHUP.
+- `verifyctl` signals only process groups it created for a step, never by name or pattern.
+
+A process that starts its own session leaves the group and is not stopped. SIGKILL of
+`verifyctl` itself leaves the current step running; on Linux the step's first process is also
+asked to receive SIGTERM when `verifyctl` dies (`PR_SET_PDEATHSIG`, best effort). The next run
+in that tree [refuses](#locking) while the step's processes are still there.
+
+A step's `status` is `pass`, `fail` (non-zero exit or killed by a signal), `timeout`, `error`,
+`interrupted` or `not_run`.
+
+### Step environment
+
+A step inherits the caller's environment, without the variables named in `drop_env` and without
+`GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE`, `GIT_COMMON_DIR`, `GIT_OBJECT_DIRECTORY`,
+`GIT_ALTERNATE_OBJECT_DIRECTORIES`, `GIT_QUARANTINE_PATH`, `GIT_NAMESPACE`, `GIT_PREFIX`,
+`GIT_CONFIG`, `GIT_CONFIG_PARAMETERS`, `GIT_CONFIG_COUNT`, `GIT_CONFIG_KEY_<n>` and
+`GIT_CONFIG_VALUE_<n>`, and with:
+
+| Variable | Value |
+|---|---|
+| `VERIFYCTL_RUN_ID` | the run id |
+| `VERIFYCTL_TIER` | `lite` or `full` |
+| `VERIFYCTL_TREE` | the tree root, absolute |
+| `VERIFYCTL_PACKAGE` | the package of this step; empty for a repo-wide step |
+| `VERIFYCTL_PACKAGES` | the selected package names, space-separated, in run order |
+| `VERIFYCTL_BASE` | the merge-base commit sha; empty when there is no commit |
+| `VERIFYCTL_CHANGED_FILES` | absolute path of the [changed-file list](#changed-files) |
+
+## Records and logs
+
+State is under `$XDG_STATE_HOME/verifyctl/` (default `~/.local/state/verifyctl/`), mode 0700,
+files 0600. There is no database.
+
+```text
+runs/<repo key>/<run id>/record.json    the run result
+runs/<repo key>/<run id>/changed-files
+runs/<repo key>/<run id>/<nnn>-<step>.log
+locks/<tree key>.lock
+log.jsonl
+```
+
+Keys are the first 16 hex digits of the SHA-256 of the repo id or of the canonical tree root. A
+run id is `<UTC yyyymmddThhmmssZ>-<6 characters of a-z2-7>`; its directory is created
+exclusively, with a new id on a collision. `<nnn>` is the step's position in the run, from
+`001`.
+
+A run that will start a step writes `record.json` **before the first step** with `result: fail`,
+`reason: incomplete` and `finished: null`, replaces it after each step and again at the end.
+Every write goes to a temporary file in the same directory, is synced and renamed, so a record is
+never half written.
+A run that starts no step writes no record.
+
+`record.json` has the shape of the [`run` result](#run-result). The record directory is private;
+callers use the JSON output or `--output`.
+
+`log.jsonl` is a public, append-only log, one JSON object per recorded run or prune, each
+appended with a single `write` on a file opened with `O_APPEND`
+([`schemas/log.json`](../schemas/log.json)). It holds ids, outcomes and counts, never paths of
+files, argv or output.
+
+### Step logs
+
+A log holds the step's combined output, processed before it is written; no unprocessed output is
+ever on disk.
+
+1. While the step runs, the last `log_max_bytes` plus 64 KiB of raw output are held.
+2. Terminal escape sequences are removed. Carriage returns become newlines. Other control,
+   bidirectional and invisible characters and invalid UTF-8 become `U+FFFD`.
+3. [Secrets are masked](#masking).
+4. The result is cut to its last `log_max_bytes`, from the first line start after the cut point,
+   or at a character boundary if there is none. When output was dropped, `truncated` is true and
+   the log starts with the line `[verifyctl: earlier output dropped; <n> bytes received]`.
+
+When the raw buffer dropped output, whatever remains of its first 64 KiB after steps 2 and 3 is
+discarded before step 4, so part of a secret shorter than that is not exposed.
+
+The log of a step is written when the step ends, also after a timeout or interruption. Log
+content is untrusted text.
+
+### Masking
+
+Replaced by `[masked]`, in step logs:
+
+- every value, of 8 characters or more, of a variable named in `mask_env`, as the caller had it;
+- tokens, not preceded by a letter, digit or `_`, matching `gh[pousr]_[A-Za-z0-9]{20,}`, `github_pat_[A-Za-z0-9_]{20,}`,
+  `glpat-[A-Za-z0-9_-]{20,}`, `sk-[A-Za-z0-9_-]{20,}`, `xox[abposr]-[A-Za-z0-9-]{10,}` or
+  `AKIA[0-9A-Z]{16}`;
+- the path of a `https://hooks.slack.com/services/...` URL;
+- the userinfo of a URL that holds a password;
+- the value of an `Authorization:` header;
+- a PEM private key block, including one whose first or last line is missing.
+
+Masking is a safeguard, not a guarantee.
+
+## Run result
+
+Schema: [`schemas/cli/run.json`](../schemas/cli/run.json) (dry run:
+[`schemas/cli/run-dry-run.json`](../schemas/cli/run-dry-run.json)). Fields marked `x-untrusted`
+hold text chosen by a repository.
+
+```json
+{
+  "schema_version": 1,
+  "run_id": "20261221T140000Z-k3m7qa",
+  "result": "fail",
+  "reason": "step_failed",
+  "tier": "lite",
+  "repo": "github.com/example/shop",
+  "tree": "/home/u/src/shop",
+  "commit": "0123456789012345678901234567890123456789",
+  "base": {"ref": "main", "commit": "1123456789012345678901234567890123456789",
+           "merge_base": "1123456789012345678901234567890123456789"},
+  "dirty": true,
+  "changed_during_run": false,
+  "changed_count": 3,
+  "scope": {"requested": ["auto"], "coverage": "partial", "uncovered": [],
+            "uncovered_repo_wide": false},
+  "packages": ["core", "api"],
+  "missing": [],
+  "declaration": {"source": "committed", "differs_from_base": false},
+  "started": "2026-12-21T14:00:00Z",
+  "finished": "2026-12-21T14:00:09Z",
+  "duration_s": 9.1,
+  "steps": [
+    {"package": "core", "name": "step-1", "argv": ["uv", "run", "ruff", "check"],
+     "status": "fail", "exit_code": 1, "signal": null, "duration_s": 0.4,
+     "log": "/home/u/.local/state/verifyctl/runs/.../001-step-1.log", "truncated": false}
+  ]
+}
+```
+
+`commit` is `HEAD` at the start (null with no commit). `packages` holds selected package names,
+not the repo-wide list. `repo` is null when there is no repo id.
+
+Nulls: `commit` and `base` are null when the repository has no commit. For `no_declaration` and
+`not_enabled`, `base`, `dirty`, `changed_count` and `scope` are null, `packages`, `missing` and
+`steps` are empty and `declaration.source` is `none`. Every other result has `dirty`,
+`changed_count` and `scope`. `steps` is empty for `no_changes` and `no_steps`.
+
+A dry run has `dry_run: true`, the would-be `result` and `reason` when it would be
+`not_declared` (else `result: null`), the same selection fields and `steps` with `package`,
+`name`, `argv`, `dir` and `timeout_s`. A `tier_missing` dry run lists the steps that would run.
+
+## Locking
+
+One run at a time per working tree: an exclusive `flock` on `locks/<tree key>.lock`, which the
+kernel releases when the holder dies. A second `run` waits up to `--wait` or `lock_wait`, then
+exits 20 with `reason: busy`. Runs in different trees, including worktrees of one repo, do not
+block each other. A step process does not inherit the lock.
+
+While a step runs, the lock file records the run id and the step: its session id (also its
+process group id), the start time of its first process and the boot id. The entry is cleared once
+the group has been stopped. A run that gets the lock and finds an entry checks whether that group
+is **verifiably still the same**: the same boot, and either a live process with that id and that
+start time, or, with that process gone, a live process in that session that started no earlier.
+If so, the run exits 20 with `reason: stale_step`, naming the earlier run and the session id.
+`verifyctl` never signals that group; the caller stops it or waits for it to end. Otherwise the
+entry is discarded. On Linux the check reads `/proc`; on macOS it matches the process group and
+start time from `ps`.
+
+## Config
+
+`$XDG_CONFIG_HOME/verifyctl/config.yaml` (default `~/.config/verifyctl/config.yaml`), then
+`config.d/*.yaml` in lexical order (maps are merged; lists and scalars are replaced; a
+`declaration` is replaced whole). Unknown keys are `invalid_config`. No file is needed.
+Schema: [`schemas/config.json`](../schemas/config.json).
+
+```yaml
+step_timeout:
+  lite: 10m          # default per step
+  full: 120m
+kill_grace: 10s
+lock_wait: 60s
+log_max_bytes: 5242880
+retention: 30d
+git_bin: null
+mask_env: [GH_TOKEN, GITHUB_TOKEN, GITLAB_TOKEN, ANTHROPIC_API_KEY, CLAUDE_CODE_OAUTH_TOKEN]
+drop_env: []
+repos:
+  github.com/example/shop:
+    enabled: true              # the committed .verifyctl.yaml may run
+  local/notes:
+    clone: ~/src/notes         # required for local/ ids, only allowed there
+    declaration:
+      version: 1
+      lite:
+        - run: [make, lint]
+```
+
+A `repos.<id>` entry may hold `enabled`, `declaration`, `clone` (local ids) and
+`step_timeout`.
+
+Precedence: CLI flags, then the step's own `timeout`, then the per-repo entry, then global
+config, then built-in defaults.
+
+### Durations
+
+A number of seconds, or a string `[0-9]+(\.[0-9]+)?(ms|s|m)?` (no unit means seconds).
+`retention` and `--older-than` also take `h` and `d`. A value must be above zero, except
+`lock_wait` and `--wait`, where zero means do not wait. `h` elsewhere is rejected with a message
+that says to use minutes.
+
+## Environment
+
+No config key is read from the environment. `XDG_CONFIG_HOME` and `XDG_STATE_HOME` are honored.
+The `VERIFYCTL_*` variables that [steps receive](#step-environment) are outputs, not settings.
+
+## Hooks, audit and TUI
+
+0.x has no hooks, no `audit.jsonl` (no external action), no `--actor` or `--decision-id`, no
+scheduled command and no TUI. See [`design.md`](design.md#deviations-from-the-design-guide).
+
+## Platform notes
+
+Linux is the tested platform; macOS and WSL are checked by hand. Python 3.12 or newer and git
+2.34 or newer are required. Windows without WSL is not supported.

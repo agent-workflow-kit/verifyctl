@@ -1,0 +1,164 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "verifyctl/defs.json",
+  "title": "verifyctl shared definitions",
+  "description": "Not an output on its own.",
+  "$defs": {
+    "tier": {
+      "enum": [
+        "lite",
+        "full"
+      ]
+    },
+    "result": {
+      "enum": [
+        "pass",
+        "fail",
+        "not_declared"
+      ]
+    },
+    "reason": {
+      "enum": [
+        "step_failed",
+        "interrupted",
+        "incomplete",
+        "no_declaration",
+        "not_enabled",
+        "no_changes",
+        "tier_missing",
+        "no_steps"
+      ]
+    },
+    "sha": {
+      "type": "string",
+      "pattern": "^([0-9a-f]{40}|[0-9a-f]{64})$"
+    },
+    "run_id": {
+      "type": "string",
+      "pattern": "^[0-9]{8}T[0-9]{6}Z-[a-z2-7]{6}$"
+    },
+    "repo_id": {
+      "type": "string",
+      "pattern": "^[a-z0-9.-]+(:[0-9]+)?(/[A-Za-z0-9._-]+)+$"
+    },
+    "name": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"
+    },
+    "time": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "source": {
+      "enum": [
+        "user_config",
+        "committed",
+        "none"
+      ]
+    },
+    "declaration_info": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "source",
+        "differs_from_base"
+      ],
+      "properties": {
+        "source": {
+          "enum": [
+            "user_config",
+            "committed",
+            "none"
+          ]
+        },
+        "differs_from_base": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "base": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "ref",
+        "commit",
+        "merge_base"
+      ],
+      "properties": {
+        "ref": {
+          "type": "string",
+          "x-untrusted": true
+        },
+        "commit": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/sha"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "merge_base": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/sha"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "scope": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "requested",
+        "coverage",
+        "uncovered",
+        "uncovered_repo_wide"
+      ],
+      "properties": {
+        "requested": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1
+        },
+        "coverage": {
+          "enum": [
+            "all",
+            "partial"
+          ]
+        },
+        "uncovered": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/name"
+          }
+        },
+        "uncovered_repo_wide": {
+          "type": "boolean"
+        }
+      }
+    },
+    "argv": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "minItems": 1,
+      "x-untrusted": true
+    }
+  }
+}

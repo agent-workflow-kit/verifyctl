@@ -1,0 +1,113 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "verifyctl/log.json",
+  "title": "verifyctl log.jsonl line",
+  "oneOf": [
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "ts",
+        "event",
+        "run_id",
+        "repo",
+        "tier",
+        "result",
+        "reason",
+        "commit",
+        "coverage",
+        "steps",
+        "failed",
+        "duration_s"
+      ],
+      "properties": {
+        "ts": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "event": {
+          "const": "run"
+        },
+        "run_id": {
+          "$ref": "defs.json#/$defs/run_id"
+        },
+        "repo": {
+          "anyOf": [
+            {
+              "$ref": "defs.json#/$defs/repo_id"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "tier": {
+          "$ref": "defs.json#/$defs/tier"
+        },
+        "result": {
+          "$ref": "defs.json#/$defs/result"
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "$ref": "defs.json#/$defs/reason"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "commit": {
+          "anyOf": [
+            {
+              "$ref": "defs.json#/$defs/sha"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "coverage": {
+          "enum": [
+            "all",
+            "partial"
+          ]
+        },
+        "steps": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "failed": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "duration_s": {
+          "type": "number",
+          "minimum": 0
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "ts",
+        "event",
+        "removed"
+      ],
+      "properties": {
+        "ts": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "event": {
+          "const": "prune"
+        },
+        "removed": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    }
+  ]
+}

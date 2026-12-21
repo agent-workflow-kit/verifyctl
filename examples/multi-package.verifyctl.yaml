@@ -1,0 +1,36 @@
+# A change in libs/core also selects api and web. A change to a file in no package
+# (for example the root lockfile) selects every package.
+version: 1
+lite:
+  # Repo-wide steps run whenever anything changed.
+  - name: toml-and-yaml
+    run: [scripts/check-config]
+packages:
+  core:
+    paths: [libs/core]
+    lite:
+      - run: [uv, run, ruff, check, libs/core]
+    full:
+      - run: [uv, run, pytest, libs/core]
+  api:
+    paths: [services/api]
+    depends_on: [core]
+    lite:
+      - run: [uv, run, ruff, check, services/api]
+    full:
+      - run: [uv, run, pytest, services/api]
+        timeout: 20m
+  web:
+    paths: [web, assets]
+    depends_on: [core]
+    lite:
+      - run: [npm, run, lint]
+        dir: web
+    full:
+      - run: [npm, test]
+        dir: web
+  docs:
+    paths: [docs]
+    # Deliberately nothing to run.
+    lite: []
+    full: []

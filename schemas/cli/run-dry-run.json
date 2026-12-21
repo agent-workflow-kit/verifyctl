@@ -1,0 +1,268 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "verifyctl/cli/run-dry-run.json",
+  "title": "verifyctl run --dry-run",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "tier",
+    "repo",
+    "tree",
+    "commit",
+    "base",
+    "dirty",
+    "changed_count",
+    "scope",
+    "packages",
+    "missing",
+    "declaration",
+    "dry_run",
+    "result",
+    "reason",
+    "steps"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": 1
+    },
+    "tier": {
+      "$ref": "../defs.json#/$defs/tier"
+    },
+    "repo": {
+      "anyOf": [
+        {
+          "$ref": "../defs.json#/$defs/repo_id"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "tree": {
+      "type": "string"
+    },
+    "commit": {
+      "anyOf": [
+        {
+          "$ref": "../defs.json#/$defs/sha"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "base": {
+      "anyOf": [
+        {
+          "$ref": "../defs.json#/$defs/base"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "dirty": {
+      "anyOf": [
+        {
+          "type": "boolean"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "changed_count": {
+      "anyOf": [
+        {
+          "type": "integer",
+          "minimum": 0
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "scope": {
+      "anyOf": [
+        {
+          "$ref": "../defs.json#/$defs/scope"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "packages": {
+      "type": "array",
+      "items": {
+        "$ref": "../defs.json#/$defs/name"
+      },
+      "x-untrusted": true
+    },
+    "missing": {
+      "type": "array",
+      "items": {
+        "$ref": "../defs.json#/$defs/name"
+      },
+      "x-untrusted": true
+    },
+    "declaration": {
+      "$ref": "../defs.json#/$defs/declaration_info"
+    },
+    "dry_run": {
+      "const": true
+    },
+    "result": {
+      "anyOf": [
+        {
+          "const": "not_declared"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "reason": {
+      "anyOf": [
+        {
+          "enum": [
+            "no_declaration",
+            "not_enabled",
+            "no_changes",
+            "tier_missing",
+            "no_steps"
+          ]
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "steps": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "package",
+          "name",
+          "argv",
+          "dir",
+          "timeout_s"
+        ],
+        "properties": {
+          "package": {
+            "anyOf": [
+              {
+                "$ref": "../defs.json#/$defs/name"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "name": {
+            "$ref": "../defs.json#/$defs/name",
+            "x-untrusted": true
+          },
+          "argv": {
+            "$ref": "../defs.json#/$defs/argv"
+          },
+          "dir": {
+            "type": "string",
+            "x-untrusted": true
+          },
+          "timeout_s": {
+            "type": "number",
+            "exclusiveMinimum": 0
+          }
+        }
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "reason": {
+            "enum": [
+              "no_declaration",
+              "not_enabled"
+            ]
+          }
+        },
+        "required": [
+          "reason"
+        ]
+      },
+      "then": {
+        "properties": {
+          "base": {
+            "type": "null"
+          },
+          "dirty": {
+            "type": "null"
+          },
+          "changed_count": {
+            "type": "null"
+          },
+          "scope": {
+            "type": "null"
+          },
+          "packages": {
+            "maxItems": 0
+          },
+          "missing": {
+            "maxItems": 0
+          },
+          "steps": {
+            "maxItems": 0
+          },
+          "declaration": {
+            "properties": {
+              "source": {
+                "const": "none"
+              }
+            }
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "dirty": {
+            "type": "boolean"
+          },
+          "changed_count": {
+            "type": "integer"
+          },
+          "scope": {
+            "type": "object"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "reason": {
+            "enum": [
+              "no_changes",
+              "no_steps"
+            ]
+          }
+        },
+        "required": [
+          "reason"
+        ]
+      },
+      "then": {
+        "properties": {
+          "steps": {
+            "maxItems": 0
+          }
+        }
+      }
+    }
+  ]
+}

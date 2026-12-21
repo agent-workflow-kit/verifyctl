@@ -208,10 +208,11 @@ step first and then signal the group, accepting a theoretical pid reuse; the mac
 - Which groups of a step's session still run is read from `/proc`; a zombie does not count,
   unless only its main thread has exited. Without `/proc` (macOS, #18) it cannot be told, so
   every stop takes the whole grace and reaches the first group only.
-- Modules: `tree` (locate the working tree and repo id), `hardgit`, `changes`, `declaration`,
-  `select`, `runner`, `logs`, `records`, `lock`, `config`, `cli`, with `duration` and `yamlio`
-  (strict YAML) as helpers of `config` and `declaration`, and `statedir` (private state
-  directories) for those that keep files.
+- Modules: `tree` (locate the working tree and repo id), `hardgit`, `changes`, `declaration`
+  (opt-in, loading), `select`, `runner`, `logs`, `records`, `lock`, `config`, `cli`, with
+  `declschema` (the shape of a declaration), `duration` and `yamlio` (strict YAML) as helpers of
+  `config` and `declaration`, and `statedir` (private state directories) for those that keep
+  files.
 - A step's log is processed after the step, from the buffer: the sink only appends, so the loop
   that watches the timeout never waits. A 5 MiB log takes a few seconds; pathological output of
   that size can take ten to fifteen.

@@ -43,28 +43,57 @@ caller's full environment and permissions. `verifyctl` is not a sandbox.
 Every working tree has one **repo id**, the key of its `repos:` entry. `run`, `validate` and
 `show-declaration` derive it from the working tree; no flag overrides it there.
 
-1. **Local entry.** If a `repos:` key that starts with `local/` has a `clone` path that lies in
-   the same repository (the same canonical git common dir), that key is the repo id. Two such
+1. **Local entry.** If a `repos:` key that starts with `local/` has a `clone` path that is the
+   root of a working tree of the same repository (the same canonical git common dir), that key is
+   the repo id. Two such
    entries for one repository are `invalid_config`. Only a command that derives a repo id from a
    working tree resolves `clone` paths, and only those that exist; `last --repo` and `prune` do
    not.
 2. **Remote.** Else, if the remote `origin` has a URL with a host, the id is
    `host/<full project path>`: the host in lower case, a default port dropped, userinfo and a
    trailing `.git` removed. `https`, `http`, `ssh`, `git` and scp-like `user@host:path` forms
-   are understood. The URL is read from the `config` file of the common dir, so worktree-level
-   config (`config.worktree`) does not change the id, without `insteadOf` rewriting and without
-   reading ssh host aliases. A path outside the characters of a local id (below) gives no id,
-   and so does the host `local`, which only rule 1 can name.
+   are understood. The URL is read from the `config` file of the common dir and the files it
+   includes, so worktree-level config (`config.worktree`) does not change the id, without
+   `insteadOf` rewriting and without reading ssh host aliases. Conditional includes are evaluated
+   with the common dir as the git dir, so every worktree gets the same answer (`onbranch` means
+   the branch of the main checkout). Of several URL values the first counts, as for a fetch. No
+   id is given when any value is empty (newer git resets the list there), or when a file that
+   supplies a value lies, by its path or by what it resolves to, outside the common dir and
+   inside a working tree of the repository: a branch could change such a file and so choose
+   its own id. The same holds for a file that has an include directive (`include.path`,
+   `includeIf.<condition>.path`), as it chooses which file supplies the value. "By its path"
+   covers the file and each directory the path passes through, however the tree is reached
+   (only the directory holding each is resolved); a directory that holds the common dir does
+   not count. The working trees are the current tree, the main checkout and each linked
+   worktree named by a `<common dir>/worktrees/*/gitdir`. The main checkout is the parent of a
+   common dir named `.git`, else the `core.worktree` of the common dir's `config`. A path outside the characters of a local id (below) gives no id,
+   and so does the host `local`, which only rule 1 can name. The scp-like form is a `:` before
+   the first `/`, with or without `user@`. So that the id cannot name another host than the one
+   git contacts, a URL also gives no id when it holds a space, a control or non-ASCII character
+   or any of `? # \ % [ ]`, has more than one `@` before the path, or is longer than 2048
+   characters. An empty path segment, so also a trailing `/`, is outside the characters.
+   Further, these give no id:
+   - a host that holds a character other than a letter, a digit, `.` and `-`, or does not start
+     with a letter or a digit;
+   - a port that is empty, `0`, starts with `0` or is above 65535;
+   - an scp-like form whose host is `file`, `http`, `https`, `ssh` or `git`, also with `user@`
+     (it reads as a mistyped URL);
+   - an scp-like form whose path starts with `:` (as in `helper::address`).
 3. **None.** Else (no `origin`, or a local path or `file` URL) the working tree has no repo id.
    Nothing can be declared or enabled for it until a `local/` entry names it.
 
 A local id is `local/<name>`, where `<name>` is one or more `/`-separated segments of
 `[A-Za-z0-9._-]` other than `.`, `..` and `.git`. It works with or without a remote, and it
 wins over the remote id of the same repository (`validate` warns `remote_entry_shadowed`). Its `clone`
-is any directory of the main checkout or of a linked worktree; a leading `~/` is expanded.
+is the root of the main checkout or of a linked worktree (it may be a symlink to it); a leading
+`~/` is expanded.
 Because identity is the common git dir, a linked worktree always has the same repo id as its
-main checkout. A `clone` that does not exist or is not in a git repository matches nothing
-(`validate` warns).
+main checkout. A `clone` matches nothing (`validate` warns) when it does not exist or is not
+the root of a working tree (a directory below a root, also a submodule that was deinitialized,
+does not name the repository around it), when it would be [refused](#working-tree) as a working
+tree (not owned by the effective user, a `.git` symlink, a failed back-pointer) or when git
+fails on it with `internal`, so a broken clone does not stop commands in other repositories.
+`git_unavailable` is still reported.
 
 ## Declaration
 
@@ -73,8 +102,9 @@ main checkout. A `clone` that does not exist or is not in a git repository match
 `.verifyctl.yaml` at the root of the working tree. It is read **from the working tree**, not from
 the base commit; the result reports whether it [differs from the base](#differs-from-the-base).
 It must be a regular file (not a symlink) of at most 256 KiB. YAML anchors, aliases and
-duplicate keys are rejected. The file of a repository that is not enabled is never parsed by
-`run`.
+duplicate keys are rejected, and the other YAML rules of [Config](#config) apply (one document,
+the nesting and event limits, only plain decimal numbers). The file of a repository that is not
+enabled is never parsed by `run`.
 
 Schema: [`schemas/declaration.json`](../schemas/declaration.json).
 
@@ -111,8 +141,11 @@ A tier is a list of steps, run in order.
 
 `run` is never a string, is never passed to a shell by `verifyctl` and has no template
 substitution. A step that wants a shell names one (`[sh, -c, "..."]`). `dir` must resolve,
-following symlinks, to a directory inside the working tree. The strings of `run` are passed
-as they are.
+following symlinks, to a directory inside the working tree, and neither as written (in any
+letter case) nor as resolved names `.git`. This is checked for every step of the declaration
+when it is loaded, so a missing directory makes the declaration invalid; so does a path the
+system itself cannot resolve (a symlink loop, or more symlinks than it follows). The strings of
+`run` are passed as they are; neither they nor a path may hold a surrogate code point.
 
 An **empty list** (`lite: []`) states that there is deliberately nothing to run for that tier.
 A **missing** tier states nothing, and see [outcomes](#outcomes).
@@ -140,6 +173,9 @@ Dependency cycles are allowed and do not loop.
 
 `repos.<id>.declaration` holds a mapping with the same shape as the file. When present it is used
 instead of the file, whole: nothing is merged, and the file is not read. It needs no enable.
+Its shape is checked with the config, so a bad one is `invalid_config` whatever repository the
+command runs in. Its `dir`s are checked against the tree when it is used
+(`invalid_declaration`).
 
 ### Opt-in
 
@@ -324,7 +360,8 @@ These are the only commands run (each with the recipe's options; `<REF>` is the 
 
 ```text
 git version
-git config --file <common dir>/config --includes --get remote.origin.url
+git config --file <common dir>/config --includes --show-origin -z --get-all remote.origin.url
+git config --file <common dir>/config --includes --show-origin -z --get-regexp '^include\.path$|^includeif\..*\.path$'
 git config --file <git dir>/config --get core.worktree
 git config --list -z
 git rev-parse --git-common-dir
@@ -338,6 +375,10 @@ git status --porcelain=v2 -z --no-renames --untracked-files=all --ignore-submodu
 git cat-file -s <object>
 git cat-file blob <object>
 ```
+
+The `remote.origin.url` and include directive queries get `--git-dir=<common dir>`
+([Repo identity](#repo-identity)). `core.worktree` is read from the common dir's `config` too,
+to find the main checkout when the common dir is not named `.git`.
 
 `rev-parse --git-common-dir` runs once, before the first other command that reads the
 repository. It must name the common dir found above, else the error is `internal`.

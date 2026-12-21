@@ -1,4 +1,4 @@
-"""Locating the working tree (interface.md, Working tree).
+"""Locating the working tree (interface.md, Working tree) and its repo id (Repo identity).
 
 Git is never left to discover a repository: ``.git`` and ``commondir`` are read here, and the
 result is passed to every command as ``--git-dir`` and ``--work-tree``.
@@ -7,16 +7,25 @@ result is passed to every command as ``--git-dir`` and ``--work-tree``.
 from __future__ import annotations
 
 import os
+import re
 import stat
 from collections.abc import Callable
 from dataclasses import dataclass
 
+from .config import Config
 from .errors import ErrorCode, RefusalReason, VerifyctlError
 from .hardgit import HardGit, RepoGit
 
-# TODO(#7): derive the repo id (interface.md, Repo identity) with ``RepoGit.origin_url``.
-
 _POINTER_LIMIT = 64 * 1024  # bytes; `.git`, `commondir` and `gitdir` hold one path
+
+_URL_LIMIT = 2048
+_DEFAULT_PORTS = {"http": 80, "https": 443, "ssh": 22, "git": 9418}
+_HOST = re.compile(r"[a-z0-9][a-z0-9.-]*")
+_PORT = re.compile(r"[1-9][0-9]{0,4}")
+_SEGMENT = re.compile(r"[A-Za-z0-9._-]+")
+# Printable ASCII, without what one URL parser reads differently from another.
+_URL_TEXT = re.compile(r"[!-~]+")
+_AMBIGUOUS = frozenset("?#\\%[]")
 
 
 @dataclass(frozen=True)
@@ -141,3 +150,162 @@ def locate(start: str, git: HardGit, *, owner_of: Callable[[str], int] = _owner)
                 f"the git directory does not point back at this tree (core.worktree): {root!r}"
             )
     return WorkTree(root, git_dir, common_dir)
+
+
+def remote_id(url: str) -> str | None:
+    """``host/<project path>`` of a remote URL; ``None`` for anything else.
+
+    A URL that could be read as naming another host than the one it contacts gives no id: the
+    id decides what may run.
+    """
+    if len(url) > _URL_LIMIT or not _URL_TEXT.fullmatch(url) or _AMBIGUOUS & set(url):
+        return None
+    port = ""
+    if "://" in url:
+        scheme, _, rest = url.partition("://")
+        if scheme not in _DEFAULT_PORTS:
+            return None
+        authority, _, path = rest.partition("/")
+        if authority.count("@") > 1:
+            return None
+        host, colon, port = authority.rpartition("@")[2].partition(":")
+        if colon:
+            if not _PORT.fullmatch(port) or int(port) > 65535:
+                return None
+            port = "" if int(port) == _DEFAULT_PORTS[scheme] else f":{port}"
+    else:
+        # scp-like: a colon before the first slash. Otherwise it is a local path.
+        authority, colon, path = url.partition(":")
+        if not colon or "/" in authority or path.startswith(":") or authority.count("@") > 1:
+            return None
+        host = authority.rpartition("@")[2]
+        if host.lower() in ("file", *_DEFAULT_PORTS):  # a mistyped URL
+            return None
+        path = path.removeprefix("/")
+    host = host.lower()
+    segments = path.removesuffix(".git").split("/")
+    if not _HOST.fullmatch(host) or host == "local":  # only a ``local/`` entry names that
+        return None
+    if not all(_SEGMENT.fullmatch(s) and s not in (".", "..", ".git") for s in segments):
+        return None
+    return f"{host}{port}/{'/'.join(segments)}"
+
+
+def _common_dir_of(clone: str, git: HardGit, owner_of: Callable[[str], int]) -> str | None:
+    """The common dir of the repository whose tree root ``clone`` is; ``None`` if it is none.
+
+    A directory below a root does not count: a clone that stops being a repository would
+    otherwise name the one around it.
+    """
+    try:
+        found = locate(clone, git, owner_of=owner_of)
+    except VerifyctlError as error:
+        # INTERNAL: a clone git cannot read must not break every other repository
+        no_tree = (
+            ErrorCode.USAGE,
+            ErrorCode.NOT_A_WORK_TREE,
+            ErrorCode.REFUSED,
+            ErrorCode.INTERNAL,
+        )
+        if error.code in no_tree:
+            return None
+        raise
+    return found.common_dir if found.root == os.path.realpath(clone) else None
+
+
+def _inside(path: str, directory: str) -> bool:
+    return os.path.commonpath((path, directory)) == directory
+
+
+def _linked_roots(common_dir: str) -> list[str]:
+    """The roots of the linked worktrees the common dir names; a broken entry names none."""
+    worktrees = os.path.join(common_dir, "worktrees")
+    try:
+        names = os.listdir(worktrees)
+    except OSError:
+        return []
+    roots = []
+    for name in names:
+        entry = os.path.join(worktrees, name)
+        try:
+            dot_git = _read_path(os.path.join(entry, "gitdir"))
+        except VerifyctlError:
+            continue
+        if os.path.basename(dot_git) == ".git":
+            roots.append(_resolve(entry, os.path.dirname(dot_git)))
+    return roots
+
+
+def _checkouts(tree: WorkTree, repo: RepoGit) -> list[str]:
+    """Every working tree of the repository that is known."""
+    checkouts = [tree.root, *_linked_roots(tree.common_dir)]
+    if os.path.basename(tree.common_dir) == ".git":
+        checkouts.append(os.path.dirname(tree.common_dir))
+    else:
+        main = repo.worktree_setting(tree.common_dir)
+        if main is not None:
+            checkouts.append(_resolve(tree.common_dir, main))
+    return checkouts
+
+
+def _branch_controlled(file: str, common_dir: str, checkouts: list[str]) -> bool:
+    """Whether a checkout of a branch can change what ``file`` reads.
+
+    Tested are the target of ``file``, and ``file`` and each directory it passes through by
+    name, with only the directory holding it resolved: a symlink in a tree counts however the
+    tree was reached. ``file`` is not normalised, as ``..`` after a symlink is not lexical.
+    """
+    paths = [os.path.realpath(file)]
+    while (parent := os.path.dirname(file)) != file:
+        name = os.path.basename(file)
+        if name not in ("", ".", ".."):
+            paths.append(os.path.join(os.path.realpath(parent), name))
+        file = parent
+    return any(
+        # what holds the common dir holds more than a branch's files
+        not _inside(path, common_dir)
+        and not _inside(common_dir, path)
+        and any(path != c and _inside(path, c) for c in checkouts)
+        for path in paths
+    )
+
+
+def _origin_url(tree: WorkTree, git: HardGit) -> str | None:
+    """The URL a fetch from ``origin`` uses, unless a branch could have chosen it."""
+    repo = tree.git(git)
+    values = repo.origin_urls(tree.common_dir)
+    # an empty value resets the list in newer git: what is used then depends on the version
+    if not values or not all(value for _, value in values):
+        return None
+    checkouts = _checkouts(tree, repo)
+    # a file that only includes another chooses the URL as much as one that holds it
+    origins = [origin for origin, _ in values] + repo.include_origins(tree.common_dir)
+    for origin in dict.fromkeys(origins):
+        if not origin.startswith("file:"):
+            return None
+        file = os.path.join(tree.root, origin.removeprefix("file:"))
+        if _branch_controlled(file, tree.common_dir, checkouts):
+            return None
+    return values[0][1]
+
+
+def repo_id(
+    tree: WorkTree, git: HardGit, config: Config, *, owner_of: Callable[[str], int] = _owner
+) -> str | None:
+    """A ``local/`` entry of this repository, else the id of ``origin``, else ``None``."""
+    local = [
+        key
+        for key, entry in config.repos.items()
+        if key.startswith("local/")
+        and entry.clone is not None
+        and _common_dir_of(entry.clone, git, owner_of) == tree.common_dir
+    ]
+    if len(local) > 1:
+        raise VerifyctlError(
+            ErrorCode.INVALID_CONFIG,
+            f"repos.{local[0]} and repos.{local[1]}: both have a clone of this repository",
+        )
+    if local:
+        return local[0]
+    url = _origin_url(tree, git)
+    return None if url is None else remote_id(url)

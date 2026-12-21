@@ -291,23 +291,49 @@ class RepoGit:
             raise _internal(f"the repository config cannot be listed (exit {done.returncode})")
         return parse_config_list(done.stdout)
 
-    def _config_get(self, file: str, key: str, *options: str) -> str | None:
-        done = self._run("config", "--file", file, *options, "--get", key)
+    def _config_get(
+        self, file: str, *args: str, location: tuple[str, ...] | None = None
+    ) -> bytes | None:
+        """The output of ``config --file``; ``None`` when the key is not set."""
+        command = ("config", "--file", file, *args)
+        done = self._git.run([*(location or self._location), *command], cwd=self.root)
         if done.returncode == 1:
             return None
         if done.returncode != 0:
             raise _internal(f"git config cannot read {file!r} (exit {done.returncode})")
-        return os.fsdecode(done.stdout.removesuffix(b"\n"))
+        return done.stdout
 
-    def origin_url(self, common_dir: str) -> str | None:
-        """``remote.origin.url`` of the shared config file, without ``insteadOf``."""
-        return self._config_get(
-            os.path.join(common_dir, "config"), "remote.origin.url", "--includes"
+    def origin_urls(self, common_dir: str) -> list[tuple[str, str]]:
+        """Every ``remote.origin.url`` of the shared config file, without ``insteadOf``, in
+        git's order, each as ``(origin, value)``; ``origin`` is ``file:<path>``.
+
+        The common dir stands for the git dir, so that a conditional include decides the same
+        in every worktree.
+        """
+        return self._shared_config(common_dir, "--get-all", "remote.origin.url")
+
+    def include_origins(self, common_dir: str) -> list[str]:
+        """The origin of every include directive met while reading the shared config file."""
+        pattern = r"^include\.path$|^includeif\..*\.path$"
+        return [origin for origin, _ in self._shared_config(common_dir, "--get-regexp", pattern)]
+
+    def _shared_config(self, common_dir: str, *query: str) -> list[tuple[str, str]]:
+        """``(origin, record)`` of what ``query`` finds from ``<common dir>/config``."""
+        output = self._config_get(
+            os.path.join(common_dir, "config"),
+            "--includes",
+            "--show-origin",
+            "-z",
+            *query,
+            location=(f"--git-dir={common_dir}", f"--work-tree={self.root}"),
         )
+        fields = [os.fsdecode(f) for f in (output or b"").split(b"\0")[:-1]]
+        return list(zip(fields[::2], fields[1::2], strict=True))
 
     def worktree_setting(self, git_dir: str) -> str | None:
         """``core.worktree`` of the git dir's own ``config``."""
-        return self._config_get(os.path.join(git_dir, "config"), "core.worktree")
+        output = self._config_get(os.path.join(git_dir, "config"), "--get", "core.worktree")
+        return None if output is None else os.fsdecode(output.removesuffix(b"\n"))
 
     # commits
 

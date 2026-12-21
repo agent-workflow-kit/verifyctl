@@ -78,10 +78,12 @@ def parse_record(data: bytes) -> Record | None:
 
 
 def is_clean_pass(record: Mapping[str, Any]) -> bool:
-    """interface.md, last. TODO(#15): ``last`` picks among these."""
+    """interface.md, last: the runs ``last`` reports and ``prune`` keeps. The result of
+    ``last`` has the time of the end, so a pass without one is not a clean pass."""
     scope = record["scope"]
     return (
         record["result"] == "pass"
+        and record["finished"] is not None
         and record["commit"] is not None
         and scope is not None
         and scope["coverage"] == "all"
@@ -431,6 +433,71 @@ def _remove(repo_fd: int, run_id: str, path: str, dry_run: bool) -> bool:
             return _delete(repo_fd, run_fd, run_id)
         except FileNotFoundError:
             return False
+
+
+def _clean_passes(root: str, repo: str, tier: str) -> list[tuple[datetime, str, Record]]:
+    """The clean passes of ``repo`` and ``tier``, newest first. Nothing is created or changed;
+    what is unsafe or not understood is skipped, as an unusable repo directory is an error."""
+    key = state_key(repo)
+    path = root
+    try:
+        root_fd = open_existing_dir(path, path, None, tighten=False)
+        if root_fd is None:
+            return []
+        try:
+            path = f"{root}/runs"
+            runs_fd = open_existing_dir(path, "runs", root_fd, tighten=False)
+        finally:
+            os.close(root_fd)
+        if runs_fd is None:
+            return []
+        try:
+            path = f"{root}/runs/{key}"
+            repo_fd = open_existing_dir(path, key, runs_fd, tighten=False)
+        finally:
+            os.close(runs_fd)
+        if repo_fd is None:
+            return []
+        found: list[tuple[datetime, str, Record]] = []
+        try:
+            for name in os.listdir(repo_fd):
+                if not _RUN_ID.fullmatch(name):
+                    continue
+                with _directory(repo_fd, name, f"{path}/{name}", tighten=False) as run_fd:
+                    if run_fd is None:
+                        continue
+                    run = _read_record(run_fd, name, key)
+                record = run.record
+                started = _started(run)
+                if (
+                    record is not None
+                    and started is not None
+                    and record["repo"] == repo
+                    and record["tier"] == tier
+                    and is_clean_pass(record)
+                ):
+                    found.append((started, name, record))
+        finally:
+            os.close(repo_fd)
+    except OSError as error:
+        raise _internal(f"cannot read {path}: {error.strerror}") from None
+    found.sort(key=lambda item: (item[0], item[1]), reverse=True)
+    return found
+
+
+def find_last(
+    root: str | os.PathLike[str],
+    repo: str,
+    tier: str,
+    *,
+    on_branch: Callable[[str], bool] | None = None,
+) -> Record | None:
+    """The newest clean pass of ``repo`` and ``tier`` (by start, then run id), of those whose
+    commit ``on_branch`` accepts; all of them without it. ``None`` if there is none."""
+    for _, _, record in _clean_passes(os.fspath(root).rstrip("/"), repo, tier):
+        if on_branch is None or on_branch(record["commit"]):
+            return record
+    return None
 
 
 def _maybe_running(record: Record) -> bool:

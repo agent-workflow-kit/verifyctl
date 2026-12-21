@@ -52,7 +52,7 @@ def error_of(out: str) -> dict[str, str]:
 
 # --- no unimplemented path looks like a pass ---
 
-IMPLEMENTED = {"validate", "show-declaration", "prune"}
+IMPLEMENTED = {"validate", "show-declaration", "prune", "last"}
 
 
 @pytest.mark.parametrize("name", [n for n in COMMANDS if n not in IMPLEMENTED])

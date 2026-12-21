@@ -55,6 +55,7 @@ answer they can act on without reading the output.
 | D26 | A `.git` file is accepted only with a back-pointer to the tree. | An unpacked archive could otherwise point a directory at an enabled repo and supply its own declaration. |
 | D27 | `--config` is accepted by every command. | It is the guide's rule; restricting it would add nothing while `XDG_CONFIG_HOME` chooses the file too. |
 | D28 | Config is read strictly, and more narrowly than the types alone need: YAML as for the declaration file (no anchors, aliases or duplicate keys), one document, 1 MiB; only plain decimal numbers, also when tagged; no `null` but for `git_bin`; `clone` absolute or `~/`; `mask_env` and `drop_env` hold variable names; drop-ins and `config.d/` are not symlinks; a duration is at most 1e9 seconds and `log_max_bytes` at most 1e12; values that cannot be encoded as a file or variable name are refused; each file is checked on its own, also where a later one overrides it. | Config is the opt-in. A relative `clone` would name whatever repository the command runs in, a duplicate key would silently decide `enabled`, and `1:30` is 90 in YAML 1.1. |
+| D29 | A change to the root `.verifyctl.yaml`, in any ASCII letter case, selects every package, even one that lists it in `paths`. | The declaration says what every package runs, so no one package covers a change to it. A case-insensitive file system can list another spelling than the one read; selecting more is safe. |
 
 ## Deviations from the design guide
 
@@ -209,10 +210,11 @@ step first and then signal the group, accepting a theoretical pid reuse; the mac
   unless only its main thread has exited. Without `/proc` (macOS, #18) it cannot be told, so
   every stop takes the whole grace and reaches the first group only.
 - Modules: `tree` (locate the working tree and repo id), `hardgit`, `changes`, `declaration`
-  (opt-in, loading), `select`, `runner`, `logs`, `records`, `lock`, `config`, `cli`, with
-  `declschema` (the shape of a declaration), `recordschema` (the shape of a record), `duration`
-  and `yamlio` (strict YAML) as helpers of `config` and `declaration`, and `statedir` (private
-  state directories) for those that keep files.
+  (opt-in, loading), `describe` (`validate` and `show-declaration`), `select`, `runner`, `logs`,
+  `records`, `lock`, `config`, `cli`, with `declschema` (the shape of a declaration),
+  `recordschema` (the shape of a record), `duration` and `yamlio` (strict YAML) as helpers of
+  `config` and `declaration`, and `statedir` (private state directories) for those that keep
+  files.
 - A step's log is processed after the step, from the buffer: the sink only appends, so the loop
   that watches the timeout never waits. A 5 MiB log takes a few seconds; pathological output of
   that size can take ten to fifteen.

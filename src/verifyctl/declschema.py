@@ -25,6 +25,8 @@ from pydantic import (
 
 from verifyctl.duration import parse_duration
 
+FILE_NAME = ".verifyctl.yaml"  # at the root of the working tree
+
 _NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 _RESERVED = ("auto", "all")
 _MAX_ERRORS_SHOWN = 5
@@ -53,7 +55,6 @@ class Package:
     full: tuple[Step, ...] | None = None
 
 
-# TODO(#9): ``select`` picks packages and orders steps from this model.
 @dataclass(frozen=True)
 class Declaration:
     lite: tuple[Step, ...] | None = None  # repo-wide

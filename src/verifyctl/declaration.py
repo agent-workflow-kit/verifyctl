@@ -14,12 +14,10 @@ from typing import Any
 
 from verifyctl.changes import BASE_FILE_LIMIT, base_file
 from verifyctl.config import Config
-from verifyctl.declschema import Declaration, DeclarationError, parse_declaration
+from verifyctl.declschema import FILE_NAME, Declaration, DeclarationError, parse_declaration
 from verifyctl.errors import ErrorCode, VerifyctlError
 from verifyctl.hardgit import RepoGit
 from verifyctl.yamlio import YamlError, parse_mapping, read_regular
-
-FILE_NAME = ".verifyctl.yaml"
 
 
 class Source(StrEnum):
@@ -53,7 +51,9 @@ def _invalid(message: str) -> VerifyctlError:
     return VerifyctlError(ErrorCode.INVALID_DECLARATION, message)
 
 
-def _exists(file: str) -> bool:
+def committed_exists(root: str) -> bool:
+    """Whether ``lstat`` finds anything of the committed file's name at the tree root."""
+    file = os.path.join(root, FILE_NAME)
     try:
         os.lstat(file)
     except FileNotFoundError:
@@ -68,7 +68,7 @@ def decide(root: str, config: Config, repo_id: str | None) -> Decision:
     entry = config.repo(repo_id)
     if entry.declaration is not None:
         return Decision(Source.USER_CONFIG)
-    if not _exists(os.path.join(root, FILE_NAME)):
+    if not committed_exists(root):
         return Decision(Source.NONE, NotDeclared.NO_DECLARATION)
     if not entry.enabled:
         return Decision(Source.NONE, NotDeclared.NOT_ENABLED)
@@ -108,7 +108,6 @@ def _check_dirs(declared: Declaration, root: str, where: str) -> None:
 
 def read_committed(root: str) -> tuple[Declaration, dict[str, Any]]:
     """Parse and check the committed file, enabled or not. ``run`` goes through ``load``."""
-    # TODO(#8): ``validate`` also checks a committed file that is not used.
     file = os.path.join(root, FILE_NAME)
     try:
         if not stat.S_ISREG(os.lstat(file).st_mode):

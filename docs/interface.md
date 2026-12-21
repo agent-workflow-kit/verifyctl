@@ -250,18 +250,34 @@ with SIGTERM, never SIGKILL ([Locking](#locking)).
 
 `verifyctl validate` checks the user config and, when the current directory or `--tree` is in a
 working tree, the declaration that would apply to it, and also a committed file that is not
-used. It is offline, read-only and runs no declared command. It exits 0 when everything parses
-(warnings allowed) and 2 otherwise. Schema: [`schemas/cli/validate.json`](../schemas/cli/validate.json).
+used. It is offline, read-only and runs no declared command. It exits 2 for an invalid
+config or declaration; other errors exit as in [Errors](#errors). A directory in no working tree (also a bare repository or the
+inside of a git dir) has only the config checked: `repo` is null, `source` is `none` and no
+`clone` is resolved. A `.git` that is [refused](#working-tree) is an error, not skipped. Schema: [`schemas/cli/validate.json`](../schemas/cli/validate.json).
 
 Warning codes: `not_enabled`, `file_unused` (a user-config declaration wins), `no_repo_id`,
 `clone_missing`, `remote_entry_shadowed`, `path_missing`, `tier_missing`, `dependency_cycle`,
 `mask_value_short`, and `filters_blanked` (the root `.gitattributes` names a `filter=`, or the
 repository config defines a `filter.<name>`; see [Changed files](#changed-files)).
 
+- `path_missing`, `tier_missing` and `dependency_cycle` are reported for every declaration that
+  was checked, also an unused committed file; the message starts with where it came from.
+- `tier_missing`, for each tier: a package does not declare it, or, with no packages, it is not
+  declared.
+- `path_missing`: a symlink in the path that leads out of the working tree is not followed, so the
+  path counts as missing; the last component is not followed either.
+- `dependency_cycle` names every package of one cycle.
+- `remote_entry_shadowed`: the repo id is a `local/` one and `repos:` also has an entry for the id
+  of `origin`.
+- `mask_value_short`: a variable named in `mask_env` is set and its value is not empty and has
+  fewer than 8 characters. The message names the variable only.
+- `filters_blanked` is also given when the root `.gitattributes` cannot be read or is over 1 MiB.
+
 ### show-declaration
 
 `verifyctl show-declaration` prints the repo id, the source (`user_config`, `committed` or
-`none`) and the effective declaration with defaults filled in. It runs no declared command and
+`none`) and the effective declaration with defaults filled in: every step has `name`, `dir` and `timeout`
+(in seconds) and every package `depends_on`; a missing tier stays missing. It runs no declared command and
 does not print a committed file of a repository that is not enabled. It exits 0 with a
 declaration and 10 without one; in both cases the JSON result is printed.
 Schema: [`schemas/cli/show-declaration.json`](../schemas/cli/show-declaration.json).
@@ -465,21 +481,29 @@ With `--scope auto`:
 
 1. If there is no changed file, nothing is selected (`no_changes`).
 2. A package is **matched** when a changed file is at or below one of its `paths`.
-3. If any changed file matches no package, every package is selected.
+3. If any changed file matches no package, every package is selected. So it is when the root
+   `.verifyctl.yaml` (in any ASCII letter case) changed, even if a package lists it, and whatever
+   the declaration's source.
 4. Otherwise the matched packages are selected, and every package that depends on a selected
-   one, directly or indirectly.
+   one, directly or indirectly. A package with a path strictly below a changed entry (a
+   submodule, symlink or nested repository listed as one entry) counts as matched too, but does
+   not make that entry match a package for step 3.
 5. The repo-wide (top-level) steps are selected whenever anything changed.
 
 `--scope all` selects the repo-wide steps and every package, whatever changed. Naming packages
-selects exactly those: no dependents, no dependencies, no repo-wide steps, whatever changed.
+selects exactly those: no dependents, no dependencies, no repo-wide steps, whatever changed. A
+value given twice counts once.
 
 The `auto` selection is always computed, so a narrower request is visible: `scope.uncovered`
 lists the packages `auto` would have selected that this run did not select, and
 `scope.uncovered_repo_wide` is true when `auto` would have selected the repo-wide steps and this
-run did not. Neither changes `result`. A caller that names packages checks both.
+run did not. It is false when no repo-wide list is declared for the tier, since there is then
+nothing to leave out (an empty list is declared). Neither changes `result`. A caller that names
+packages checks both. `scope.uncovered` and `missing` are both listed in run order.
 
-Order: repo-wide steps first, then packages with every package after those it depends on
-(packages in one cycle, and otherwise unrelated ones, by name). Steps keep their declared order.
+Order: repo-wide steps first, then packages with every package after those it depends on.
+Unrelated packages go by name. The packages of one dependency cycle run together, by name, and
+the cycle takes its place by its first name. Steps keep their declared order.
 
 A repository that has its own affected-package tool can declare a repo-wide step that calls it
 with [`VERIFYCTL_BASE`](#step-environment) and no packages.
@@ -522,7 +546,8 @@ verified nothing. The human message says so (`no changed files since HEAD; pass 
 
 **Coverage.** `scope.coverage` is `all` when every step list declared for the tier, repo-wide
 and of every package, was selected and run, and every package declares the tier. Otherwise it is
-`partial`. An `auto` run can therefore have coverage `all`.
+`partial`. It is also `partial` for `no_changes`, and when nothing selected declares the tier. An
+`auto` run can therefore have coverage `all`.
 
 **Tree changes during a run.** `changed_during_run` is true when, after the last step, `HEAD`
 differs from the start, or a tree that started clean has a staged or unstaged change to a tracked

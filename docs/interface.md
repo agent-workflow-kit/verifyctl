@@ -824,7 +824,9 @@ While a step runs, the lock file records the run id and the step: its session id
 process group id), the start time of its first process and the boot id. The entry is cleared once
 the step's processes have been stopped, and only if it is still that step's. If a step ends with
 processes that could not be stopped, its entry stays, no further step runs (the rest are
-`not_run`, the step is `error`) and the next run is refused `stale_step` while they last. If the
+`not_run`), the step ends with the error `processes of the step could not be stopped` (a step
+that would be `pass` becomes `error`; `fail`, `timeout` and `interrupted` stay as they are) and
+the next run is refused `stale_step` while they last. If the
 entry cannot be written, the step is stopped and the run is `internal`, leaving an `incomplete`
 record. A run that gets the lock and finds an entry checks whether that group
 is **verifiably still the same**: the same boot, and either a live process with that id and that

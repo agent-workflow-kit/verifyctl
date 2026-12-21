@@ -284,7 +284,7 @@ def test_a_hung_step_and_its_children_are_gone_after_the_timeout(
     document = json.loads(child.stdout.read())
     assert [step["status"] for step in document["steps"]] == ["timeout"]
     assert_all_gone(found)
-    assert (pids / "term-seen").exists()  # TERM was delivered to the handler (not proof of order before KILL)
+    assert (pids / "term-seen").exists()  # TERM reached the handler (no proof of order)
 
 
 @needs_proc

@@ -17,3 +17,10 @@ def test_a_reason_goes_with_refused_only() -> None:
         VerifyctlError(ErrorCode.REFUSED, "no reason")
     with pytest.raises(ValueError):
         VerifyctlError(ErrorCode.USAGE, "m", RefusalReason.BUSY)
+
+
+def test_the_envelope_is_valid_without_lone_surrogates() -> None:
+    error = VerifyctlError(ErrorCode.NOT_FOUND, "no file \udcff")
+    document = error.envelope()
+    schema_util.assert_valid("cli/error", document)
+    assert document["error"]["message"] == "no file \ufffd"

@@ -278,6 +278,11 @@ expired runs when it finishes. Schema: [`schemas/cli/prune.json`](../schemas/cli
 
 `--dry-run` exists on `run` and `prune`. There is no `--yes` (nothing asks for confirmation).
 
+The global flags other than `--version` work before and after the command; `--version` only
+before it. A usage error: a flag name cut short; an empty value; a flag that takes one value
+given twice (`--scope` is the only one to repeat); `--verbose` with `--quiet`; a `--config`
+that is a directory. An argument that is not understood is never ignored.
+
 ## Working tree
 
 `verifyctl` does not let git discover a repository. It walks up from the current directory (or
@@ -462,6 +467,8 @@ stdout ([`schemas/cli/error.json`](../schemas/cli/error.json)):
 ```json
 {"error": {"code": "refused", "reason": "busy", "message": "another run holds this tree"}}
 ```
+
+A command that cannot write its output (a closed pipe, a full disk) exits 1.
 
 A `fail` or `not_declared` outcome is a result, not an error: the result object is printed, with
 no envelope.

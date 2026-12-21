@@ -2,7 +2,22 @@
 
 from __future__ import annotations
 
-from enum import StrEnum
+import re
+from enum import IntEnum, StrEnum
+from typing import Any
+
+
+class ExitCode(IntEnum):
+    """interface.md, Exit codes."""
+
+    OK = 0
+    INTERNAL = 1
+    USAGE = 2
+    NOT_FOUND = 10  # also run: nothing declared
+    FAIL = 12
+    REFUSED = 20
+    NO_CHANGES = 22
+    TIER_MISSING = 23
 
 
 class ErrorCode(StrEnum):
@@ -24,10 +39,26 @@ class RefusalReason(StrEnum):
     UNTRUSTED_TREE = "untrusted_tree"
 
 
+_EXIT_CODES = {
+    ErrorCode.USAGE: ExitCode.USAGE,
+    ErrorCode.INVALID_CONFIG: ExitCode.USAGE,
+    ErrorCode.INVALID_DECLARATION: ExitCode.USAGE,
+    ErrorCode.BAD_BASE: ExitCode.USAGE,
+    ErrorCode.NOT_A_WORK_TREE: ExitCode.USAGE,
+    ErrorCode.NOT_FOUND: ExitCode.NOT_FOUND,
+    ErrorCode.INTERRUPTED: ExitCode.FAIL,
+    ErrorCode.REFUSED: ExitCode.REFUSED,
+    ErrorCode.GIT_UNAVAILABLE: ExitCode.INTERNAL,
+    ErrorCode.INTERNAL: ExitCode.INTERNAL,
+}
+
+# A non-UTF-8 byte of an argument or file name arrives as a lone surrogate, which is not
+# valid in JSON text.
+_SURROGATE = re.compile("[\ud800-\udfff]")
+
+
 class VerifyctlError(Exception):
     """A command that has no result. ``reason`` is given exactly when ``code`` is ``refused``."""
-
-    # TODO(#4): the exit code of each code and the JSON error envelope.
 
     def __init__(self, code: ErrorCode, message: str, reason: RefusalReason | None = None) -> None:
         if (code is ErrorCode.REFUSED) != (reason is not None):
@@ -36,3 +67,15 @@ class VerifyctlError(Exception):
         self.code = code
         self.message = message
         self.reason = reason
+
+    @property
+    def exit_code(self) -> ExitCode:
+        return _EXIT_CODES[self.code]
+
+    def envelope(self) -> dict[str, Any]:
+        """The document of schemas/cli/error.json."""
+        error = {"code": self.code.value}
+        if self.reason is not None:
+            error["reason"] = self.reason.value
+        error["message"] = _SURROGATE.sub("\ufffd", self.message)
+        return {"error": error}

@@ -20,6 +20,8 @@ GOLDEN_DIR = Path(__file__).resolve().parent / "golden"
 SHAPES: dict[str, str] = {
     "error-usage": "cli/error",
     "error-refused": "cli/error",
+    "error-not-implemented": "cli/error",
+    "error-interrupted": "cli/error",
 }
 
 

@@ -1,0 +1,19 @@
+# ~/.config/verifyctl/config.yaml
+repos:
+  # Allow the committed .verifyctl.yaml of this repo to run.
+  github.com/example/shop:
+    enabled: true
+  # A declaration kept in user config wins over a committed file and needs no enable.
+  github.com/example/legacy:
+    declaration:
+      version: 1
+      lite:
+        - run: [make, lint]
+      full:
+        - run: [make, test]
+    step_timeout:
+      full: 45m
+  # A repo with no remote: name it and point at its checkout.
+  local/notes:
+    clone: ~/src/notes
+    enabled: true

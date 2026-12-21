@@ -1,0 +1,51 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "verifyctl/cli/prune.json",
+  "title": "verifyctl prune",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "dry_run",
+    "removed",
+    "kept"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": 1
+    },
+    "dry_run": {
+      "type": "boolean"
+    },
+    "removed": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "run_id",
+          "repo"
+        ],
+        "properties": {
+          "run_id": {
+            "$ref": "../defs.json#/$defs/run_id"
+          },
+          "repo": {
+            "anyOf": [
+              {
+                "$ref": "../defs.json#/$defs/repo_id"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      }
+    },
+    "kept": {
+      "type": "integer",
+      "minimum": 0
+    }
+  }
+}

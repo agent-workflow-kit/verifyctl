@@ -1,0 +1,325 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "verifyctl/cli/run.json",
+  "title": "verifyctl run result (also record.json)",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "tier",
+    "repo",
+    "tree",
+    "commit",
+    "base",
+    "dirty",
+    "changed_count",
+    "scope",
+    "packages",
+    "missing",
+    "declaration",
+    "run_id",
+    "result",
+    "reason",
+    "changed_during_run",
+    "started",
+    "finished",
+    "duration_s",
+    "steps"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": 1
+    },
+    "tier": {
+      "$ref": "../defs.json#/$defs/tier"
+    },
+    "repo": {
+      "anyOf": [
+        {
+          "$ref": "../defs.json#/$defs/repo_id"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "tree": {
+      "type": "string"
+    },
+    "commit": {
+      "anyOf": [
+        {
+          "$ref": "../defs.json#/$defs/sha"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "base": {
+      "anyOf": [
+        {
+          "$ref": "../defs.json#/$defs/base"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "dirty": {
+      "anyOf": [
+        {
+          "type": "boolean"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "changed_count": {
+      "anyOf": [
+        {
+          "type": "integer",
+          "minimum": 0
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "scope": {
+      "anyOf": [
+        {
+          "$ref": "../defs.json#/$defs/scope"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "packages": {
+      "type": "array",
+      "items": {
+        "$ref": "../defs.json#/$defs/name"
+      },
+      "x-untrusted": true
+    },
+    "missing": {
+      "type": "array",
+      "items": {
+        "$ref": "../defs.json#/$defs/name"
+      },
+      "x-untrusted": true
+    },
+    "declaration": {
+      "$ref": "../defs.json#/$defs/declaration_info"
+    },
+    "run_id": {
+      "$ref": "../defs.json#/$defs/run_id"
+    },
+    "result": {
+      "$ref": "../defs.json#/$defs/result"
+    },
+    "reason": {
+      "anyOf": [
+        {
+          "$ref": "../defs.json#/$defs/reason"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "changed_during_run": {
+      "type": "boolean"
+    },
+    "started": {
+      "$ref": "../defs.json#/$defs/time"
+    },
+    "finished": {
+      "anyOf": [
+        {
+          "$ref": "../defs.json#/$defs/time"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "duration_s": {
+      "anyOf": [
+        {
+          "type": "number",
+          "minimum": 0
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "steps": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "package",
+          "name",
+          "argv",
+          "status",
+          "exit_code",
+          "signal",
+          "duration_s",
+          "log",
+          "truncated"
+        ],
+        "properties": {
+          "package": {
+            "anyOf": [
+              {
+                "$ref": "../defs.json#/$defs/name"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "name": {
+            "$ref": "../defs.json#/$defs/name",
+            "x-untrusted": true
+          },
+          "argv": {
+            "$ref": "../defs.json#/$defs/argv"
+          },
+          "status": {
+            "enum": [
+              "pass",
+              "fail",
+              "timeout",
+              "error",
+              "interrupted",
+              "not_run"
+            ]
+          },
+          "exit_code": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "signal": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "duration_s": {
+            "anyOf": [
+              {
+                "type": "number",
+                "minimum": 0
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "log": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "truncated": {
+            "type": "boolean"
+          }
+        }
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "result": {
+            "const": "pass"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "reason": {
+            "type": "null"
+          },
+          "missing": {
+            "maxItems": 0
+          },
+          "steps": {
+            "minItems": 1,
+            "items": {
+              "properties": {
+                "status": {
+                  "const": "pass"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "result": {
+            "const": "fail"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "reason": {
+            "enum": [
+              "step_failed",
+              "interrupted",
+              "incomplete"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "result": {
+            "const": "not_declared"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "reason": {
+            "enum": [
+              "no_declaration",
+              "not_enabled",
+              "no_changes",
+              "tier_missing",
+              "no_steps"
+            ]
+          }
+        }
+      }
+    }
+  ]
+}

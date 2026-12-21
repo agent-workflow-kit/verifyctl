@@ -1,0 +1,60 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "verifyctl/cli/show-declaration.json",
+  "title": "verifyctl show-declaration",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "repo",
+    "tree",
+    "source",
+    "reason",
+    "declaration"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": 1
+    },
+    "repo": {
+      "anyOf": [
+        {
+          "$ref": "../defs.json#/$defs/repo_id"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "tree": {
+      "type": "string"
+    },
+    "source": {
+      "$ref": "../defs.json#/$defs/source"
+    },
+    "reason": {
+      "anyOf": [
+        {
+          "enum": [
+            "no_declaration",
+            "not_enabled"
+          ]
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "declaration": {
+      "anyOf": [
+        {
+          "$ref": "../declaration.json",
+          "x-untrusted": true
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  }
+}

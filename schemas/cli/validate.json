@@ -1,0 +1,65 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "verifyctl/cli/validate.json",
+  "title": "verifyctl validate",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "valid",
+    "repo",
+    "source",
+    "warnings"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": 1
+    },
+    "valid": {
+      "const": true
+    },
+    "repo": {
+      "anyOf": [
+        {
+          "$ref": "../defs.json#/$defs/repo_id"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "source": {
+      "$ref": "../defs.json#/$defs/source"
+    },
+    "warnings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "code",
+          "message"
+        ],
+        "properties": {
+          "code": {
+            "enum": [
+              "not_enabled",
+              "file_unused",
+              "no_repo_id",
+              "clone_missing",
+              "path_missing",
+              "tier_missing",
+              "dependency_cycle",
+              "command_not_found",
+              "mask_value_short"
+            ]
+          },
+          "message": {
+            "type": "string",
+            "x-untrusted": true
+          }
+        }
+      }
+    }
+  }
+}

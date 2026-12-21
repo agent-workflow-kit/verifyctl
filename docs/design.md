@@ -210,7 +210,7 @@ step first and then signal the group, accepting a theoretical pid reuse; the mac
   unless only its main thread has exited. Without `/proc` (macOS, #18) it cannot be told, so
   every stop takes the whole grace and reaches the first group only.
 - Modules: `tree` (locate the working tree and repo id), `hardgit`, `changes`, `declaration`
-  (opt-in, loading), `select`, `runner`, `logs`, `records`, `lock`, `config`, `cli`, with
+  (opt-in, loading), `describe` (`validate` and `show-declaration`), `select`, `runner`, `logs`, `records`, `lock`, `config`, `cli`, with
   `declschema` (the shape of a declaration), `duration` and `yamlio` (strict YAML) as helpers of
   `config` and `declaration`, and `statedir` (private state directories) for those that keep
   files.

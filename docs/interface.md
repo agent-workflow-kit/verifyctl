@@ -250,18 +250,34 @@ with SIGTERM, never SIGKILL ([Locking](#locking)).
 
 `verifyctl validate` checks the user config and, when the current directory or `--tree` is in a
 working tree, the declaration that would apply to it, and also a committed file that is not
-used. It is offline, read-only and runs no declared command. It exits 0 when everything parses
-(warnings allowed) and 2 otherwise. Schema: [`schemas/cli/validate.json`](../schemas/cli/validate.json).
+used. It is offline, read-only and runs no declared command. It exits 2 for an invalid
+config or declaration; other errors exit as in [Errors](#errors). A directory in no working tree (also a bare repository or the
+inside of a git dir) has only the config checked: `repo` is null, `source` is `none` and no
+`clone` is resolved. A `.git` that is [refused](#working-tree) is an error, not skipped. Schema: [`schemas/cli/validate.json`](../schemas/cli/validate.json).
 
 Warning codes: `not_enabled`, `file_unused` (a user-config declaration wins), `no_repo_id`,
 `clone_missing`, `remote_entry_shadowed`, `path_missing`, `tier_missing`, `dependency_cycle`,
 `mask_value_short`, and `filters_blanked` (the root `.gitattributes` names a `filter=`, or the
 repository config defines a `filter.<name>`; see [Changed files](#changed-files)).
 
+- `path_missing`, `tier_missing` and `dependency_cycle` are reported for every declaration that
+  was checked, also an unused committed file; the message starts with where it came from.
+- `tier_missing`, for each tier: a package does not declare it, or, with no packages, it is not
+  declared.
+- `path_missing`: a symlink in the path that leads out of the working tree is not followed, so the
+  path counts as missing; the last component is not followed either.
+- `dependency_cycle` names every package of one cycle.
+- `remote_entry_shadowed`: the repo id is a `local/` one and `repos:` also has an entry for the id
+  of `origin`.
+- `mask_value_short`: a variable named in `mask_env` is set and its value is not empty and has
+  fewer than 8 characters. The message names the variable only.
+- `filters_blanked` is also given when the root `.gitattributes` cannot be read or is over 1 MiB.
+
 ### show-declaration
 
 `verifyctl show-declaration` prints the repo id, the source (`user_config`, `committed` or
-`none`) and the effective declaration with defaults filled in. It runs no declared command and
+`none`) and the effective declaration with defaults filled in: every step has `name`, `dir` and `timeout`
+(in seconds) and every package `depends_on`; a missing tier stays missing. It runs no declared command and
 does not print a committed file of a repository that is not enabled. It exits 0 with a
 declaration and 10 without one; in both cases the JSON result is printed.
 Schema: [`schemas/cli/show-declaration.json`](../schemas/cli/show-declaration.json).

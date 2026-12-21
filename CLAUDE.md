@@ -32,7 +32,8 @@ it on Python 3.12 and 3.13; `uv sync --python 3.12` switches the local environme
 | `declaration`, `declschema` | opt-in and loading of `.verifyctl.yaml`, its shape |
 | `describe` | `validate` and `show-declaration` |
 | `statedir`, `logs` | private state directories, one step's cleaned and masked log |
-| `records`, `lock` | not written yet |
+| `records`, `recordschema` | run directories, `record.json`, `log.jsonl`, `prune`, `--output` |
+| `lock` | not written yet |
 
 ## Tests
 

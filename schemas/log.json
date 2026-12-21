@@ -78,6 +78,7 @@
           "minimum": 0
         },
         "failed": {
+          "description": "Steps that are fail, timeout, error or interrupted, not not_run.",
           "type": "integer",
           "minimum": 0
         },

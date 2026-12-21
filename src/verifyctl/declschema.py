@@ -53,7 +53,6 @@ class Package:
     full: tuple[Step, ...] | None = None
 
 
-# TODO(#9): ``select`` picks packages and orders steps from this model.
 @dataclass(frozen=True)
 class Declaration:
     lite: tuple[Step, ...] | None = None  # repo-wide

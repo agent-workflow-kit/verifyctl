@@ -423,12 +423,15 @@ With `--scope auto`:
 5. The repo-wide (top-level) steps are selected whenever anything changed.
 
 `--scope all` selects the repo-wide steps and every package, whatever changed. Naming packages
-selects exactly those: no dependents, no dependencies, no repo-wide steps, whatever changed.
+selects exactly those: no dependents, no dependencies, no repo-wide steps, whatever changed. A
+value given twice counts once.
 
 The `auto` selection is always computed, so a narrower request is visible: `scope.uncovered`
 lists the packages `auto` would have selected that this run did not select, and
 `scope.uncovered_repo_wide` is true when `auto` would have selected the repo-wide steps and this
-run did not. Neither changes `result`. A caller that names packages checks both.
+run did not. It is false when no repo-wide list is declared for the tier, since there is then
+nothing to leave out (an empty list is declared). Neither changes `result`. A caller that names
+packages checks both.
 
 Order: repo-wide steps first, then packages with every package after those it depends on
 (packages in one cycle, and otherwise unrelated ones, by name). Steps keep their declared order.
@@ -474,7 +477,8 @@ verified nothing. The human message says so (`no changed files since HEAD; pass 
 
 **Coverage.** `scope.coverage` is `all` when every step list declared for the tier, repo-wide
 and of every package, was selected and run, and every package declares the tier. Otherwise it is
-`partial`. An `auto` run can therefore have coverage `all`.
+`partial`. It is also `partial` for `no_changes`, and when nothing selected declares the tier. An
+`auto` run can therefore have coverage `all`.
 
 **Tree changes during a run.** `changed_during_run` is true when, after the last step, `HEAD`
 differs from the start, or a tree that started clean has a staged or unstaged change to a tracked

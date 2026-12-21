@@ -136,7 +136,7 @@ def test_the_markers_are_armed(tmp_path: Path, markers: Markers) -> None:
     assert "diff-command" in markers.ran()
 
 
-# TODO(#17): the live-marked hostile-repository regression test is that issue's scope.
+# The live-marked counterpart, through the real command line, is tests/live/test_live.py.
 def test_nothing_the_repository_names_runs(tmp_path: Path, markers: Markers) -> None:
     repo, first = hostile_repo(tmp_path / "repo", markers)
     before = index_of(repo)

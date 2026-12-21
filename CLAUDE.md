@@ -51,7 +51,8 @@ it on Python 3.12 and 3.13; `uv sync --python 3.12` switches the local environme
 - Start processes in tests through the gateway (or `tests/git_util.py`), so they are recorded.
 - Fakes (`tests/fake_gateway.py`) are passed in; nothing patches `subprocess`.
 - Golden output: `tests/golden.py`. Schema checks: `tests/schema_util.py`.
-- Tests marked `live` need something real and are not part of `make verify` or CI.
+- Tests marked `live` need something real and are not part of `make verify` or CI. Run them
+  with `make live`; see `docs/live-checklist.md`.
 
 ## Rules
 

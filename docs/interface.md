@@ -303,7 +303,9 @@ interrupted, partial or dirty run is never reported. `last` checks the `repo` st
 record. With none, or with no repo id, the exit is 10 (`not_found`). Passes older than
 `retention` may have been pruned. In a shallow clone only a pass at `HEAD` is known to be on the
 branch. Without the filter the commit may not exist in the current clone. In the JSON,
-`any_branch` is true when the ancestry filter was not applied. Schema:
+`any_branch` is true when the ancestry filter was not applied. Without `--json` the output is one
+line, `<commit> <tier> <finished> <run_id>`. "Newest" means the latest `started`, ties broken by
+the larger run id (the order `prune` uses). Schema:
 [`schemas/cli/last.json`](../schemas/cli/last.json).
 
 ### prune

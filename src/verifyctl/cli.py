@@ -13,11 +13,12 @@ from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, NoReturn, TextIO
 
-from verifyctl import __version__, describe, records, run
+from verifyctl import __version__, describe, records, run, tree
 from verifyctl.config import load_config
 from verifyctl.duration import parse_duration
 from verifyctl.errors import ErrorCode, ExitCode, VerifyctlError
-from verifyctl.gateway import SystemClock, signal_handlers
+from verifyctl.gateway import SubprocessGateway, SystemClock, signal_handlers
+from verifyctl.hardgit import HardGit, RepoGit
 from verifyctl.output import printable, render_json
 from verifyctl.statedir import state_root
 
@@ -70,6 +71,45 @@ def _prune(args: argparse.Namespace) -> Result:
     return Result(payload, "\n".join(lines), ExitCode.OK, tuple(warnings))
 
 
+def _ancestor_of_head(at: RepoGit) -> Callable[[str], bool]:
+    head = at.head()
+
+    def on_branch(commit: str) -> bool:
+        # HEAD itself needs no git call; a commit this clone lacks is simply not an ancestor.
+        return head is not None and (commit == head or at.is_ancestor(commit, head))
+
+    return on_branch
+
+
+def _last(args: argparse.Namespace) -> Result:
+    config = load_config(args.config)
+    on_branch: Callable[[str], bool] | None = None
+    if args.repo is not None:
+        repo = args.repo  # no working tree needed, and no ancestry filter
+    else:
+        git = HardGit.find(SubprocessGateway(), os.environ, config.git_bin)
+        found = tree.locate(args.tree or ".", git)
+        repo = tree.repo_id(found, git, config)
+        if repo is None:
+            raise VerifyctlError(ErrorCode.NOT_FOUND, "this working tree has no repo id")
+        if not args.any_branch:
+            on_branch = _ancestor_of_head(found.git(git))
+    record = records.find_last(state_root(), repo, args.tier, on_branch=on_branch)
+    if record is None:
+        raise VerifyctlError(ErrorCode.NOT_FOUND, f"no clean pass of tier {args.tier} for {repo}")
+    payload = {
+        "schema_version": 1,
+        **{k: record[k] for k in ("repo", "tier", "run_id", "commit", "started", "finished")},
+        "coverage": "all",
+        "dirty": False,
+        "tree": record["tree"],
+        "any_branch": on_branch is None,
+        "declaration": record["declaration"],
+    }
+    human = f"{record['commit']} {record['tier']} {record['finished']} {record['run_id']}"
+    return Result(payload, human, ExitCode.OK)
+
+
 def _not_implemented(command: str) -> Handler:
     def handler(args: argparse.Namespace) -> Result:
         raise VerifyctlError(ErrorCode.INTERNAL, f"`{command}` is not implemented yet")
@@ -99,8 +139,7 @@ HANDLERS: dict[str, Handler] = {
     "run": _run_command,
     "validate": _validate,
     "show-declaration": _show_declaration,
-    # TODO(#15): last.
-    "last": _not_implemented("last"),
+    "last": _last,
     "prune": _prune,
 }
 

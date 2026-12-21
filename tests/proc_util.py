@@ -1,31 +1,62 @@
 """Record every process a test starts and kill exactly those on teardown; never by pattern.
 
 A direct child is killed through its own handle, which refuses once it was reaped. Any other
-process (a member of a recorded child's session, or a pid a script reported) is signalled only
-through a pidfd, or after its ``/proc`` start time still matches the recorded one.
+process (a member of a recorded child's session, a pid a script reported, or an orphan adopted
+by pytest) is signalled only through a pidfd, or after its ``/proc`` start time still matches the
+recorded one. ``Tracker`` says what is detected.
 """
 
 from __future__ import annotations
 
+import ctypes
 import os
 import signal
 import time
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 
 import pytest
 
 from verifyctl.gateway import Child, ChildSpec, SubprocessGateway
 
+HAS_PROC = os.path.isfile("/proc/self/stat")
+_PR_SET_CHILD_SUBREAPER = 36
+_PASSES = 20  # bound on every rescan loop
 
-def proc_stat(pid: int) -> tuple[str, int, int] | None:
-    """``(state, session id, start time)`` from ``/proc``, or ``None``."""
+
+def _become_subreaper() -> bool:
+    """Make orphaned descendants children of this process (Linux; tests only)."""
+    try:
+        prctl = ctypes.CDLL(None, use_errno=True).prctl
+    except (OSError, AttributeError):
+        return False
+    return prctl(_PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) == 0
+
+
+# TODO(#18): without /proc and prctl (macOS) only direct children are recorded.
+SUBREAPER = HAS_PROC and _become_subreaper()
+needs_proc = pytest.mark.skipif(not HAS_PROC, reason="needs /proc (macOS: #18)")
+needs_waitid = pytest.mark.skipif(not hasattr(os, "waitid"), reason="needs os.waitid (#18)")
+needs_subreaper = pytest.mark.skipif(not SUBREAPER, reason="needs prctl child subreaper (#18)")
+
+
+def proc_stat(pid: int) -> tuple[str, int, int, int] | None:
+    """``(state, session id, start time, parent pid)`` from ``/proc``, or ``None``."""
     try:
         with open(f"/proc/{pid}/stat", "rb") as f:
             data = f.read()
     except OSError:
         return None
     rest = data[data.rindex(b")") + 2 :].split()
-    return rest[0].decode(), int(rest[3]), int(rest[19])
+    return rest[0].decode(), int(rest[3]), int(rest[19]), int(rest[1])
+
+
+def _processes() -> Iterator[tuple[int, tuple[str, int, int, int]]]:
+    for name in os.listdir("/proc") if HAS_PROC else []:
+        if name.isdigit():
+            stat = proc_stat(int(name))
+            if stat is not None:
+                yield int(name), stat
 
 
 def alive(pid: int, start: int) -> bool:
@@ -49,8 +80,16 @@ class _Pid:
         except ProcessLookupError:
             pass
 
+    def close(self) -> None:
+        if self.pidfd is not None:
+            os.close(self.pidfd)
+            self.pidfd = None
 
-def _record(pid: int) -> _Pid | None:
+
+def _record(
+    pid: int, start: int, *, session: int | None = None, parent: int | None = None
+) -> _Pid | None:
+    """A handle on ``pid``, only while it is still the process that was looked at."""
     pidfd = None
     if hasattr(os, "pidfd_open"):
         try:
@@ -58,26 +97,78 @@ def _record(pid: int) -> _Pid | None:
         except OSError:
             pass
     stat = proc_stat(pid)  # after the pidfd, so both name the same process
-    if stat is None:
+    if (
+        stat is None
+        or stat[2] != start
+        or (session is not None and stat[1] != session)
+        or (parent is not None and stat[3] != parent)
+    ):
         if pidfd is not None:
             os.close(pidfd)
         return None
-    return _Pid(pid, stat[2], pidfd)
+    return _Pid(pid, start, pidfd)
+
+
+def _wait_dead(items: list[_Pid]) -> None:
+    deadline = time.monotonic() + 5
+    for item in items:
+        while alive(item.pid, item.start) and time.monotonic() < deadline:
+            time.sleep(0.01)
+
+
+def _ancestors() -> set[int]:
+    found: set[int] = set()
+    stat = proc_stat(os.getpid())
+    while stat is not None and stat[3] > 0 and stat[3] not in found:
+        found.add(stat[3])
+        stat = proc_stat(stat[3])
+    return found
 
 
 @dataclass
 class Tracker:
+    """What teardown detects, kills and reports as a leak:
+
+    - every child started through the real gateway that still runs;
+    - with ``/proc``: what is left in the session of a ``new_session`` child, and every pid a
+      test recorded with ``track_pid``;
+    - with ``/proc`` and ``prctl`` (``sweep``): every other live descendant of pytest, including
+      one of a child without its own session and one that called ``setsid``, because pytest
+      adopts orphans. Anything that is then a child of pytest counts, so a process meant to
+      outlive one test must not be started by a wider-scoped fixture.
+
+    Without them (macOS, #18) only direct children are detected.
+    """
+
     children: list[tuple[Child, int | None]] = field(default_factory=list)  # with start time
     pids: list[_Pid] = field(default_factory=list)
     survivors: set[int] = field(default_factory=set)
+    sweep: bool = SUBREAPER
+    # Direct children, whose exit status belongs to their own handle.
+    direct: set[tuple[int, int]] = field(default_factory=set)
 
     def track_child(self, child: Child) -> None:
         stat = proc_stat(child.pid)
         self.children.append((child, None if stat is None else stat[2]))
+        if stat is not None:
+            self.direct.add((child.pid, stat[2]))
 
     def track_pid(self, pid: int) -> None:
-        """Record a descendant while it runs, for example one whose pid a script wrote down."""
-        item = _record(pid)
+        """Record a descendant while it runs, for example one whose pid a script wrote down.
+
+        ``ValueError`` for a process the test cannot have started: it would be killed.
+        """
+        if pid <= 1 or pid == os.getpid():
+            raise ValueError(f"refusing to track pid {pid}")
+        if not HAS_PROC:
+            raise RuntimeError("track_pid needs /proc; skip this test without it (#18)")
+        stat, own = proc_stat(pid), proc_stat(os.getpid())
+        if stat is None:
+            return  # already gone
+        assert own is not None
+        if pid in _ancestors() or stat[2] < own[2]:
+            raise ValueError(f"refusing to track pid {pid}: not started by this test run")
+        item = _record(pid, stat[2])
         if item is not None:
             self.pids.append(item)
 
@@ -85,26 +176,77 @@ class Tracker:
         """A recorded process that is meant to outlive the test body (still killed)."""
         self.survivors.add(pid)
 
-    def _session_members(self, leader: int, start: int) -> list[int]:
+    def _session_members(self, leader: int, start: int) -> list[tuple[int, int]]:
+        """``(pid, start time)`` of the live processes in the session ``leader`` started."""
         stat = proc_stat(leader)
         if stat is not None and stat[2] != start:
             return []  # the leader's pid was reused: the session is not ours
-        members = []
-        for name in os.listdir("/proc") if os.path.isdir("/proc") else []:
-            if name.isdigit() and int(name) != leader:
-                other = proc_stat(int(name))
-                if other is not None and other[1] == leader and other[2] >= start:
-                    members.append(int(name))
-        return members
+        return [
+            (pid, other[2])
+            for pid, other in _processes()
+            if pid != leader and other[0] != "Z" and other[1] == leader and other[2] >= start
+        ]
+
+    def _end_session(self, child: Child, start: int) -> list[int]:
+        """Kill the leader without reaping it, then its session until a scan finds nothing."""
+        leaked: list[int] = []
+        if alive(child.pid, start):
+            leaked.append(child.pid)
+            child.kill()
+            deadline = time.monotonic() + 5
+            while alive(child.pid, start) and time.monotonic() < deadline:
+                time.sleep(0.01)
+        for _ in range(_PASSES):
+            found = [
+                item
+                for pid, began in self._session_members(child.pid, start)
+                if (item := _record(pid, began, session=child.pid)) is not None
+            ]
+            if not found:
+                break
+            for item in found:
+                leaked.append(item.pid)
+                item.kill()
+            _wait_dead(found)
+            self.pids.extend(found)
+        if child.poll() is None:
+            child.wait(5)
+        return leaked
+
+    def _sweep(self) -> list[int]:
+        """Kill the live children of pytest, and reap the orphans it adopted."""
+        leaked: list[int] = []
+        me = os.getpid()
+        for _ in range(_PASSES):
+            found = False
+            for pid, (state, _sid, start, parent) in list(_processes()):
+                if parent != me:
+                    continue
+                if state != "Z":
+                    item = _record(pid, start, parent=me)
+                    if item is None:
+                        continue
+                    found = True
+                    leaked.append(pid)
+                    item.kill()
+                    _wait_dead([item])
+                    item.close()
+                if (pid, start) not in self.direct:
+                    try:
+                        os.waitpid(pid, os.WNOHANG)
+                    except ChildProcessError:
+                        pass
+            if not found:
+                break
+        return leaked
 
     def teardown(self) -> list[int]:
-        """Kill every recorded process still running; return those not expected to be."""
+        """Kill every recorded or adopted process still running; return the unexpected ones."""
         leaked: list[int] = []
         for child, start in self.children:
             if child.new_session and start is not None:
-                for pid in self._session_members(child.pid, start):
-                    self.track_pid(pid)
-            if child.poll() is None:
+                leaked += self._end_session(child, start)
+            elif child.poll() is None:
                 leaked.append(child.pid)
                 child.kill()
                 child.wait(5)
@@ -112,12 +254,11 @@ class Tracker:
             if alive(item.pid, item.start):
                 leaked.append(item.pid)
                 item.kill()
-        deadline = time.monotonic() + 5
+        _wait_dead(self.pids)
         for item in self.pids:
-            while alive(item.pid, item.start) and time.monotonic() < deadline:
-                time.sleep(0.02)
-            if item.pidfd is not None:
-                os.close(item.pidfd)
+            item.close()
+        if self.sweep:
+            leaked += self._sweep()
         self.children.clear()
         self.pids.clear()
         return sorted(set(leaked) - self.survivors)

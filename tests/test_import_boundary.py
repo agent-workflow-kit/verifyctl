@@ -45,8 +45,24 @@ BANNED_OS = {
     *(f"spawn{s}" for s in ("l", "le", "lp", "lpe", "v", "ve", "vp", "vpe")),
     *(f"exec{s}" for s in ("l", "le", "lp", "lpe", "v", "ve", "vp", "vpe")),
 }
-# Names that spawn wherever they come from (``asyncio.create_subprocess_exec``, ...).
-BANNED_NAMES = {"create_subprocess_exec", "create_subprocess_shell", "ProcessPoolExecutor"}
+# Ways to signal a process that live in ``signal``; the rest of that module is free to use.
+BANNED_SIGNAL = {"pidfd_send_signal", "pthread_kill"}
+BANNED_MEMBERS = {
+    **{m: BANNED_OS for m in OS_LIKE},
+    "signal": BANNED_SIGNAL,
+    "builtins": {"eval", "exec", "compile"},
+}
+# Never to be reached through another module (``gateway.os``, ``shutil.os``, ...).
+NOT_VIA_OTHERS = OS_LIKE | {"subprocess", "signal"}
+# Names that spawn wherever they come from (``asyncio.create_subprocess_exec``, a loop's
+# ``subprocess_exec``, ...).
+BANNED_NAMES = {
+    "create_subprocess_exec",
+    "create_subprocess_shell",
+    "subprocess_exec",
+    "subprocess_shell",
+    "ProcessPoolExecutor",
+}
 # Any reference to these is a violation: they load modules by a name the checker cannot see.
 DYNAMIC_IMPORTERS = {"__import__", "import_module"}
 BANNED_CALLS = {"eval", "exec", "compile"}
@@ -56,11 +72,20 @@ def _banned_module(name: str) -> bool:
     return any(name == m or name.startswith(m + ".") for m in BANNED_MODULES)
 
 
+def _root(node: ast.expr) -> str | None:
+    """The name an attribute chain such as ``a.b.c`` starts from."""
+    while isinstance(node, ast.Attribute):
+        node = node.value
+    return node.id if isinstance(node, ast.Name) else None
+
+
 def find_violations(source: str, filename: str = "<src>") -> list[str]:
     """Return one message per spawn-capable import, call or reference in ``source``."""
     tree = ast.parse(source, filename)
     found: list[str] = []
-    os_names: set[str] = set()  # local names bound to the ``os`` (or ``posix``) module
+    imported: set[str] = set()  # every local name an import binds
+    # Local names bound to a module with banned members.
+    modules: dict[str, str] = {"__builtins__": "builtins"}
 
     def flag(node: ast.AST, what: str) -> None:
         found.append(f"{filename}:{getattr(node, 'lineno', 0)}: {what}")
@@ -71,42 +96,53 @@ def find_violations(source: str, filename: str = "<src>") -> list[str]:
                 if _banned_module(alias.name):
                     flag(node, f"import {alias.name}")
                 first = alias.name.split(".")[0]
-                if first in OS_LIKE:
+                imported.add(alias.asname or first)
+                if first in BANNED_MEMBERS:
                     # ``import os.path`` binds ``os``; ``import os.path as p`` binds only ``p``.
                     if alias.asname is None:
-                        os_names.add(first)
-                    elif alias.name in OS_LIKE:
-                        os_names.add(alias.asname)
-        elif isinstance(node, ast.ImportFrom) and node.level == 0:
+                        modules[first] = first
+                    elif alias.name in BANNED_MEMBERS:
+                        modules[alias.asname] = alias.name
+        elif isinstance(node, ast.ImportFrom):
+            # Relative imports are checked too: ``from .gateway import os`` is a way out.
             module = node.module or ""
-            if _banned_module(module):
+            if node.level == 0 and _banned_module(module):
                 flag(node, f"from {module} import ...")
+            origin = module if node.level == 0 else None
+            where = "." * node.level + module
             for alias in node.names:
                 name = alias.name
-                if _banned_module(f"{module}.{name}"):
-                    flag(node, f"from {module} import {name}")
-                if name in BANNED_NAMES | DYNAMIC_IMPORTERS:
-                    flag(node, f"from {module} import {name}")
-                if name == "*" and module in OS_LIKE | {"importlib"}:
-                    flag(node, f"from {module} import *")
-                if module in OS_LIKE and name in BANNED_OS:
-                    flag(node, f"from {module} import {name}")
+                imported.add(alias.asname or name)
+                if (
+                    _banned_module(f"{module}.{name}")
+                    or name in BANNED_NAMES | DYNAMIC_IMPORTERS
+                    or (name in NOT_VIA_OTHERS and name != origin)
+                    or (name == "*" and origin in OS_LIKE | {"signal", "importlib"})
+                    or (origin is not None and name in BANNED_MEMBERS.get(origin, ()))
+                ):
+                    flag(node, f"from {where} import {name}")
 
     attribute_bases = {id(n.value) for n in ast.walk(tree) if isinstance(n, ast.Attribute)}
     for node in ast.walk(tree):
         if isinstance(node, ast.Attribute):
+            base = modules.get(node.value.id) if isinstance(node.value, ast.Name) else None
+            through_import = _root(node) in imported or _root(node) in modules
             if node.attr in BANNED_NAMES | DYNAMIC_IMPORTERS:
                 flag(node, f"reference to {node.attr}")
+            elif base is not None and node.attr in BANNED_MEMBERS[base]:
+                flag(node, f"{base}.{node.attr}")
             elif (
-                isinstance(node.value, ast.Name)
-                and node.value.id in os_names
-                and node.attr in BANNED_OS
+                node.attr in NOT_VIA_OTHERS
+                and through_import
+                and not (node.attr == "signal" and base == "signal")
             ):
-                flag(node, f"os.{node.attr}")
+                flag(node, f"{node.attr} reached through another module")
+            elif node.attr in {"__dict__", "__getattribute__"} and through_import:
+                flag(node, f"reference to {node.attr} of a module")
         elif isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load):
             if node.id in BANNED_NAMES | DYNAMIC_IMPORTERS:
                 flag(node, f"reference to {node.id}")
-            elif node.id in os_names and id(node) not in attribute_bases:
+            elif node.id in modules and id(node) not in attribute_bases:
                 # ``o = os``, ``getattr(os, ...)``, ``[os]``: the module escapes the checker.
                 flag(node, f"{node.id} used as a value")
         elif (
@@ -185,6 +221,32 @@ def find_violations(source: str, filename: str = "<src>") -> list[str]:
         "from os import kill",
         "from os import killpg as kp",
         "from os import pidfd_open",
+        "import signal\nsignal.pidfd_send_signal(1, 9)",
+        "from signal import pidfd_send_signal",
+        "import signal\nsignal.pthread_kill(1, 9)",
+        "from signal import pthread_kill",
+        "from signal import *",
+        "import signal\ngetattr(signal, 'pthread_' + 'kill')",
+        "loop.subprocess_exec(f, 'x')",
+        "loop.subprocess_shell(f, 'x')",
+        "from .gateway import subprocess",
+        "from .gateway import os as o",
+        "from . import gateway\ngateway.subprocess.run(['x'])",
+        "from verifyctl import gateway\ngateway.subprocess.Popen(['x'])",
+        "from verifyctl.gateway import subprocess",
+        "from verifyctl.gateway import os",
+        "from verifyctl.gateway import signal",
+        "from verifyctl import gateway\ngateway.os.killpg(1, 9)",
+        "import verifyctl.gateway\nverifyctl.gateway.os.killpg(1, 9)",
+        "from shutil import os",
+        "import shutil\nshutil.os.system('x')",
+        "import os\nos.__dict__['system']('x')",
+        "import signal\nsignal.__dict__['pthread_kill']",
+        "import builtins\nbuiltins.exec('x')",
+        "import builtins as b\nb.eval('x')",
+        "import builtins\nbuiltins.compile('x', 'f', 'exec')",
+        "from builtins import exec as run",
+        "__builtins__.eval('x')",
     ],
 )
 def test_checker_flags_spawning_code(source: str) -> None:
@@ -210,6 +272,13 @@ def test_checker_flags_spawning_code(source: str) -> None:
         "import asyncio\nasyncio.sleep(1)",
         "import concurrent.futures\nconcurrent.futures.ThreadPoolExecutor()",
         "def compile_it(): pass\ncompile_it()",
+        "import re\nre.compile('x')",
+        "import signal\nsignal.SIGTERM\nsignal.Signals(9).name",
+        "import signal\nsignal.signal(signal.SIGINT, signal.SIG_IGN)",
+        "from signal import SIGTERM, signal",
+        "result.signal\nself.os",
+        "from verifyctl.gateway import signal_handlers",
+        "from .errors import ToolError",
     ],
 )
 def test_checker_passes_innocent_code(source: str) -> None:

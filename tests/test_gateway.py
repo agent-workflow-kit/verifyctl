@@ -1,11 +1,15 @@
 import os
 import signal
 import sys
+import threading
+import time
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
 
 from tests.fake_gateway import FakeClock, FakeGateway, FakeResult
+from tests.proc_util import Tracker, alive, needs_proc, needs_waitid, proc_stat
 from verifyctl.gateway import ChildSpec, Stderr, SubprocessGateway, SystemClock, signal_handlers
 
 
@@ -48,6 +52,122 @@ def test_spec_repr_hides_the_environment() -> None:
     assert "hunter2" not in repr(ChildSpec(("a",), env={"TOKEN": "hunter2"}))
 
 
+@pytest.fixture
+def ignored_sigchld() -> Iterator[None]:
+    """The disposition a parent can leave behind: the kernel then reaps children itself."""
+    previous = signal.signal(signal.SIGCHLD, signal.SIG_IGN)
+    yield
+    signal.signal(signal.SIGCHLD, previous)
+
+
+@pytest.mark.usefixtures("ignored_sigchld")
+def test_run_reports_the_status_when_sigchld_was_ignored() -> None:
+    done = SubprocessGateway().run(py("raise SystemExit(3)"), env=os.environ, timeout=60)
+    assert done.returncode == 3
+
+
+@pytest.mark.usefixtures("ignored_sigchld")
+def test_start_reports_the_status_when_sigchld_was_ignored() -> None:
+    spec = ChildSpec(py("raise SystemExit(3)"), env=os.environ, stderr=Stderr.DEVNULL)
+    child = SubprocessGateway().start(spec)
+    assert child.wait(60) == 3
+    assert child.stdout is not None
+    child.stdout.close()
+
+
+@pytest.mark.usefixtures("ignored_sigchld")
+def test_nothing_is_spawned_off_the_main_thread_while_sigchld_is_ignored(tracker: Tracker) -> None:
+    errors: list[BaseException] = []
+
+    def attempt() -> None:
+        try:
+            SubprocessGateway().run(py("pass"), env=os.environ, timeout=60)
+        except BaseException as e:
+            errors.append(e)
+
+    thread = threading.Thread(target=attempt)
+    thread.start()
+    thread.join(60)
+    assert [type(e) for e in errors] == [OSError]
+    assert tracker.children == []
+
+
+@needs_proc
+def test_run_returns_the_status_of_an_exited_child_whose_grandchild_holds_the_pipe(
+    tracker: Tracker,
+) -> None:
+    code = (
+        "import subprocess,sys\n"
+        "p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])\n"
+        "print(p.pid, flush=True)\n"
+        "sys.stderr.write('err')\n"
+        "sys.exit(3)\n"
+    )
+    done = SubprocessGateway().run(py(code), env=os.environ, timeout=3)
+    grandchild = int(done.stdout)
+    # Not killed by run(), by design: this test ends it through the harness.
+    tracker.track_pid(grandchild)
+    tracker.expect_survivor(grandchild)
+    assert (done.returncode, done.stderr) == (3, b"err")
+
+
+@needs_proc
+@needs_waitid
+def test_kill_does_not_reap_so_the_group_can_still_be_signalled(tracker: Tracker) -> None:
+    code = (
+        "import subprocess,sys\n"
+        "p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'],"
+        " stdout=subprocess.DEVNULL)\n"
+        "print(p.pid, flush=True)\n"
+    )
+    spec = ChildSpec(py(code), env=os.environ, stderr=Stderr.DEVNULL, new_session=True)
+    child = SubprocessGateway().start(spec)
+    assert child.stdout is not None
+    left = int(child.stdout.readline())
+    child.stdout.close()
+    tracker.track_pid(left)
+    stat = proc_stat(left)
+    assert stat is not None
+    assert child.wait_exited(30)
+    child.kill()
+    child.signal_group(signal.SIGKILL)
+    deadline = time.monotonic() + 10
+    while alive(left, stat[2]) and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert not alive(left, stat[2])
+    assert child.wait(30) == 0
+
+
+def test_fake_kill_does_not_reap_either() -> None:
+    fake = FakeGateway()
+    child = fake.start(ChildSpec(("x",), env={}, new_session=True))
+    assert child.wait_exited(0)
+    child.kill()
+    child.signal_group(signal.SIGKILL)
+    assert child.wait() == 0
+    child.signal_group(signal.SIGTERM)  # reaped: a no-op
+    assert child.signals == [signal.SIGKILL]
+
+
+@pytest.mark.parametrize(
+    ("env", "cwd"),
+    [
+        ({"A\0": "v"}, None),
+        ({"A": "v\0"}, None),
+        ({"A=B": "v"}, None),
+        ({"": "v"}, None),
+        ({}, "/tmp\0x"),
+    ],
+)
+def test_invalid_env_or_cwd_is_refused_by_both_gateways(
+    env: dict[str, str], cwd: str | None
+) -> None:
+    for gateway in (FakeGateway(), SubprocessGateway()):
+        with pytest.raises(ValueError):
+            gateway.run(("true",), env=env, cwd=cwd, timeout=5)
+
+
+@needs_waitid
 def test_new_session_child_is_signalled_as_a_group_until_reaped() -> None:
     spec = ChildSpec(
         py("import os,time; print(os.getsid(0), flush=True); time.sleep(60)"),

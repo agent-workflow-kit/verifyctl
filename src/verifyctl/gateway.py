@@ -41,6 +41,13 @@ class ChildSpec:
             raise ValueError("argv must be a non-empty list of strings with a program name")
         if any(not isinstance(a, str) or "\0" in a for a in self.argv):
             raise ValueError("argv entries must be strings without NUL")
+        if self.cwd is not None and "\0" in self.cwd:
+            raise ValueError("cwd must not contain NUL")
+        # The messages never name a value: the environment may hold secrets.
+        if any(not k or "=" in k or "\0" in k for k in self.env):
+            raise ValueError("env names must be non-empty, without '=' or NUL")
+        if any("\0" in v for v in self.env.values()):
+            raise ValueError("env values must not contain NUL")
 
 
 @dataclass(frozen=True)
@@ -73,19 +80,28 @@ class Child(Protocol):
         ...
 
     def kill(self) -> None:
-        """SIGKILL the child itself; nothing once it was reaped."""
+        """SIGKILL the child itself, without reaping it; nothing once it was reaped."""
         ...
 
 
 class Gateway(Protocol):
     def start(self, spec: ChildSpec) -> Child:
-        """Start a child without waiting. ``OSError`` if it cannot be started."""
+        """Start a child without waiting. ``OSError`` if it cannot be started.
+
+        An ignored SIGCHLD is reset to the default first, so the exit status is not lost; that
+        takes the main thread, and elsewhere it is an ``OSError``.
+        """
         ...
 
     def run(
         self, argv: Sequence[str], *, env: Mapping[str, str], timeout: float, cwd: str | None = None
     ) -> Completed:
-        """Run to completion. ``TimeoutError`` (child killed) after ``timeout`` seconds."""
+        """Run to completion. ``TimeoutError`` (child killed) after ``timeout`` seconds.
+
+        A child that has exited while something it started still holds a pipe returns its own
+        status with the output read by then. That grandchild is not killed: the child is not
+        given a process group of its own, so that a caller's group kill still reaches it.
+        """
         ...
 
 
@@ -148,22 +164,52 @@ class _Child:
             pass
 
     def kill(self) -> None:
-        self._popen.kill()
+        # Not Popen.kill: it polls first, which reaps an exited child and frees its group id.
+        if self._popen.returncode is None:
+            try:
+                os.kill(self.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+
+    def _close(self) -> None:
+        for stream in (self.stdout, self.stderr):
+            if stream is not None:
+                stream.close()
+
+    def _after_exit(self) -> Completed:
+        """The result of a child that exited while another process keeps a pipe open."""
+        try:
+            # Briefly: take what the child wrote that is still in the pipes.
+            out, err = self._popen.communicate(timeout=0.1)
+        except subprocess.TimeoutExpired as e:
+            out, err = e.stdout, e.stderr
+        self._close()
+        return Completed(self._popen.returncode, out or b"", err or b"")
 
     def communicate(self, timeout: float) -> Completed:
         try:
             out, err = self._popen.communicate(timeout=timeout)
         except BaseException as e:
+            if isinstance(e, subprocess.TimeoutExpired) and self._popen.poll() is not None:
+                return self._after_exit()
             # Also on an interrupt: never leave the child behind.
-            self._popen.kill()
+            self.kill()
             self._popen.wait()
-            for stream in (self.stdout, self.stderr):
-                if stream is not None:
-                    stream.close()
+            self._close()
             if isinstance(e, subprocess.TimeoutExpired):
                 raise TimeoutError(f"pid {self.pid} did not finish in {timeout} s") from None
             raise
         return Completed(self._popen.returncode, out or b"", err or b"")
+
+
+def _keep_exit_statuses() -> None:
+    """With SIGCHLD ignored the kernel reaps children itself, and every status reads as 0."""
+    if signal.getsignal(signal.SIGCHLD) is not signal.SIG_IGN:
+        return
+    try:
+        signal.signal(signal.SIGCHLD, signal.SIG_DFL)
+    except ValueError:  # not the main thread
+        raise OSError("SIGCHLD is ignored and only the main thread can reset it") from None
 
 
 class SubprocessGateway:
@@ -171,6 +217,7 @@ class SubprocessGateway:
 
     def start(self, spec: ChildSpec) -> _Child:
         # TODO(#10): PR_SET_PDEATHSIG for step processes (interface.md, Step execution).
+        _keep_exit_statuses()
         popen = subprocess.Popen(
             list(spec.argv),
             stdin=subprocess.DEVNULL,

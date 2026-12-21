@@ -31,8 +31,12 @@ it on Python 3.12 and 3.13; `uv sync --python 3.12` switches the local environme
 ## Tests
 
 - Test-first. `tests/conftest.py` gives every test a private `HOME`, XDG dirs and git config,
-  and records every child started through the real gateway; it kills exactly those and fails on
-  a leak. A test that learns of a descendant records it with `tracker.track_pid`.
+  and records every child started through the real gateway.
+- At teardown the harness kills, and fails the test for, what still runs of: those children,
+  what is left in the session of a `new_session` child, pids recorded with `tracker.track_pid`
+  and, because pytest is a child subreaper, every other descendant (also after `setsid`).
+- Without `/proc` and `prctl` (macOS, #18) only direct children are detected, `track_pid`
+  raises, and tests that need either are skipped.
 - Start processes in tests through the gateway (or `tests/git_util.py`), so they are recorded.
 - Fakes (`tests/fake_gateway.py`) are passed in; nothing patches `subprocess`.
 - Golden output: `tests/golden.py`. Schema checks: `tests/schema_util.py`.

@@ -1,7 +1,8 @@
 """Fakes for the gateway and the clock, passed in by dependency injection.
 
 ``FakeGateway`` records every spec and answers from ``script``. A spec is validated by
-``ChildSpec`` itself, so the fake accepts nothing the real gateway would refuse.
+``ChildSpec`` itself, so both gateways refuse the same arguments, environment and directory
+strings. Whether the program and the directory exist is scripted, not checked.
 """
 
 from __future__ import annotations
@@ -55,7 +56,7 @@ class FakeChild:
             if sig == signal.SIGKILL and self._code is None:
                 self._code = -sig
 
-    def kill(self) -> None:
+    def kill(self) -> None:  # like the real one, never reaps
         if self._code is None:
             self._code = -signal.SIGKILL
 

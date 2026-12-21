@@ -158,7 +158,7 @@ and is reported (`tier_missing`).
 
 | Command | Flags besides `--json`, `--verbose`, `--quiet`, `--config PATH`, `--tree PATH` |
 |---|---|
-| `run` | `--tier lite\|full` (required), `--base REF`, `--scope auto\|all\|PACKAGE`, `--wait DURATION`, `--output FILE`, `--dry-run` |
+| `run` | `--tier lite\|full` (required), `--base REF`, `--scope auto\|all\|PACKAGE` (repeatable), `--wait DURATION`, `--output FILE`, `--dry-run` |
 | `validate` | none |
 | `show-declaration` | none |
 | `last` | `--tier lite\|full` (required), `--any-branch`, `--repo ID` |

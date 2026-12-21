@@ -205,14 +205,21 @@ def _append(root: str | os.PathLike[str], entry: Mapping[str, Any]) -> None:
     directory = open_state_dir(root)
     try:
         # O_NONBLOCK: a FIFO of that name must not block.
-        flags = os.O_RDWR | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW
-        fd = os.open(LOG, flags | os.O_NONBLOCK | os.O_CLOEXEC, 0o600, dir_fd=directory)
+        flags = os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
+        readable = True
+        try:
+            fd = os.open(LOG, flags | os.O_RDWR, 0o600, dir_fd=directory)
+        except PermissionError:
+            # A file without read permission is still appended to (and repaired below), but
+            # its last byte cannot be checked.
+            readable = False
+            fd = os.open(LOG, flags | os.O_WRONLY, 0o600, dir_fd=directory)
         try:
             info = os.fstat(fd)
             if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid():
                 raise _internal(f"cannot use {path}: not a file of this user")
             os.fchmod(fd, 0o600)
-            if info.st_size and os.pread(fd, 1, info.st_size - 1) != b"\n":
+            if readable and info.st_size and os.pread(fd, 1, info.st_size - 1) != b"\n":
                 data = b"\n" + data
             if os.write(fd, data) != len(data):
                 raise _internal(f"cannot write {path}: only part of the line was written")

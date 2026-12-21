@@ -280,6 +280,17 @@ def test_a_torn_line_does_not_swallow_the_next(root: Path, monkeypatch: pytest.M
     assert lines[4:] == [b""]
 
 
+@pytest.mark.skipif(os.geteuid() == 0, reason="root can read any file")
+def test_a_log_that_cannot_be_read_is_appended_to(root: Path) -> None:
+    root.mkdir(parents=True, mode=0o700)
+    log = root / "log.jsonl"
+    log.touch()
+    log.chmod(0o200)
+    records.log_prune(root, 1, NOW)
+    assert mode(log) == 0o600
+    assert json.loads(log.read_bytes())["removed"] == 1
+
+
 # --- --output ---
 
 

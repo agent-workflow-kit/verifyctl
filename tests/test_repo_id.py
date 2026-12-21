@@ -333,6 +333,66 @@ def test_an_include_of_a_file_no_branch_can_write_still_works(
     assert repo_id(repo) == "github.com/example/shop"
 
 
+@pytest.mark.parametrize("key", ["include.path", "includeIf.onbranch:nowhere.path"])
+def test_an_include_directive_in_a_file_of_the_tree_gives_no_id(
+    repo: Path, tmp_path: Path, key: str
+) -> None:
+    git(repo, "config", "remote.origin.url", SHOP)
+    extra = origin_file(tmp_path / "extra", OTHER)
+    git(repo, "config", "--file", str(repo / ".gitconfig"), key, str(extra))
+    include(repo, "../.gitconfig")
+    assert repo_id(repo) is None
+
+
+def test_a_file_of_the_tree_that_includes_nothing_keeps_the_id(repo: Path) -> None:
+    git(repo, "config", "remote.origin.url", SHOP)
+    git(repo, "config", "--file", str(repo / ".gitconfig"), "alias.st", "status")
+    include(repo, "../.gitconfig")
+    assert repo_id(repo) == "github.com/example/shop"
+
+
+@pytest.mark.parametrize("link", ["the file", "a directory above it"])
+def test_an_alias_of_the_tree_does_not_hide_a_symlink_in_it(
+    repo: Path, tmp_path: Path, link: str
+) -> None:
+    (tmp_path / "elsewhere").mkdir()
+    target = origin_file(tmp_path / "elsewhere" / "extra")
+    (tmp_path / "alias").symlink_to(repo)
+    if link == "the file":
+        (repo / ".gitconfig").symlink_to(target)
+        include(repo, str(tmp_path / "alias" / ".gitconfig"))
+    else:
+        (repo / "dir").symlink_to(target.parent)
+        include(repo, str(tmp_path / "alias" / "dir" / "extra"))
+    assert repo_id(repo) is None
+
+
+@pytest.mark.parametrize("pointer", ["as git wrote it", "relative"])
+def test_a_linked_worktrees_files_count_from_the_main_checkout(
+    repo: Path, tmp_path: Path, pointer: str
+) -> None:
+    linked = tmp_path / "linked"
+    git(repo, "worktree", "add", "-q", str(linked), "-b", "side")
+    if pointer == "relative":
+        (repo / ".git" / "worktrees" / "linked" / "gitdir").write_text("../../../../linked/.git\n")
+    include(repo, str(origin_file(linked / ".gitconfig")))
+    assert repo_id(repo) is None
+
+
+def test_a_broken_worktree_entry_is_passed_over(repo: Path, tmp_path: Path) -> None:
+    worktrees = repo / ".git" / "worktrees"
+    (worktrees / "directory" / "gitdir").mkdir(parents=True)
+    contents = {"empty": b"", "nul": b"a\0b", "junk": f"{tmp_path}/junk\n".encode()}
+    contents["long"] = b"/" + b"a" * 5000 + b"/.git\n"
+    for name, data in contents.items():
+        (worktrees / name).mkdir()
+        (worktrees / name / "gitdir").write_bytes(data)
+    (worktrees / "bare-entry").mkdir()
+    (worktrees / "stray-file").write_text("x")
+    include(repo, str(origin_file(tmp_path / "extra")))
+    assert repo_id(repo) == "github.com/example/shop"
+
+
 # --- local/ clones that match nothing ---
 
 

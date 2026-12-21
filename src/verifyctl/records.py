@@ -29,6 +29,7 @@ from typing import Any, Self
 
 from pydantic import ValidationError
 
+from verifyctl import lock
 from verifyctl.errors import ErrorCode, VerifyctlError
 from verifyctl.output import render_json
 from verifyctl.recordschema import RUN_ID_PATTERN, RunResult
@@ -505,12 +506,6 @@ def find_last(
     return None
 
 
-def _maybe_running(record: Record) -> bool:
-    """TODO(#14): say no when the tree lock of ``record["tree"]`` is free and no recorded step
-    is alive. Until then every ``incomplete`` record is kept."""
-    return True
-
-
 def prune(
     root: str | os.PathLike[str],
     older_than_s: float,
@@ -518,11 +513,13 @@ def prune(
     *,
     dry_run: bool = False,
     repo: str | None = None,
-    running: Running = _maybe_running,
+    running: Running | None = None,
 ) -> Pruned:
     """Delete the runs that started more than ``older_than_s`` ago, of one repo or of all,
     keeping the newest clean pass of each repo and tier. Creates nothing, logs nothing."""
     root = os.fspath(root).rstrip("/")
+    if running is None:
+        running = lock.running_check(root)
     pruned = Pruned()
     tighten = not dry_run
     older_than = timedelta(seconds=older_than_s)
@@ -554,14 +551,27 @@ def prune(
 
 
 def prune_after_run(
-    root: str | os.PathLike[str], repo: str, retention_s: float, now: datetime
+    root: str | os.PathLike[str],
+    repo: str,
+    retention_s: float,
+    now: datetime,
+    held: lock.Lease | None = None,
 ) -> None:
     """Remove the repo's expired runs when a run finishes; ``run`` calls it after ``log_run``.
 
+    ``held`` is the tree lock of this run, which is not read as another run in progress.
     Never an error: the run has its result, whatever becomes of old ones.
     """
     with contextlib.suppress(VerifyctlError, OSError):
-        removed = len(prune(root, retention_s, now, repo=repo).removed)
+        removed = len(
+            prune(
+                root,
+                retention_s,
+                now,
+                repo=repo,
+                running=lock.running_check(os.fspath(root).rstrip("/"), held),
+            ).removed
+        )
         if removed:
             log_prune(root, removed, now)
 

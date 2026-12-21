@@ -18,7 +18,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Literal, cast
 
-from verifyctl import changes, declaration, records, select, tree
+from verifyctl import changes, declaration, lock, records, select, tree
 from verifyctl.config import Config, load_config
 from verifyctl.declaration import NotDeclared, Source
 from verifyctl.declschema import Step as DeclaredStep
@@ -283,6 +283,7 @@ def _execute_steps(
     interrupts: _Interrupts,
     selection: Selection,
     found: changes.Changes,
+    lease: lock.Lease,
 ) -> Outcome:
     config, tier = run.config, run.tier
     root_state = state_root()
@@ -324,12 +325,14 @@ def _execute_steps(
             if interrupts.count:
                 break  # the rest stay not_run
             result, log_path, cut = _run_step(
-                runner, run, step, context, index + 1, run_dir, secrets, warnings
+                runner, run, lease, step, context, index + 1, run_dir, secrets, warnings
             )
             results[index] = result
             steps[index] = _step_json(selection.steps[index], result, log_path, cut)
             if result.error:
                 warnings.append(f"step {step.name}: {result.error}")
+            if result.left_behind:
+                break  # its lock entry stays for the next run to find; the rest stay not_run
             # After every step, the last one too: a signal during clean-up leaves the step as it
             # was (it can be ``pass``), and the run still is not.
             if index + 1 < len(plan):
@@ -342,7 +345,7 @@ def _execute_steps(
         interrupted = interrupts.count > 0
         document = _finish(run, selection, steps, interrupted=interrupted, changed=changed)
         run_dir.write(document)
-        _after_record(run, root_state, document, warnings)
+        _after_record(run, root_state, document, warnings, lease)
     if interrupted and not started_any:
         # interface.md, Errors: interrupted before the first step started. The record is kept,
         # marked as not passed.
@@ -370,6 +373,7 @@ def _progress(
 def _run_step(
     runner: StepRunner,
     run: _Run,
+    lease: lock.Lease,
     step: Step,
     context: StepContext,
     position: int,
@@ -385,8 +389,9 @@ def _run_step(
             False,
         )
     log = StepLog(run.config.log_max_bytes, secrets)
-    # TODO(#14): pass an observer that records the step's session in the lock file.
-    result = runner.run(step, context, sink=log.write)
+    result = runner.run(
+        step, context, sink=log.write, observer=lock.LeaseObserver(lease, run.run_id)
+    )
     if result.status is StepStatus.NOT_RUN:
         return result, None, False
     try:
@@ -432,7 +437,11 @@ def _exit_code(document: dict[str, Any], selection: Selection) -> ExitCode:
 
 
 def _after_record(
-    run: _Run, root_state: str, document: dict[str, Any], warnings: list[str]
+    run: _Run,
+    root_state: str,
+    document: dict[str, Any],
+    warnings: list[str],
+    lease: lock.Lease,
 ) -> None:
     """The log line and pruning never change the outcome of the run."""
     now = run.clock.now()
@@ -440,7 +449,7 @@ def _after_record(
         records.log_run(root_state, document, now)
     except VerifyctlError as error:
         warnings.append(f"{records.LOG} could not be written: {error.message}")
-    records.prune_after_run(root_state, cast(str, run.repo_id), run.config.retention, now)
+    records.prune_after_run(root_state, cast(str, run.repo_id), run.config.retention, now, lease)
 
 
 def _unrecorded(run: _Run, selection: Selection) -> Outcome:
@@ -468,14 +477,18 @@ def execute(args: argparse.Namespace) -> Outcome:
     interrupts = _Interrupts()
     with contextlib.ExitStack() as stack:
         stack.enter_context(interrupts)
-        outcome = _decide_and_run(args, config, run, interrupts)
+        outcome = _decide_and_run(args, config, run, interrupts, stack)
         # A signal now is counted by the handler that stays: the result is already final.
         outcome = dataclasses.replace(outcome, release=stack.pop_all().close)
     return outcome
 
 
 def _decide_and_run(
-    args: argparse.Namespace, config: Config, run: _Run, interrupts: _Interrupts
+    args: argparse.Namespace,
+    config: Config,
+    run: _Run,
+    interrupts: _Interrupts,
+    stack: contextlib.ExitStack,
 ) -> Outcome:
     git = _git_of(config)
     found_tree = tree.locate(args.tree or ".", git)
@@ -496,7 +509,13 @@ def _decide_and_run(
         return _not_declared(run, why, ExitCode.NOT_FOUND, args.base)
     _check(interrupts)
 
-    # TODO(#14): take the tree lock here (--wait; not for --dry-run) and refuse a stale step.
+    # 3. The lock, held until ``Outcome.release``. A dry run takes none and writes nothing.
+    lease: lock.Lease | None = None
+    if not args.dry_run:
+        wait = config.lock_wait if args.wait is None else args.wait
+        lease = stack.enter_context(
+            lock.acquire(state_root(), run.root, wait, lambda: interrupts.count > 0)
+        )
     loaded = declaration.load(run.root, config, run.repo_id)
     assert loaded.declaration is not None
     run.source = loaded.source
@@ -517,4 +536,5 @@ def _decide_and_run(
         return _dry_run(run, reason, code, _plan(run, selection))
     if not selection.steps:
         return _unrecorded(run, selection)
-    return _execute_steps(run, repo, interrupts, selection, found)
+    assert lease is not None
+    return _execute_steps(run, repo, interrupts, selection, found, lease)

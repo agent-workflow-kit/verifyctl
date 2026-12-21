@@ -85,12 +85,6 @@ def test_a_young_clean_pass_lets_the_old_one_go(root: Path) -> None:
     assert removed(prune(root)) == [old.name]
 
 
-def test_an_incomplete_record_is_taken_as_running(root: Path) -> None:
-    run = add_run(root, 400 * DAY, **incomplete())
-    assert removed(prune(root)) == []
-    assert run.is_dir()
-
-
 def test_an_incomplete_record_that_does_not_run_goes(root: Path) -> None:
     run = add_run(root, 40 * DAY, **incomplete())
     asked: list[str] = []

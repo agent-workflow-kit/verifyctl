@@ -22,7 +22,15 @@ from dataclasses import dataclass, replace
 from enum import StrEnum
 from typing import IO, Literal, Protocol
 
-from verifyctl.gateway import Child, ChildSpec, Clock, Gateway, Stderr, signal_handlers
+from verifyctl.gateway import (
+    Child,
+    ChildSpec,
+    Clock,
+    Gateway,
+    Stderr,
+    boot_id,
+    signal_handlers,
+)
 
 _TICK = 0.02  # how often the exit, the timeout and signals are looked at
 _GROUP_CHECK = 0.05  # asking whether the session still runs reads all of /proc
@@ -73,13 +81,11 @@ class StepContext:
 
 @dataclass(frozen=True)
 class StepProcess:
-    """What the lock records while a step runs (interface.md, Locking).
-
-    TODO(#14): add the boot id, and record this in the lock file.
-    """
+    """What the lock records while a step runs (interface.md, Locking)."""
 
     session_id: int  # also the process group id
     start_time: int | None  # of the first process, from /proc; None without it (#18)
+    boot_id: str | None = None  # None without /proc
 
 
 class StepObserver(Protocol):
@@ -98,6 +104,8 @@ class StepResult:
     duration_s: float | None = None
     # Why it is ``error``, or that it could not be stopped; holds no environment value.
     error: str | None = None
+    # Processes of the step are known to be left, so its lock entry stays and no step follows.
+    left_behind: bool = False
 
 
 class Interrupts:
@@ -262,7 +270,7 @@ class StepRunner:
         ended: StepStatus | None = None
         try:
             if observer is not None:
-                observer.started(StepProcess(child.pid, child.start_time()))
+                observer.started(StepProcess(child.pid, child.start_time(), boot_id()))
             assert child.stdout is not None
             output = _Output(child.stdout, sink)
             ended = self._watch(child, output, began + step.timeout_s)
@@ -278,10 +286,14 @@ class StepRunner:
         signum = -code if code is not None and code < 0 else None
         # Without /proc it cannot be told whether something is left (#18).
         error = None if gone or child.blind else _STUCK
+        left = error is not None
         if ended is None:
             if child.lost:
                 return StepResult(
-                    StepStatus.ERROR, duration_s=duration, error="the exit status was lost"
+                    StepStatus.ERROR,
+                    duration_s=duration,
+                    error="the exit status was lost",
+                    left_behind=left,
                 )
             if code is None:
                 ended = StepStatus.ERROR
@@ -289,7 +301,7 @@ class StepRunner:
                 ended = StepStatus.FAIL
             else:
                 ended = StepStatus.PASS if error is None else StepStatus.ERROR
-        return StepResult(ended, exit_code, signum, duration, error)
+        return StepResult(ended, exit_code, signum, duration, error, left)
 
     def _not_started(self, began: float, reason: str) -> StepResult:
         duration = self._clock.monotonic() - began

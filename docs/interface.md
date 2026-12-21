@@ -317,7 +317,9 @@ verifyctl prune [--older-than DURATION] [--dry-run]
 Deletes run directories (record, changed-file list and step logs) whose run started longer ago
 than `--older-than` (default `retention`), across all repos. It keeps the newest clean pass of
 each repo id and tier, and never deletes a run in progress: an `incomplete` record whose tree
-lock is held, or whose [recorded step](#locking) is still alive. A `run` also prunes its own repo's
+lock is held, or whose [recorded step](#locking) is still alive. The record's `tree` is looked
+up by path when `prune` runs, so a tree that was renamed, moved, replaced or deleted during the run
+has no lock to find and its record is not protected. A `run` also prunes its own repo's
 expired runs when it finishes. Schema: [`schemas/cli/prune.json`](../schemas/cli/prune.json).
 
 A `runs/<repo key>` that is not usable as a directory of the
@@ -671,7 +673,8 @@ locks/<tree key>.lock
 log.jsonl
 ```
 
-Keys are the first 16 hex digits of the SHA-256 of the repo id or of the canonical tree root. A
+Keys are the first 16 hex digits of the SHA-256 of the repo id, or of the device and inode of the
+tree root (so that two paths to one directory, such as a bind mount, share a lock). A
 run id is `<UTC yyyymmddThhmmssZ>-<6 characters of a-z2-7>`; its directory is created
 exclusively, with a new id on a collision. `<nnn>` is the step's position in the run, from
 `001`.
@@ -806,17 +809,35 @@ A dry run has `dry_run: true`, the would-be `result` and `reason` when it would 
 One run at a time per working tree: an exclusive `flock` on `locks/<tree key>.lock`, which the
 kernel releases when the holder dies. A second `run` waits up to `--wait` or `lock_wait`, then
 exits 20 with `reason: busy`. Runs in different trees, including worktrees of one repo, do not
-block each other. A step process does not inherit the lock.
+block each other. A step process does not inherit the lock. Every `run` that is declared and not a
+dry run takes the lock, also one that selects no step, so it can wait or be `busy` and creates
+`locks/<tree key>.lock`. `prune` and the end-of-run prune probe the lock with a shared,
+non-blocking `flock`; for that instant a `run` with `--wait 0` can exit 20 `busy`.
+
+The lock file is opened in the private `locks/` directory without following a symlink, never
+blocking. A file that is not a regular file of this user with one link is `internal`, as is a
+`locks/` that is unusable. Its mode is set to 0600. Whatever is in it that is not exactly one
+entry is discarded. A wait ends early, with exit 12 (`interrupted`) and no record, on SIGINT,
+SIGTERM or SIGHUP. `--dry-run` and a repo that is not declared take no lock and create no state.
 
 While a step runs, the lock file records the run id and the step: its session id (also its
 process group id), the start time of its first process and the boot id. The entry is cleared once
-the step's processes have been stopped. A run that gets the lock and finds an entry checks whether that group
+the step's processes have been stopped, and only if it is still that step's. If a step ends with
+processes that could not be stopped, its entry stays, no further step runs (the rest are
+`not_run`), the step ends with the error `processes of the step could not be stopped` (a step
+that would be `pass` becomes `error`; `fail`, `timeout` and `interrupted` stay as they are) and
+the next run is refused `stale_step` while they last. If the
+entry cannot be written, the step is stopped and the run is `internal`, leaving an `incomplete`
+record. A run that gets the lock and finds an entry checks whether that group
 is **verifiably still the same**: the same boot, and either a live process with that id and that
 start time, or, with that process gone, a live process in that session that started no earlier.
+On Linux, where the start time could not be read when the entry was written (`null`), any live
+process in that session counts. An entry whose run id is not a run id is discarded.
 If so, the run exits 20 with `reason: stale_step`, naming the earlier run and the session id.
-`verifyctl` never signals that group; the caller stops it or waits for it to end. Otherwise the
+`verifyctl` never signals that group; the caller stops it or waits for it to end. A live process
+with that id but another start time is a reused id, not the step. Otherwise the
 entry is discarded. On Linux the check reads `/proc`; on macOS it matches the process group and
-start time from `ps`.
+start time from `ps` (not yet implemented, #18: there an entry is always discarded).
 
 ## Config
 

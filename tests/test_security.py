@@ -300,3 +300,32 @@ def test_a_step_cannot_redirect_a_later_dir_out_of_the_tree(
     assert document["result"] == "fail" and document["_exit"] != 0
     assert [s["status"] for s in document["steps"]] == ["pass", "error"], err
     assert not (outside / "escaped").exists() and not (repo / "escaped").exists()
+
+
+# --- refs and remotes that a repository or a caller supplies ---
+
+
+@pytest.mark.parametrize(
+    "base", ["--upload-pack=touch pwned", "-h", "--output=pwned", "HEAD\nmain", "nope", "HEAD^{/x}"]
+)
+def test_a_hostile_base_is_a_bad_base_and_nothing_else(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], base: str
+) -> None:
+    repo = project(tmp_path, monkeypatch, DECLARATION)
+    (repo / "new").write_text("x")
+    capsys.readouterr()
+    code = cli.main(["--json", "run", "--tier", "lite", f"--base={base}"])
+    document = json.loads(capsys.readouterr().out)
+    assert code == 2 and document["error"]["code"] == "bad_base"
+    assert not (repo / "pwned").exists() and not (tmp_path / "pwned").exists()
+
+
+def test_a_remote_that_names_a_helper_gives_no_id_and_runs_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = project(tmp_path, monkeypatch, DECLARATION, remote=False)
+    marker = tmp_path / "pwned"
+    git(repo, "remote", "add", "origin", f"ext::sh -c 'touch {marker}'")
+    document, _ = verify(capsys, "run", "--tier", "lite", code=10)
+    assert document["repo"] is None and document["reason"] == "not_enabled"
+    assert not marker.exists()

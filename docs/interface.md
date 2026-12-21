@@ -499,8 +499,10 @@ invalid declaration runs nothing and writes no record.
   joined into one pipe, and **its own session and process group**, so it has no controlling
   terminal.
 - A command name without a slash is looked up on `PATH`; relative and empty `PATH` entries are
-  dropped, both for the lookup and in the step's environment. A name with a slash is resolved
-  from the step's `dir`. A command that cannot be started makes the step `error`.
+  dropped, both for the lookup and in the step's environment; when no entry is left, or there is
+  no `PATH`, the step gets no `PATH` and no such name is found. A name with a slash is resolved
+  from the step's `dir`. A command that cannot be started makes the step `error`, as does a
+  `dir` that at that moment is not a directory inside the working tree.
 - **Timeout:** the step's process group gets SIGTERM, then SIGKILL after `kill_grace`. The step
   is `timeout` whatever it exits with. Later steps still run.
 - **Leftovers:** when the step's first process exits, anything left in its group is stopped the
@@ -509,7 +511,7 @@ invalid declaration runs nothing and writes no record.
   close, then stops reading.
 - **Signals:** SIGINT, SIGTERM or SIGHUP stops the current group as for a timeout, skips the
   remaining steps (`not_run`) and records `fail`, `interrupted`. A second signal sends SIGKILL at
-  once. A signal that was ignored when `verifyctl` started (as under `nohup`) stays ignored for
+  once and stops waiting for output. A signal that was ignored when `verifyctl` started (as under `nohup`) stays ignored for
   SIGHUP.
 - `verifyctl` signals only process groups it created for a step, never by name or pattern.
 

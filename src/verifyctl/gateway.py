@@ -7,10 +7,12 @@ standard input is always ``/dev/null``. Tests substitute ``tests/fake_gateway.py
 
 from __future__ import annotations
 
+import ctypes
 import enum
 import os
 import signal
 import subprocess
+import sys
 import time
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
@@ -35,6 +37,10 @@ class ChildSpec:
     stderr: Stderr = Stderr.PIPE
     # Its own session and process group (required by ``Child.signal_group``).
     new_session: bool = False
+    # The file to execute when it is not ``argv[0]``; the child still sees ``argv`` as given.
+    executable: str | None = None
+    # Linux, best effort: the child gets SIGTERM if this process dies (PR_SET_PDEATHSIG).
+    die_with_parent: bool = False
 
     def __post_init__(self) -> None:
         if isinstance(self.argv, str | bytes) or not self.argv or not self.argv[0]:
@@ -43,6 +49,8 @@ class ChildSpec:
             raise ValueError("argv entries must be strings without NUL")
         if self.cwd is not None and "\0" in self.cwd:
             raise ValueError("cwd must not contain NUL")
+        if self.executable is not None and "\0" in self.executable:
+            raise ValueError("executable must not contain NUL")
         # The messages never name a value: the environment may hold secrets.
         if any(not k or "=" in k or "\0" in k for k in self.env):
             raise ValueError("env names must be non-empty, without '=' or NUL")
@@ -62,6 +70,19 @@ class Child(Protocol):
     new_session: bool
     stdout: IO[bytes] | None
     stderr: IO[bytes] | None
+    # Something else reaped the child: its exit status is unknown and must not be trusted.
+    lost: bool
+
+    def start_time(self) -> int | None:
+        """The start time from ``/proc`` (clock ticks after boot); ``None`` if unknown."""
+        ...
+
+    def group_alive(self) -> bool:
+        """Whether a process of a ``new_session`` child's group still runs (a zombie does not).
+
+        ``False`` once the child was reaped. Without ``/proc`` it cannot be told and is ``True``.
+        """
+        ...
 
     def poll(self) -> int | None:
         """The exit status if the child ended (which reaps it), else ``None``."""
@@ -76,7 +97,10 @@ class Child(Protocol):
         ...
 
     def signal_group(self, sig: int) -> None:
-        """Signal the group of a ``new_session`` child; nothing once it was reaped."""
+        """Signal the group of a ``new_session`` child; nothing once it was reaped.
+
+        The unreaped child keeps the group id from being reused, so the group is ours.
+        """
         ...
 
     def kill(self) -> None:
@@ -128,6 +152,44 @@ class _Child:
         self.new_session = new_session
         self.stdout = popen.stdout
         self.stderr = popen.stderr
+        self.lost = False
+
+    def start_time(self) -> int | None:
+        if self._popen.returncode is not None:
+            return None
+        stat = _proc_stat(self.pid)
+        return None if stat is None else stat.start_time
+
+    def group_alive(self) -> bool:
+        if not self.new_session:
+            raise ValueError("child has no process group of its own")
+        if not self._unreaped():
+            return False
+        try:
+            names = os.listdir("/proc")
+        except OSError:
+            return True  # TODO(#18): no /proc on macOS, so a stop always takes the full grace
+        if _proc_stat(os.getpid()) is None:
+            return True
+        for name in names:
+            if name.isdigit():
+                stat = _proc_stat(int(name))
+                if stat is not None and stat.group == self.pid and stat.state not in "ZX":
+                    return True
+        return False
+
+    def _unreaped(self) -> bool:
+        """The child is still ours to wait for, so its pid and group id name nothing else."""
+        if self._popen.returncode is not None:
+            return False
+        if hasattr(os, "waitid"):
+            try:
+                os.waitid(os.P_PID, self.pid, os.WEXITED | os.WNOWAIT | os.WNOHANG)
+            except ChildProcessError:
+                self.lost = True
+                self._popen.poll()  # marks it reaped; the status it makes up is not used
+                return False
+        return True
 
     def poll(self) -> int | None:
         return self._popen.poll()
@@ -147,6 +209,7 @@ class _Child:
                 if os.waitid(os.P_PID, self.pid, flags) is not None:
                     break
             except ChildProcessError:  # reaped elsewhere
+                self.lost = True
                 break
             if time.monotonic() >= deadline:
                 return False
@@ -156,12 +219,14 @@ class _Child:
     def signal_group(self, sig: int) -> None:
         if not self.new_session:
             raise ValueError("child has no process group of its own")
-        if self._popen.returncode is not None:
+        if not self._unreaped():
             return  # reaped: the group id may belong to someone else by now
+        if self.pid <= 1 or self.pid == os.getpgrp():
+            raise ValueError("refusing to signal a group that is not the child's own")
         try:
             os.killpg(self.pid, sig)
-        except ProcessLookupError:
-            pass
+        except (ProcessLookupError, PermissionError):
+            pass  # gone, or only another user's processes are left (a setuid program)
 
     def kill(self) -> None:
         # Not Popen.kill: it polls first, which reaps an exited child and frees its group id.
@@ -202,6 +267,45 @@ class _Child:
         return Completed(self._popen.returncode, out or b"", err or b"")
 
 
+@dataclass(frozen=True)
+class _Stat:
+    state: str
+    group: int
+    start_time: int
+
+
+def _proc_stat(pid: int) -> _Stat | None:
+    try:
+        with open(f"/proc/{pid}/stat", "rb") as f:
+            data = f.read()
+        # The command name is in parentheses and may itself hold spaces and parentheses.
+        fields = data[data.rindex(b")") + 2 :].split()
+        return _Stat(fields[0].decode("ascii"), int(fields[2]), int(fields[19]))
+    except (OSError, ValueError, IndexError):
+        return None
+
+
+_PR_SET_PDEATHSIG = 1
+
+
+def _parent_death_hook() -> Callable[[], None] | None:
+    """What to run in a child between fork and exec so that it gets SIGTERM when we die."""
+    if sys.platform != "linux":
+        return None
+    try:
+        prctl = ctypes.CDLL(None, use_errno=True).prctl  # loaded before the fork
+    except (OSError, AttributeError):
+        return None
+    parent = os.getpid()
+
+    def arm() -> None:
+        prctl(_PR_SET_PDEATHSIG, int(signal.SIGTERM), 0, 0, 0)
+        if os.getppid() != parent:  # it died before the request was in place
+            os._exit(127)
+
+    return arm
+
+
 def _keep_exit_statuses() -> None:
     """With SIGCHLD ignored the kernel reaps children itself, and every status reads as 0."""
     if signal.getsignal(signal.SIGCHLD) is not signal.SIG_IGN:
@@ -216,10 +320,11 @@ class SubprocessGateway:
     """The real gateway."""
 
     def start(self, spec: ChildSpec) -> _Child:
-        # TODO(#10): PR_SET_PDEATHSIG for step processes (interface.md, Step execution).
         _keep_exit_statuses()
         popen = subprocess.Popen(
             list(spec.argv),
+            executable=spec.executable,
+            preexec_fn=_parent_death_hook() if spec.die_with_parent else None,
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=spec.stderr.value,

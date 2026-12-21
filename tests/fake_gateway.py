@@ -12,6 +12,7 @@ import signal
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
+from typing import IO
 
 from verifyctl.gateway import ChildSpec, Completed, Stderr
 
@@ -29,11 +30,22 @@ class FakeChild:
         self.pid = pid
         self.new_session = spec.new_session
         joined = result.stderr if spec.stderr is Stderr.STDOUT else b""
-        self.stdout = io.BytesIO(result.stdout + joined)
-        self.stderr = io.BytesIO(result.stderr) if spec.stderr is Stderr.PIPE else None
+        self.stdout: IO[bytes] | None = io.BytesIO(result.stdout + joined)
+        self.stderr: IO[bytes] | None = (
+            io.BytesIO(result.stderr) if spec.stderr is Stderr.PIPE else None
+        )
         self.signals: list[int] = []
+        self.lost = False
         self.reaped = False
         self._code = None if result.running else result.returncode
+
+    def start_time(self) -> int | None:
+        return None
+
+    def group_alive(self) -> bool:
+        if not self.new_session:
+            raise ValueError("child has no process group of its own")
+        return not self.reaped and self._code is None
 
     def poll(self) -> int | None:
         self.reaped = self._code is not None

@@ -1,0 +1,366 @@
+"""Run one declared step (interface.md, Step execution and Step environment).
+
+Each step has its own session and process group, and only that group is ever signalled, while
+the step's unreaped first process still holds the group id. A process that starts its own session
+leaves the group and is not stopped: a documented limit.
+
+Order of one step: watch for the first process to exit (or a timeout or signal), stop what is
+left in the group, read what is left in the pipe, reap.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import select
+import signal
+import time
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from contextlib import AbstractContextManager
+from dataclasses import dataclass, replace
+from enum import StrEnum
+from typing import IO, Literal, Protocol
+
+from verifyctl.gateway import Child, ChildSpec, Clock, Gateway, Stderr, signal_handlers
+
+_TICK = 0.02  # how often the exit, the timeout and signals are looked at
+_GROUP_CHECK = 0.05  # asking whether the group still runs reads all of /proc
+_AFTER_EOF = 0.005
+_CHUNK = 64 * 1024
+_KILL_WAIT = 2.0  # for processes to go after SIGKILL
+_LAST_READ = 0.2  # for output still in the pipe after a second signal
+
+_GIT_VARIABLES = re.compile(
+    r"GIT_(DIR|WORK_TREE|INDEX_FILE|COMMON_DIR|OBJECT_DIRECTORY|ALTERNATE_OBJECT_DIRECTORIES"
+    r"|QUARANTINE_PATH|NAMESPACE|PREFIX|CONFIG|CONFIG_PARAMETERS|CONFIG_COUNT"
+    r"|CONFIG_KEY_[0-9]+|CONFIG_VALUE_[0-9]+)"
+)
+
+
+class StepStatus(StrEnum):
+    PASS = "pass"
+    FAIL = "fail"
+    TIMEOUT = "timeout"
+    ERROR = "error"
+    INTERRUPTED = "interrupted"
+    NOT_RUN = "not_run"
+
+
+# TODO(#7): the declaration supplies these, with defaults filled in and ``dir`` validated.
+@dataclass(frozen=True)
+class Step:
+    name: str
+    argv: Sequence[str]
+    timeout_s: float
+    dir: str = "."  # relative to the tree root
+    package: str | None = None  # None: a repo-wide step
+
+
+@dataclass(frozen=True)
+class StepContext:
+    """What one run tells its steps."""
+
+    tree: str
+    run_id: str
+    tier: Literal["lite", "full"]
+    base_commit: str  # the merge base; empty when there is no commit
+    changed_files: str
+    packages: Sequence[str]  # the selected ones, in run order
+
+
+@dataclass(frozen=True)
+class StepProcess:
+    """What the lock records while a step runs (interface.md, Locking).
+
+    TODO(#14): add the boot id, and record this in the lock file.
+    """
+
+    session_id: int  # also the process group id
+    start_time: int | None  # of the first process, from /proc; None without it (#18)
+
+
+class StepObserver(Protocol):
+    def started(self, process: StepProcess) -> None: ...
+
+    def stopped(self) -> None:
+        """The group is gone. Not called when something in it could not be stopped."""
+        ...
+
+
+@dataclass(frozen=True)
+class StepResult:
+    status: StepStatus
+    exit_code: int | None = None
+    signal: int | None = None
+    duration_s: float | None = None
+    error: str | None = None  # why the step is ``error``; holds no environment value
+
+
+class Interrupts:
+    """Counts SIGINT, SIGTERM and SIGHUP inside the block. Main thread only.
+
+    One instance covers a whole run, so a signal between two steps counts too. A SIGHUP that
+    was ignored on entry (as under ``nohup``) stays ignored.
+    """
+
+    def __init__(self) -> None:
+        self.count = 0
+        self._handlers: AbstractContextManager[None] | None = None
+
+    def _note(self, _signum: int) -> None:
+        self.count += 1
+
+    def __enter__(self) -> Interrupts:
+        signums = [signal.SIGINT, signal.SIGTERM]
+        if signal.getsignal(signal.SIGHUP) is not signal.SIG_IGN:
+            signums.append(signal.SIGHUP)
+        self._handlers = signal_handlers(signums, self._note)
+        self._handlers.__enter__()
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        assert self._handlers is not None
+        self._handlers.__exit__(None, None, None)
+
+
+def _search_path(env: Mapping[str, str]) -> list[str]:
+    return [entry for entry in env.get("PATH", "").split(os.pathsep) if entry.startswith("/")]
+
+
+def step_environment(
+    caller: Mapping[str, str], drop_env: Iterable[str], context: StepContext, package: str | None
+) -> dict[str, str]:
+    """The environment of a step (interface.md, Step environment)."""
+    dropped = set(drop_env)
+    env = {
+        name: value
+        for name, value in caller.items()
+        if name not in dropped and not _GIT_VARIABLES.fullmatch(name)
+    }
+    # An empty PATH would mean the current directory, so with no entry left there is none.
+    entries = _search_path(env)
+    env.pop("PATH", None)
+    if entries:
+        env["PATH"] = os.pathsep.join(entries)
+    env["VERIFYCTL_RUN_ID"] = context.run_id
+    env["VERIFYCTL_TIER"] = context.tier
+    env["VERIFYCTL_TREE"] = context.tree
+    env["VERIFYCTL_PACKAGE"] = package or ""
+    env["VERIFYCTL_PACKAGES"] = " ".join(context.packages)
+    env["VERIFYCTL_BASE"] = context.base_commit
+    env["VERIFYCTL_CHANGED_FILES"] = context.changed_files
+    return env
+
+
+def _step_dir(tree: str, directory: str) -> str:
+    """The real path of ``dir``; ``OSError`` unless it is a directory inside the tree."""
+    if os.path.isabs(directory):
+        raise OSError("dir must be relative to the tree root")
+    root = os.path.realpath(tree)
+    found = os.path.realpath(os.path.join(root, directory))
+    if os.path.commonpath([root, found]) != root:
+        raise OSError("dir leads outside the tree")
+    if not os.path.isdir(found):
+        raise OSError("dir is not a directory")
+    return found
+
+
+def _executable(name: str, env: Mapping[str, str]) -> str:
+    """What to execute for ``argv[0]``. A name with a slash is resolved from the step's dir."""
+    if "/" in name:
+        return name
+    for entry in _search_path(env):
+        candidate = os.path.join(entry, name)
+        if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+            return candidate
+    raise OSError("command not found on PATH")
+
+
+class _Output:
+    """The step's one pipe, read a chunk at a time so that no amount of output holds us up."""
+
+    def __init__(self, stream: IO[bytes], sink: Callable[[bytes], object]) -> None:
+        self._fd = stream.fileno()
+        os.set_blocking(self._fd, False)
+        self._poll = select.poll()
+        self._poll.register(self._fd, select.POLLIN)
+        self._sink = sink
+        self.eof = False
+
+    def pump(self, timeout: float) -> bool:
+        """Wait up to ``timeout`` for output and pass one chunk on; whether there was any."""
+        timeout = max(timeout, 0.0)  # a negative poll timeout would wait for ever
+        if self.eof:
+            time.sleep(min(timeout, _AFTER_EOF))
+            return False
+        if not self._poll.poll(timeout * 1000):
+            return False
+        try:
+            chunk = os.read(self._fd, _CHUNK)
+        except BlockingIOError:
+            return False
+        if not chunk:
+            self.eof = True
+            return False
+        self._sink(chunk)
+        return True
+
+
+def _discard(_chunk: bytes) -> None:
+    pass
+
+
+class StepRunner:
+    """Runs steps one at a time. Call inside ``interrupts``; after a signal the rest are
+    ``not_run``."""
+
+    def __init__(
+        self,
+        gateway: Gateway,
+        clock: Clock,
+        interrupts: Interrupts,
+        *,
+        env: Mapping[str, str],
+        kill_grace: float,
+        drop_env: Iterable[str] = (),
+        drain_s: float = 5.0,  # on top of kill_grace (interface.md, Output after exit)
+    ) -> None:
+        self._gateway = gateway
+        self._clock = clock
+        self._interrupts = interrupts
+        self._env = dict(env)
+        self._drop_env = tuple(drop_env)
+        self._kill_grace = kill_grace
+        self._drain_s = drain_s
+
+    def run(
+        self,
+        step: Step,
+        context: StepContext,
+        # TODO(#11): the log writer (bounded buffer, cleaning, masking) is this sink.
+        sink: Callable[[bytes], object] = _discard,
+        observer: StepObserver | None = None,
+    ) -> StepResult:
+        """Run ``step`` and return once its group is stopped. ``sink`` gets the raw output,
+        stdout and stderr joined. If it raises, the group is killed and the error propagates."""
+        if self._interrupts.count:
+            return StepResult(StepStatus.NOT_RUN)
+        began = self._clock.monotonic()
+        try:
+            child = self._start(step, context)
+        except OSError as error:
+            return self._not_started(began, error.strerror or str(error))
+        except ValueError:  # NUL, or a character that cannot be passed to a program
+            return self._not_started(began, "the command holds text that cannot be passed on")
+
+        ended: StepStatus | None = None
+        try:
+            if observer is not None:
+                observer.started(StepProcess(child.pid, child.start_time()))
+            assert child.stdout is not None
+            output = _Output(child.stdout, sink)
+            ended = self._watch(child, output, began + step.timeout_s)
+            # Counted from here, where the first process exited or was told to.
+            drain_by = self._clock.monotonic() + self._kill_grace + self._drain_s
+            self._stop(child, output)
+            self._drain(output, drain_by)
+        finally:
+            code = self._release(child, observer)
+
+        duration = self._clock.monotonic() - began
+        exit_code = code if code is not None and code >= 0 else None
+        signum = -code if code is not None and code < 0 else None
+        if ended is None:
+            if code is None or child.lost:
+                return StepResult(
+                    StepStatus.ERROR, duration_s=duration, error="the exit status was lost"
+                )
+            ended = StepStatus.PASS if code == 0 else StepStatus.FAIL
+        return StepResult(ended, exit_code, signum, duration)
+
+    def _not_started(self, began: float, reason: str) -> StepResult:
+        duration = self._clock.monotonic() - began
+        return StepResult(StepStatus.ERROR, duration_s=duration, error=reason)
+
+    def _start(self, step: Step, context: StepContext) -> Child:
+        cwd = _step_dir(context.tree, step.dir)
+        env = step_environment(self._env, self._drop_env, context, step.package)
+        spec = ChildSpec(
+            step.argv,
+            env=env,
+            cwd=cwd,
+            stderr=Stderr.STDOUT,
+            new_session=True,
+            die_with_parent=True,
+        )
+        executable = _executable(spec.argv[0], env)
+        return self._gateway.start(replace(spec, executable=executable))
+
+    def _watch(self, child: Child, output: _Output, deadline: float) -> StepStatus | None:
+        """Read until the first process exits (``None``), or a signal or the timeout."""
+        while True:
+            # A signal first: an exit seen in the same look may be its doing.
+            if self._interrupts.count:
+                return StepStatus.INTERRUPTED
+            if child.wait_exited(0):
+                return None
+            left = deadline - self._clock.monotonic()
+            if left <= 0:
+                return StepStatus.TIMEOUT
+            output.pump(min(_TICK, left))
+
+    def _wait_for_group(
+        self, child: Child, output: _Output, seconds: float, *, until_signals: int | None = None
+    ) -> None:
+        deadline = self._clock.monotonic() + seconds
+        next_check = 0.0
+        while (now := self._clock.monotonic()) < deadline:
+            if until_signals is not None and self._interrupts.count >= until_signals:
+                return
+            if now >= next_check:
+                if child.wait_exited(0) and not child.group_alive():
+                    return
+                next_check = now + _GROUP_CHECK
+            output.pump(_TICK)
+
+    def _stop(self, child: Child, output: _Output) -> None:
+        """SIGTERM, the grace, SIGKILL: for a timeout, a signal and leftovers alike."""
+        if child.group_alive():
+            child.signal_group(signal.SIGTERM)
+            # A second signal ends the grace.
+            self._wait_for_group(child, output, self._kill_grace, until_signals=2)
+        # Also when nothing was seen: a fork can slip past a look at /proc.
+        child.signal_group(signal.SIGKILL)
+        self._wait_for_group(child, output, _KILL_WAIT)
+
+    def _drain(self, output: _Output, deadline: float) -> None:
+        """Read until the pipe closes; something outside the group may hold it open."""
+        hurried: float | None = None
+        while not output.eof:
+            now = self._clock.monotonic()
+            if self._interrupts.count >= 2 and hurried is None:
+                hurried = now + _LAST_READ
+            end = deadline if hurried is None else min(deadline, hurried)
+            if now >= end:
+                return
+            output.pump(min(_TICK, end - now))
+
+    def _release(self, child: Child, observer: StepObserver | None) -> int | None:
+        """Make sure of the group, reap the first process and return its status.
+
+        Runs on every way out. A first process that survives SIGKILL is not waited for.
+        """
+        child.signal_group(signal.SIGKILL)
+        deadline = self._clock.monotonic() + _KILL_WAIT
+        while (not child.wait_exited(0) or child.group_alive()) and (
+            self._clock.monotonic() < deadline
+        ):
+            time.sleep(_GROUP_CHECK)
+        exited = child.wait_exited(0)
+        gone = exited and not child.group_alive()  # asked before reaping frees the group id
+        code = child.wait(5) if exited else None
+        if child.stdout is not None:
+            child.stdout.close()
+        if gone and observer is not None:
+            observer.stopped()
+        return code

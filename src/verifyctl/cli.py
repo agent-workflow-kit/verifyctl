@@ -15,7 +15,7 @@ from verifyctl.errors import ErrorCode, ExitCode, VerifyctlError
 from verifyctl.output import printable, render_json
 
 PROG = "verifyctl"
-# argparse messages repeat what was typed, which can be of any size.
+# Usage messages repeat what was typed, which can be of any size.
 MAX_USAGE_MESSAGE = 1000
 
 
@@ -54,6 +54,8 @@ HANDLERS: dict[str, Handler] = {
 
 class _UsageError(VerifyctlError):
     def __init__(self, message: str, usage: str = "") -> None:
+        if len(message) > MAX_USAGE_MESSAGE:
+            message = message[:MAX_USAGE_MESSAGE] + "..."
         super().__init__(ErrorCode.USAGE, message)
         self.usage = usage
 
@@ -64,9 +66,11 @@ class _Parser(argparse.ArgumentParser):
     def __init__(self, **kwargs: Any) -> None:
         super().__init__(allow_abbrev=False, **kwargs)
 
+    def print_help(self, file: Any = None) -> None:
+        # argparse's own writer swallows OSError, which would report lost help as success.
+        _emit(self.format_help())
+
     def error(self, message: str) -> NoReturn:
-        if len(message) > MAX_USAGE_MESSAGE:
-            message = message[:MAX_USAGE_MESSAGE] + "..."
         raise _UsageError(message, self.format_usage())
 
 
@@ -130,10 +134,10 @@ def build_parser() -> argparse.ArgumentParser:
         description="Run a repo's declared checks and report the result.",
         parents=[_global_flags("")],
     )
-    parser.add_argument("--version", action="version", version=f"{PROG} {__version__}")
-    commands = parser.add_subparsers(
-        dest="command", metavar="<command>", required=True, parser_class=_Parser
-    )
+    # Not argparse's "version" action, which exits before the rest of the line is checked.
+    parser.add_argument("--version", action="store_true", help="print the version")
+    # A command is required unless --version is given (_check).
+    commands = parser.add_subparsers(dest="command", metavar="<command>", parser_class=_Parser)
     after = _global_flags("_after")
 
     def command(name: str, help_text: str) -> argparse.ArgumentParser:
@@ -183,8 +187,12 @@ def _merge_globals(args: argparse.Namespace) -> None:
             setattr(args, name, value)
 
 
-def _check(args: argparse.Namespace) -> None:
+def _check(args: argparse.Namespace, usage: str) -> None:
     """The flag rules that argparse does not express."""
+    if args.version and args.command is not None:
+        raise _UsageError("--version cannot be combined with a command", usage)
+    if not args.version and args.command is None:
+        raise _UsageError("the following arguments are required: <command>", usage)
     if args.verbose and args.quiet:
         raise _UsageError("--verbose and --quiet cannot be combined")
     if args.config is not None and (not os.path.exists(args.config) or os.path.isdir(args.config)):
@@ -202,8 +210,20 @@ def _check(args: argparse.Namespace) -> None:
 
 
 def _write(stream: TextIO | None, text: str) -> None:
-    if stream is not None:  # None when the file descriptor was closed
+    if stream is None:  # the file descriptor was closed
+        return
+    try:
         stream.write(text)
+    except UnicodeEncodeError as error:
+        # Nothing was written. JSON is ASCII, so only text for people gets here.
+        stream.write(text.encode(error.encoding, "replace").decode(error.encoding))
+
+
+def _emit(text: str) -> None:
+    """Write to stdout what the caller is owed: losing it is never success."""
+    if sys.stdout is None:
+        raise OSError("stdout is closed")
+    _write(sys.stdout, text)
 
 
 def _report(error: VerifyctlError, *, as_json: bool) -> int:
@@ -213,7 +233,34 @@ def _report(error: VerifyctlError, *, as_json: bool) -> int:
         _write(sys.stderr, error.usage)
     reason = f" ({error.reason})" if error.reason else ""
     _write(sys.stderr, f"{PROG}: error: {error.code}{reason}: {printable(error.message)}\n")
+    if as_json and sys.stdout is None:  # the envelope was not delivered
+        return ExitCode.INTERNAL
     return error.exit_code
+
+
+def _traceback_without_messages(exc: BaseException) -> str:
+    """Frames and exception types, causes first. An exception's text can hold a secret."""
+    chain: list[tuple[BaseException, str]] = []
+    seen: set[int] = set()
+    current: BaseException | None = exc
+    link = ""
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        chain.append((current, link))
+        if current.__cause__ is not None:
+            current, link = current.__cause__, "The above exception was the direct cause of"
+        elif not current.__suppress_context__:
+            current, link = current.__context__, "While handling the above exception came"
+        else:
+            current = None
+    parts: list[str] = []
+    for error, following in reversed(chain):
+        parts.append("Traceback (most recent call last):\n")
+        parts += traceback.format_tb(error.__traceback__)
+        parts.append(f"{type(error).__qualname__}\n")
+        if following:
+            parts.append(f"\n{following} this one:\n\n")
+    return "".join(parts)
 
 
 def _run(argv: list[str]) -> int:
@@ -221,12 +268,16 @@ def _run(argv: list[str]) -> int:
     as_json = "--json" in (argv[: argv.index("--")] if "--" in argv else argv)
     verbose = False
     try:
-        args = build_parser().parse_args(argv)
+        parser = build_parser()
+        args = parser.parse_args(argv)
         _merge_globals(args)
         as_json, verbose = args.json, args.verbose
-        _check(args)
+        _check(args, parser.format_usage())
+        if args.version:
+            _emit(f"{PROG} {__version__}\n")
+            return ExitCode.OK
         result = HANDLERS[args.command](args)
-    except SystemExit as exit_:  # argparse, for --help and --version
+    except SystemExit as exit_:  # argparse, for --help
         return int(exit_.code or 0)
     except VerifyctlError as error:
         return _report(error, as_json=as_json)
@@ -235,29 +286,37 @@ def _run(argv: list[str]) -> int:
         return _report(VerifyctlError(ErrorCode.INTERRUPTED, "interrupted"), as_json=as_json)
     except Exception as exc:
         if verbose:
-            for line in "".join(traceback.format_exception(exc)).splitlines():
+            for line in _traceback_without_messages(exc).splitlines():
                 _write(sys.stderr, printable(line) + "\n")
-        # The exception's own text can hold a config value or file content, so it is left out.
+        # The exception's own text can hold a config value or file content, so it is left out,
+        # here and from the traceback.
         message = f"unexpected {type(exc).__name__}; --verbose shows where"
         return _report(VerifyctlError(ErrorCode.INTERNAL, message), as_json=as_json)
     if args.json:
-        _write(sys.stdout, render_json(result.payload))
+        _emit(render_json(result.payload))
     else:
         for line in result.human.splitlines():
-            _write(sys.stdout, printable(line) + "\n")
+            _emit(printable(line) + "\n")
     return result.exit_code
 
 
+def _discard(stream: TextIO | None) -> None:
+    """Point a stream at /dev/null, so that the flush at exit cannot fail or block."""
+    if stream is None:
+        return
+    devnull = os.open(os.devnull, os.O_WRONLY)
+    os.dup2(devnull, stream.fileno())
+    os.close(devnull)
+
+
 def _discard_if_broken(stream: TextIO | None) -> None:
-    """Point a stream that cannot be written at /dev/null, so that exit stays quiet."""
+    """Discard a stream that cannot be written, so that exit stays quiet."""
     if stream is None:
         return
     try:
         stream.flush()
     except OSError:
-        devnull = os.open(os.devnull, os.O_WRONLY)
-        os.dup2(devnull, stream.fileno())
-        os.close(devnull)
+        _discard(stream)
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -271,5 +330,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         # Our output was not delivered (closed pipe, full disk): never report success.
         _discard_if_broken(sys.stdout)
         _discard_if_broken(sys.stderr)
+        return ExitCode.INTERNAL
+    except KeyboardInterrupt:
+        # Interrupted while writing: the output is incomplete, and its reader may be stuck.
+        # TODO(#13): SIGTERM and SIGHUP.
+        _discard(sys.stdout)
+        _discard(sys.stderr)
         return ExitCode.INTERNAL
     return code

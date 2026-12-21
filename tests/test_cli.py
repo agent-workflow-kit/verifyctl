@@ -1,6 +1,8 @@
 import argparse
+import io
 import json
 import os
+import signal
 import sys
 from pathlib import Path
 
@@ -268,6 +270,112 @@ def test_help(argv: list[str], capsys: pytest.CaptureFixture[str]) -> None:
     assert capsys.readouterr().out.startswith("usage: verifyctl")
 
 
+@pytest.mark.parametrize(
+    "argv",
+    [
+        "--version run --tier lite",
+        "--version validate",
+        "--version --bogus",
+        "--version nonsense",
+        "--version --verbose --quiet",
+        "--bogus --version",
+    ],
+)
+def test_version_does_not_hide_the_rest_of_the_command_line(
+    argv: str, seen: list[argparse.Namespace], capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert cli.main([*argv.split(), "--json"]) == 2
+    assert error_of(capsys.readouterr().out)["code"] == "usage"
+    assert seen == []
+
+
+@pytest.mark.parametrize("argv", [["--json", "--version"], ["--version", "--quiet", "--tree", "x"]])
+def test_version_with_global_flags(argv: list[str], capsys: pytest.CaptureFixture[str]) -> None:
+    assert cli.main(argv) == 0
+    assert capsys.readouterr() == (f"verifyctl {__version__}\n", "")
+
+
+def test_help_exits_at_once(
+    seen: list[argparse.Namespace], capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert cli.main(["--help", "--bogus"]) == 0
+    assert cli.main(["run", "-h", "--bogus"]) == 0
+    assert seen == []
+
+
+def test_a_huge_config_path_is_not_echoed_whole(capsys: pytest.CaptureFixture[str]) -> None:
+    assert cli.main(["--json", "--config", "x" * 100_000, "validate"]) == 2
+    captured = capsys.readouterr()
+    assert "--config" in error_of(captured.out)["message"]
+    assert len(captured.out) < 3000 and len(captured.err) < 3000
+
+
+# --- a stream that was closed, or that cannot encode the text ---
+
+
+def succeed_with(monkeypatch: pytest.MonkeyPatch, human: str, payload: dict[str, str]) -> None:
+    def handler(args: argparse.Namespace) -> cli.Result:
+        return cli.Result(payload, human, ExitCode.FAIL)
+
+    monkeypatch.setitem(cli.HANDLERS, "validate", handler)
+
+
+@pytest.mark.parametrize(
+    "argv", [["validate"], ["validate", "--json"], ["--version"], ["--help"], ["run", "--help"]]
+)
+def test_output_owed_to_a_closed_stdout_is_not_success(
+    argv: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    succeed_with(monkeypatch, "ok", {"a": "b"})
+    monkeypatch.setattr(sys, "stdout", None)
+    assert cli.main(argv) == 1
+
+
+def test_an_error_envelope_owed_to_a_closed_stdout(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    fail_with(monkeypatch, VerifyctlError(ErrorCode.NOT_FOUND, "nothing"))
+    monkeypatch.setattr(sys, "stdout", None)
+    assert cli.main(["run", "--tier", "lite", "--json"]) == 1
+    assert "not_found: nothing" in capsys.readouterr().err
+    # Nothing was owed to stdout: the error keeps its own code.
+    assert cli.main(["run", "--tier", "lite"]) == 10
+
+
+def test_a_closed_stderr_is_tolerated(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    fail_with(monkeypatch, VerifyctlError(ErrorCode.NOT_FOUND, "nothing"))
+    monkeypatch.setattr(sys, "stderr", None)
+    assert cli.main(["run", "--tier", "lite", "--json"]) == 10
+    assert error_of(capsys.readouterr().out)["code"] == "not_found"
+
+
+def ascii_stream() -> io.TextIOWrapper:
+    return io.TextIOWrapper(io.BytesIO(), encoding="ascii", errors="strict", newline="\n")
+
+
+def written(stream: io.TextIOWrapper) -> bytes:
+    stream.flush()
+    buffer = stream.buffer
+    assert isinstance(buffer, io.BytesIO)
+    return buffer.getvalue()
+
+
+def test_unencodable_text_is_replaced_and_the_exit_code_kept(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    succeed_with(monkeypatch, "caf\u00e9 \x1b", {"a": "caf\u00e9"})
+    fail_with(monkeypatch, VerifyctlError(ErrorCode.NOT_FOUND, "caf\u00e9"))
+    out, err = ascii_stream(), ascii_stream()
+    monkeypatch.setattr(sys, "stdout", out)
+    monkeypatch.setattr(sys, "stderr", err)
+    assert cli.main(["validate"]) == 12
+    assert written(out) == b"caf? ?\n"
+    assert cli.main(["run", "--tier", "lite"]) == 10
+    assert written(err) == b"verifyctl: error: not_found: caf?\n"
+
+
 # --- results and errors ---
 
 
@@ -347,8 +455,42 @@ def test_an_unexpected_exception(
     assert error_of(captured.out)["code"] == "internal"
     assert "KeyError" in captured.out
     assert "secret-value" not in captured.out + captured.err
+
+
+@pytest.mark.parametrize("link", ["cause", "context"])
+def test_a_verbose_traceback_has_types_and_frames_but_no_messages(
+    link: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    secret = "-".join(("swordfish", ""))  # frames quote source lines, so not a literal
+
+    def handler(args: argparse.Namespace) -> cli.Result:
+        try:
+            raise KeyError(secret + "inner")
+        except KeyError as inner:
+            error = ValueError(secret + "outer")
+            error.add_note(secret + "note")
+            if link == "cause":
+                raise error from inner
+            raise error  # noqa: B904
+
+    monkeypatch.setitem(cli.HANDLERS, "validate", handler)
+    assert cli.main(["validate", "--verbose", "--json"]) == 1
+    captured = capsys.readouterr()
+    assert secret not in captured.out + captured.err
+    for expected in ("Traceback", "KeyError", "ValueError", f'File "{__file__}"'):
+        assert expected in captured.err
+    assert captured.err.index("KeyError") < captured.err.index("ValueError")
+
+
+def test_a_verbose_traceback_is_sanitized(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    hostile = type("Bad\x1b[2J\u202e", (Exception,), {})
+    fail_with(monkeypatch, hostile())
     assert cli.main(["run", "--tier", "lite", "--verbose"]) == 1
-    assert "Traceback" in capsys.readouterr().err
+    err = capsys.readouterr().err
+    assert "Traceback" in err and "Bad\ufffd[2J\ufffd" in err
+    assert "\x1b" not in err and "\u202e" not in err
 
 
 # --- the real process ---
@@ -373,13 +515,100 @@ def test_non_utf8_argument_in_a_real_process() -> None:
     error_of(out.decode("ascii"))
 
 
-@pytest.mark.parametrize("argv", [["--help"], ["--version"], ["run", "--tier", "lite", "--json"]])
-def test_a_closed_stdout_is_not_success_and_not_noisy(argv: list[str]) -> None:
+OUTPUT_ARGVS = [["--help"], ["--version"], ["run", "--help"], ["run", "--tier", "lite", "--json"]]
+
+
+def child_env(unbuffered: bool, **extra: str) -> dict[str, str]:
+    env = {k: v for k, v in os.environ.items() if k != "PYTHONUNBUFFERED"}
+    if unbuffered:
+        env["PYTHONUNBUFFERED"] = "1"
+    return env | extra
+
+
+def redirected(redirect: str, argv: list[str]) -> tuple[str, ...]:
+    module = (sys.executable, "-m", "verifyctl", *argv)
+    return ("sh", "-c", f'exec "$@" {redirect}', "sh", *module)
+
+
+def assert_quiet_failure(code: int, err: bytes) -> None:
+    assert code == 1
+    assert b"Traceback" not in err and b"Exception ignored" not in err
+
+
+@pytest.mark.parametrize("unbuffered", [True, False])
+@pytest.mark.parametrize("argv", OUTPUT_ARGVS)
+def test_a_closed_pipe_is_not_success_and_not_noisy(argv: list[str], unbuffered: bool) -> None:
     child = SubprocessGateway().start(
-        ChildSpec((sys.executable, "-m", "verifyctl", *argv), env=os.environ)
+        ChildSpec((sys.executable, "-m", "verifyctl", *argv), env=child_env(unbuffered))
     )
     assert child.stdout is not None and child.stderr is not None
     child.stdout.close()  # before the child has started to write
     err = child.stderr.read()
+    assert_quiet_failure(child.wait(timeout=60), err)
+
+
+@pytest.mark.skipif(not os.path.exists("/dev/full"), reason="no /dev/full")
+@pytest.mark.parametrize("unbuffered", [True, False])
+@pytest.mark.parametrize("argv", OUTPUT_ARGVS)
+def test_a_full_disk_is_not_success_and_not_noisy(argv: list[str], unbuffered: bool) -> None:
+    done = SubprocessGateway().run(
+        redirected(">/dev/full", argv), env=child_env(unbuffered), timeout=60
+    )
+    assert_quiet_failure(done.returncode, done.stderr)
+
+
+@pytest.mark.parametrize("argv", OUTPUT_ARGVS)
+def test_a_closed_file_descriptor_is_not_success(argv: list[str]) -> None:
+    done = SubprocessGateway().run(redirected(">&-", argv), env=os.environ, timeout=60)
+    assert_quiet_failure(done.returncode, done.stderr)
+
+
+# A real process whose `validate` has a result: argv is the size of the text, then the command line.
+STUB = """
+import signal, sys
+from verifyctl import cli
+from verifyctl.errors import ExitCode
+
+signal.signal(signal.SIGINT, signal.default_int_handler)
+text = "\\u00e9" * int(sys.argv[1])
+cli.HANDLERS["validate"] = lambda args: cli.Result({"a": text}, text, ExitCode.FAIL)
+raise SystemExit(cli.main(sys.argv[2:]))
+"""
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {"PYTHONIOENCODING": "ascii"},
+        {"LC_ALL": "C", "PYTHONUTF8": "0", "PYTHONCOERCECLOCALE": "0", "PYTHONIOENCODING": ""},
+    ],
+)
+@pytest.mark.parametrize("as_json", [True, False])
+def test_a_non_utf8_stdout(extra: dict[str, str], as_json: bool) -> None:
+    argv = ["validate", "--json"] if as_json else ["validate"]
+    done = SubprocessGateway().run(
+        (sys.executable, "-c", STUB, "2", *argv), env=child_env(False, **extra), timeout=60
+    )
+    assert (done.returncode, done.stderr) == (12, b"")
+    if as_json:
+        assert json.loads(done.stdout.decode("ascii")) == {"a": "\u00e9\u00e9"}
+    else:
+        assert done.stdout == b"??\n"
+
+
+@pytest.mark.parametrize("unbuffered", [True, False])
+@pytest.mark.parametrize("flags", [[], ["--json"]])
+def test_an_interrupt_while_the_result_is_written(flags: list[str], unbuffered: bool) -> None:
+    child = SubprocessGateway().start(
+        ChildSpec(
+            (sys.executable, "-c", STUB, "2000000", "validate", *flags),
+            env=child_env(unbuffered, PYTHONIOENCODING="utf-8"),
+            new_session=True,
+        )
+    )
+    assert child.stdout is not None and child.stderr is not None
+    # The result is far larger than a pipe: once it has started, the child cannot finish.
+    assert os.read(child.stdout.fileno(), 1)
+    child.signal_group(signal.SIGINT)
     assert child.wait(timeout=60) == 1
-    assert b"Traceback" not in err and b"Exception ignored" not in err
+    assert child.stderr.read() == b""

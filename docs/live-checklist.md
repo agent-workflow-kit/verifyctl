@@ -31,6 +31,8 @@ prerequisite is missing is skipped with the reason (`-rs`).
 | 2026-12-21 | Linux 5.15 (x86_64) | 2.34.1 | 3.13.6 | 8 passed, 2 skipped (git 2.54 hooks, reftable) |
 | 2026-12-21 | Linux 5.15 (x86_64) | 2.34.1 | 3.12.8 | 10 passed, 2 skipped (git 2.54 hooks, reftable), after review round 1 |
 | 2026-12-21 | Linux 5.15 (x86_64) | 2.56.1 (scratch build from source, not a release package; git 2.54.0 itself not tested) | 3.12.8 | `test_nothing_runs_for_config_based_hooks` and `test_a_reftable_repository_works` passed (reviewers' run) |
+| 2026-12-21 | Linux 5.15 (x86_64) | 2.34.1 | 3.12.8 | 10 passed, 2 skipped (git 2.54 hooks, reftable), after merging main |
+| 2026-12-21 | Linux 5.15 (x86_64) | 2.34.1 | 3.13.6 | 10 passed, 2 skipped (git 2.54 hooks, reftable), after merging main |
 
 ### What the hostile-repository test can detect
 

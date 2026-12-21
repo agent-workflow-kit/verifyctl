@@ -5,7 +5,10 @@ description = "Run a repo's declared checks and report the result."
 readme = "README.md"
 requires-python = ">=3.12"
 license = "MIT"
-dependencies = ["pyyaml>=6,<7"]
+dependencies = [
+    "pydantic>=2.7,<3",
+    "pyyaml>=6,<7",
+]
 
 [project.scripts]
 verifyctl = "verifyctl.cli:main"

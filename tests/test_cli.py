@@ -131,11 +131,59 @@ def test_command_flags_reach_the_handler(seen: list[argparse.Namespace]) -> None
         "lite",
         "main",
         ["a", "b"],
-        "0",
+        0.0,
         True,
     )
     assert (last.tier, last.any_branch, last.repo) == ("full", True, "local/x")
-    assert (prune.older_than, prune.dry_run) == ("7d", True)
+    assert (prune.older_than, prune.dry_run) == (7 * 86400, True)
+
+
+@pytest.mark.parametrize(
+    ("argv", "seconds"),
+    [
+        ("run --tier lite --wait 0", 0.0),
+        ("run --tier lite --wait 0ms", 0.0),
+        ("run --tier lite --wait 1.5m", 90.0),
+        ("prune --older-than 36h", 129600.0),
+        ("prune --older-than 500ms", 0.5),
+    ],
+)
+def test_durations_reach_the_handler_in_seconds(
+    argv: str, seconds: float, seen: list[argparse.Namespace]
+) -> None:
+    assert cli.main(argv.split()) == 0
+    (args,) = seen
+    assert (args.wait if args.command == "run" else args.older_than) == seconds
+
+
+@pytest.mark.parametrize(
+    ("argv", "flag"),
+    [
+        (["run", "--tier", "lite", "--wait", "1h"], "--wait"),
+        (["run", "--tier", "lite", "--wait", "1d"], "--wait"),
+        (["run", "--tier", "lite", "--wait=-1"], "--wait"),
+        (["run", "--tier", "lite", "--wait", "soon"], "--wait"),
+        (["run", "--tier", "lite", "--wait", "nan"], "--wait"),
+        (["run", "--tier", "lite", "--wait", "9" * 5000], "--wait"),
+        (["run", "--tier", "lite", "--dry-run", "--wait", "x"], "--wait"),
+        (["prune", "--older-than", "0"], "--older-than"),
+        (["prune", "--older-than", "0d"], "--older-than"),
+        (["prune", "--older-than", "1w"], "--older-than"),
+        (["prune", "--older-than", "\u0661d"], "--older-than"),
+        (["prune", "--older-than", " 1d"], "--older-than"),
+    ],
+)
+def test_a_value_that_is_not_a_duration_is_a_usage_error(
+    argv: list[str],
+    flag: str,
+    seen: list[argparse.Namespace],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    assert cli.main([*argv, "--json"]) == 2
+    error = error_of(capsys.readouterr().out)
+    assert error["code"] == "usage" and flag in error["message"]
+    assert len(error["message"]) < 200
+    assert seen == []
 
 
 @pytest.mark.parametrize("scope", [["auto"], ["all"], ["all", "all"], ["a", "b"]])

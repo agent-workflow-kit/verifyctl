@@ -210,8 +210,9 @@ step first and then signal the group, accepting a theoretical pid reuse; the mac
   every stop takes the whole grace and reaches the first group only.
 - Modules: `tree` (locate the working tree and repo id), `hardgit`, `changes`, `declaration`
   (opt-in, loading), `select`, `runner`, `logs`, `records`, `lock`, `config`, `cli`, with
-  `declschema` (the shape of a declaration), `duration` and `yamlio` (strict YAML) as helpers of
-  `config` and `declaration`, and `statedir` (private state directories) for those that keep files.
+  `declschema` (the shape of a declaration), `recordschema` (the shape of a record), `duration`
+  and `yamlio` (strict YAML) as helpers of `config` and `declaration`, and `statedir` (private
+  state directories) for those that keep files.
 - A step's log is processed after the step, from the buffer: the sink only appends, so the loop
   that watches the timeout never waits. A 5 MiB log takes a few seconds; pathological output of
   that size can take ten to fifteen.
@@ -224,4 +225,7 @@ step first and then signal the group, accepting a theoretical pid reuse; the mac
   character or a bad byte, a URL password holding both `@` and `/`, `?` or `#`, and a secret
   longer than 64 KiB cut by the buffer. Closing them would take more guessing about what was
   meant, or holding more raw output.
+- A record is checked against its shape both before it is written and after it is read, so
+  `prune` and `last` never act on a document they only half understand. Until the tree lock
+  exists (#14), every `incomplete` record counts as running and is kept.
 - The hardened recipe needs a `live` regression test with marker programs, as in G1 to G3.

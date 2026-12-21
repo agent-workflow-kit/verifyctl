@@ -29,7 +29,8 @@ it on Python 3.12 and 3.13; `uv sync --python 3.12` switches the local environme
 | `tree`, `hardgit`, `changes` | working tree and repo id, hardened git, changed files |
 | `runner` | one step: environment, timeout, signals, session |
 | `statedir`, `logs` | private state directories, one step's cleaned and masked log |
-| `declaration`, `select`, `records`, `lock` | not written yet |
+| `records`, `recordschema` | run directories, `record.json`, `log.jsonl`, `prune`, `--output` |
+| `select`, `lock` | not written yet |
 
 ## Tests
 

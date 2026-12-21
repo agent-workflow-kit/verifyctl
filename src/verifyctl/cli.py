@@ -10,10 +10,13 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, NoReturn, TextIO
 
-from verifyctl import __version__
+from verifyctl import __version__, records
+from verifyctl.config import load_config
 from verifyctl.duration import parse_duration
 from verifyctl.errors import ErrorCode, ExitCode, VerifyctlError
+from verifyctl.gateway import SystemClock
 from verifyctl.output import printable, render_json
+from verifyctl.statedir import state_root
 
 PROG = "verifyctl"
 # Usage messages repeat what was typed, which can be of any size.
@@ -35,6 +38,27 @@ class Result:
 Handler = Callable[[argparse.Namespace], Result]
 
 
+def _prune(args: argparse.Namespace) -> Result:
+    config = load_config(args.config)
+    root = state_root()
+    older_than = config.retention if args.older_than is None else args.older_than
+    now = SystemClock().now()
+    pruned = records.prune(root, older_than, now, dry_run=args.dry_run)
+    # Not when there is no state: a prune creates none.
+    if not args.dry_run and os.path.isdir(root):
+        records.log_prune(root, len(pruned.removed), now)
+    payload = {
+        "schema_version": 1,
+        "dry_run": args.dry_run,
+        "removed": [{"run_id": run_id, "repo": repo} for run_id, repo in pruned.removed],
+        "kept": pruned.kept,
+    }
+    verb = "would remove" if args.dry_run else "removed"
+    lines = [f"{verb} {len(pruned.removed)} runs, {pruned.kept} kept"]
+    lines += [f"{run_id} {repo or '(no record)'}" for run_id, repo in pruned.removed]
+    return Result(payload, "\n".join(lines), ExitCode.OK)
+
+
 def _not_implemented(command: str) -> Handler:
     def handler(args: argparse.Namespace) -> Result:
         raise VerifyctlError(ErrorCode.INTERNAL, f"`{command}` is not implemented yet")
@@ -50,8 +74,7 @@ HANDLERS: dict[str, Handler] = {
     "show-declaration": _not_implemented("show-declaration"),
     # TODO(#15): last.
     "last": _not_implemented("last"),
-    # TODO(#12): prune.
-    "prune": _not_implemented("prune"),
+    "prune": _prune,
 }
 
 

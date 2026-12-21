@@ -1,0 +1,118 @@
+"""The shape of a run result as it is stored (schemas/cli/run.json), checked before a record
+is written and after one is read."""
+
+from __future__ import annotations
+
+from datetime import datetime
+from typing import Annotated, Literal
+
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, model_validator
+
+RUN_ID_PATTERN = r"[0-9]{8}T[0-9]{6}Z-[a-z2-7]{6}"
+_TIME = r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?(Z|[+-]00:00)$"
+_REPO_ID = r"^[a-z0-9.-]+(:[0-9]+)?(/[A-Za-z0-9._-]+)+$"
+
+
+def _real_time(value: str) -> str:
+    datetime.fromisoformat(value)  # ValueError for month 13 and the like
+    return value
+
+
+Name = Annotated[str, Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")]
+Sha = Annotated[str, Field(pattern=r"^([0-9a-f]{40}|[0-9a-f]{64})$")]
+Time = Annotated[str, Field(pattern=_TIME), AfterValidator(_real_time)]
+Seconds = Annotated[float, Field(ge=0, allow_inf_nan=False)]
+
+
+class _Model(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True, hide_input_in_errors=True)
+
+
+class _Base(_Model):
+    ref: str
+    commit: Sha | None
+    merge_base: Sha | None
+
+
+class _Scope(_Model):
+    requested: Annotated[list[str], Field(min_length=1)]
+    coverage: Literal["all", "partial"]
+    uncovered: list[Name]
+    uncovered_repo_wide: bool
+
+
+class _Declaration(_Model):
+    source: Literal["user_config", "committed", "none"]
+    differs_from_base: bool | None
+
+
+class _Step(_Model):
+    package: Name | None
+    name: Name
+    argv: Annotated[list[str], Field(min_length=1)]
+    status: Literal["pass", "fail", "timeout", "error", "interrupted", "not_run"]
+    exit_code: int | None
+    signal: int | None
+    duration_s: Seconds | None
+    log: str | None
+    truncated: bool
+
+
+_FAIL = ("step_failed", "interrupted", "incomplete")
+_NOTHING = ("no_declaration", "not_enabled")
+
+
+class RunResult(_Model):
+    schema_version: Literal[1]
+    run_id: Annotated[str, Field(pattern=rf"^{RUN_ID_PATTERN}$")]
+    result: Literal["pass", "fail", "not_declared"]
+    reason: (
+        Literal[
+            "step_failed",
+            "interrupted",
+            "incomplete",
+            "no_declaration",
+            "not_enabled",
+            "no_changes",
+            "tier_missing",
+            "no_steps",
+        ]
+        | None
+    )
+    tier: Literal["lite", "full"]
+    repo: Annotated[str, Field(pattern=_REPO_ID)] | None
+    tree: str
+    commit: Sha | None
+    base: _Base | None
+    dirty: bool | None
+    changed_during_run: bool
+    changed_count: Annotated[int, Field(ge=0)] | None
+    scope: _Scope | None
+    packages: list[Name]
+    missing: list[Name]
+    declaration: _Declaration
+    started: Time
+    finished: Time | None
+    duration_s: Seconds | None
+    steps: list[_Step]
+
+    @model_validator(mode="after")
+    def _consistent(self) -> RunResult:
+        """The conditional rules of the schema."""
+        if self.result == "pass":
+            passed = self.steps and all(s.status == "pass" for s in self.steps)
+            if self.reason is not None or self.missing or not passed:
+                raise ValueError("not a pass")
+        elif (self.reason in _FAIL) != (self.result == "fail") or self.reason is None:
+            raise ValueError("reason does not go with result")
+        if self.reason in _NOTHING:
+            empty = (self.base, self.dirty, self.changed_count, self.scope)
+            if any(v is not None for v in empty) or self.packages or self.missing or self.steps:
+                raise ValueError("nothing is declared")
+            if self.declaration.source != "none":
+                raise ValueError("nothing is declared")
+        elif self.dirty is None or self.changed_count is None or self.scope is None:
+            raise ValueError("dirty, changed_count and scope are required")
+        if self.reason in ("no_changes", "no_steps") and self.steps:
+            raise ValueError("no step can have run")
+        return self

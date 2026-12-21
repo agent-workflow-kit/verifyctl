@@ -297,6 +297,16 @@ each repo id and tier, and never deletes a run in progress: an `incomplete` reco
 lock is held, or whose [recorded step](#locking) is still alive. A `run` also prunes its own repo's
 expired runs when it finishes. Schema: [`schemas/cli/prune.json`](../schemas/cli/prune.json).
 
+What `prune` does not understand it keeps, and counts in `kept`: a record of a newer
+`schema_version`, a damaged one, one that is not of the directory it is in, a run directory that
+is a symlink, is not private or holds a directory. A run directory with no `record.json` (the
+process died before the first write) is deleted once the time in its run id is older than both
+`--older-than` and one day, and is listed with `repo` null. Anything in the state directory that
+is not named like a repo key or a run id is left alone. A symlink inside a run directory is
+removed, never followed. `prune` creates no directory, and `--dry-run` writes nothing. Each
+`prune` that is not a dry run appends one line to `log.jsonl`; the prune at the end of a run
+appends one only when it removed something, and never changes the run's outcome.
+
 ## Global flags
 
 | Flag | Meaning |

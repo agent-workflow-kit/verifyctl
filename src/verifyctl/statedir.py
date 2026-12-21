@@ -80,6 +80,10 @@ def _open_private(name: str, parent: int | None, path: str) -> int:
         pass
     else:
         _chmod_made(name, parent, path)
+    return _open_checked(name, parent, path, tighten=True)
+
+
+def _open_checked(name: str, parent: int | None, path: str, *, tighten: bool) -> int:
     fd = os.open(name, _FLAGS, dir_fd=parent)
     try:
         info = os.fstat(fd)
@@ -87,9 +91,31 @@ def _open_private(name: str, parent: int | None, path: str) -> int:
             raise _unusable(path, "it is owned by another user")
         if info.st_mode & (stat.S_IWGRP | stat.S_IWOTH):
             raise _unusable(path, "it is group- or world-writable")
-        if stat.S_IMODE(info.st_mode) != DIR_MODE:
+        if tighten and stat.S_IMODE(info.st_mode) != DIR_MODE:
             os.fchmod(fd, DIR_MODE)
     except BaseException:
         os.close(fd)
         raise
     return fd
+
+
+def make_new_dir(parent: int, name: str, path: str) -> int:
+    """Create ``name`` (0700) in ``parent`` and open it. ``FileExistsError`` if anything is
+    already there; ``path`` is for messages."""
+    os.mkdir(name, DIR_MODE, dir_fd=parent)
+    try:
+        _chmod_made(name, parent, path)
+        return _open_checked(name, parent, path, tighten=True)
+    except OSError as error:
+        raise _unusable(path, error.strerror or "error") from None
+
+
+def open_existing_dir(path: str, name: str, parent: int | None, *, tighten: bool) -> int | None:
+    """Like ``open_state_dir`` for one level, creating nothing: ``None`` if there is nothing
+    of that name. ``name`` is relative to ``parent``; without one it is the whole path."""
+    try:
+        return _open_checked(name, parent, path, tighten=tighten)
+    except FileNotFoundError:
+        return None
+    except OSError as error:
+        raise _unusable(path, error.strerror or "error") from None

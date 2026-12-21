@@ -716,8 +716,8 @@ Config is read strictly, and every refusal is `invalid_config`:
 - **Values:** `null` is refused for every key but `git_bin`. `clone` is absolute or starts with
   `~/`. `git_bin` is null or absolute. `log_max_bytes` is an integer from 1024 to
   1000000000000. An entry of `mask_env` or `drop_env` is not empty and has no `=` or NUL. A
-  `clone`, `git_bin`, `mask_env` or `drop_env` value that cannot be encoded as a file or variable
-  name (a lone surrogate) is refused.
+  `clone`, `git_bin`, `mask_env` or `drop_env` value that cannot be encoded as UTF-8 (it holds a
+  lone surrogate) is refused.
 - **Merge:** each file is validated on its own, also where a later one overrides it. That a
   `local/` id has a `clone` is checked after the merge.
 

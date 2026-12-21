@@ -82,9 +82,9 @@ def _repo_id(value: str) -> str:
 
 
 def _encodable(value: str) -> str:
-    """A lone surrogate, which YAML can spell, cannot name a file or a variable."""
+    """Refuse a lone surrogate, which YAML can spell and which is not UTF-8 text."""
     try:
-        os.fsencode(value)
+        value.encode("utf-8")
     except UnicodeEncodeError:
         raise ValueError("holds a character that cannot be encoded") from None
     return value

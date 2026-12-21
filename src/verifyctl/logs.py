@@ -14,8 +14,10 @@ from __future__ import annotations
 
 import os
 import re
+from array import array
 from bisect import bisect_right
 from collections.abc import Iterable, Mapping
+from contextlib import suppress
 from typing import NamedTuple
 
 from verifyctl.errors import ErrorCode, VerifyctlError
@@ -24,7 +26,8 @@ MASK = "[masked]"
 MIN_SECRET = 8
 HELD_BACK = 64 * 1024  # of raw output beyond log_max_bytes; discarded when bytes were dropped
 FILE_MODE = 0o600
-_write = os.write  # tests replace this name, not the one in ``os``
+_write = os.write  # tests replace these names, not the ones in ``os``
+_close = os.close
 
 Span = tuple[int, int]
 
@@ -52,28 +55,40 @@ _UNSAFE = re.compile(
 )
 
 
-def _strip_escapes(text: str) -> tuple[str, list[Span]]:
+class _Removed:
+    """The removed spans, held as machine integers: escape-heavy output has very many."""
+
+    def __init__(self) -> None:
+        self.starts = array("q")
+        self.ends = array("q")
+        self.before = array("q", [0])  # how much the first n spans removed
+
+    def drop(self, match: re.Match[str]) -> str:
+        start, end = match.span()
+        self.starts.append(start)
+        self.ends.append(end)
+        self.before.append(self.before[-1] + end - start)
+        return ""
+
+
+def _strip_escapes(text: str) -> tuple[str, _Removed]:
     """``text`` without escape sequences and with ``\\r`` as ``\\n``, and what was removed."""
-    removed = [match.span() for match in _ESCAPES.finditer(text)]
-    return _ESCAPES.sub("", text).replace("\r", "\n"), removed
+    removed = _Removed()
+    return _ESCAPES.sub(removed.drop, text).replace("\r", "\n"), removed
 
 
 class _Mapper:
     """A position before removal, as a position after it."""
 
-    def __init__(self, removed: list[Span]) -> None:
-        self._starts = [start for start, _ in removed]
+    def __init__(self, removed: _Removed) -> None:
         self._removed = removed
-        self._before = [0]
-        for start, end in removed:
-            self._before.append(self._before[-1] + end - start)
 
     def __call__(self, position: int) -> int:
-        index = bisect_right(self._starts, position)
-        if index and position < self._removed[index - 1][1]:
-            start = self._removed[index - 1][0]
-            return start - self._before[index - 1]
-        return position - self._before[index]
+        removed = self._removed
+        index = bisect_right(removed.starts, position)
+        if index and position < removed.ends[index - 1]:
+            return removed.starts[index - 1] - removed.before[index - 1]
+        return position - removed.before[index]
 
 
 # --- masking ---
@@ -91,11 +106,18 @@ _TOKENS = re.compile(
 )
 _SLACK = re.compile(r"(?i:https://hooks\.slack\.com(?::[0-9]+)?/services/)([^\s\"'<>`]+)")
 _AUTHORITY = re.compile(r"://([^\s/?#\"<>]+)")
-_AUTHORIZATION = re.compile(r"(?i:authorization)[\"']?[ \t]*:[ \t]*([^\n]+)")
+# A password holding "/", "?" or "#", which ends the authority above. Digits before one of those
+# are a port. Every repetition is bounded: each "://" is looked at for a bounded length.
+_URL_PASSWORD = re.compile(
+    r"://([^\s/?#:@\[\]\"<>]{0,256}:(?![0-9]{1,256}[/?#])[^\s@\"<>]{1,256})@"
+)
+# Backslashes are a quote escaped in JSON; a second colon makes it a path ("authorization::").
+_AUTHORIZATION = re.compile(r"(?i:authorization)\\*[\"']?[ \t]*:(?!:)[ \t]*([^\n]+)")
 _KEY_MARKER = re.compile(r"-----(BEGIN|END) (?:[A-Z0-9]+ ){0,4}PRIVATE KEY(?: BLOCK)?-----")
 # One run of blanks can only be read one way: no backtracking over them.
 _BASE64_LINE = re.compile(r"[ \t]*(?:[A-Za-z0-9+/=]+[ \t]*)?")
 _BASE64_RUN = re.compile(r"[A-Za-z0-9+/=]{16}")
+_BASE64_TOKEN = re.compile(r"[A-Za-z0-9+/]+={0,2}")
 _KEY_HEADER = re.compile(r"[ \t]*(?:Proc-Type|DEK-Info|Comment|Version|Charset|MessageID|Hash):")
 
 
@@ -114,7 +136,10 @@ def _needles(secrets: Iterable[str]) -> tuple[str, ...]:
     """Each secret as it can appear before and after cleaning, and each long line of it."""
     found: set[str] = set()
     for secret in secrets:
-        for form in (secret, _strip_escapes(secret)[0], secret.replace("\r\n", "\n")):
+        lf = secret.replace("\r\n", "\n")
+        # A terminal's CRLF is cleaned to two newlines.
+        doubled = lf.replace("\n", "\n\n")
+        for form in (secret, _strip_escapes(secret)[0], lf, doubled):
             found.add(form)
             found.update(line.strip() for line in form.splitlines())
     return tuple(needle for needle in found if len(needle) >= MIN_SECRET)
@@ -144,45 +169,73 @@ def _key_line(text: str, start: int, end: int) -> bool:
     return last - 16 >= start and _BASE64_RUN.match(text, last - 16, last) is not None
 
 
+def _last_line(text: str, start: int, end: int) -> bool:
+    """Whether ``text[start:end]``, just before an END line, can be the key's short last line
+    behind a prefix."""
+    words = text[start:end].rsplit(maxsplit=1)
+    if not words or len(words[-1]) < 4 or len(words[-1]) % 4:
+        return False
+    return _BASE64_TOKEN.fullmatch(words[-1]) is not None
+
+
+def _open_block(text: str, begin: Span, limit: int) -> Span:
+    """A block without its last line: the rest of its first line, then what looks like key
+    material, never past ``limit`` (the next BEGIN, or the end of the text)."""
+    end = text.find("\n", begin[1], limit)
+    if end < 0:
+        return begin[0], limit
+    while end < limit:
+        newline = text.find("\n", end + 1, limit)
+        if newline < 0:
+            # The last line, or what a cut key left in front of the next BEGIN.
+            if (limit == len(text) or text[end + 1 : limit].strip()) and _key_line(
+                text, end + 1, limit
+            ):
+                end = limit
+            break
+        if not _key_line(text, end + 1, newline):
+            break
+        end = newline
+    return begin[0], end
+
+
 def _key_spans(text: str) -> Iterable[Span]:
     """PEM private key blocks. Without its last line a block runs on over what looks like key
     material; without its first line it is taken back over the same."""
-    begin: Span | None = None
+    begin: Span | None = None  # the open block
     floor = 0  # nothing before this is looked at again
     for marker in _KEY_MARKER.finditer(text):
         if marker[1] == "BEGIN":
-            begin = begin or marker.span()
+            if begin is not None:
+                yield _open_block(text, begin, marker.start())
+            begin = marker.span()
             continue
         if begin is not None:
             start = begin[0]
         else:
             newline = text.rfind("\n", floor, marker.start())
             start = floor if newline < 0 else newline + 1
+            just_before_end = True
             while start > floor:
                 previous = text.rfind("\n", floor, start - 1)
                 previous = floor if previous < 0 else previous + 1
-                if not _key_line(text, previous, start - 1):
+                if not (
+                    _key_line(text, previous, start - 1)
+                    or (just_before_end and _last_line(text, previous, start - 1))
+                ):
                     break
                 start = previous
+                just_before_end = False
         yield start, marker.end()
         begin, floor = None, marker.end()
-    if begin is None:
-        return
-    end = text.find("\n", begin[1])  # the rest of the first line in any case
-    end = len(text) if end < 0 else end
-    while end < len(text):
-        newline = text.find("\n", end + 1)
-        newline = len(text) if newline < 0 else newline
-        if not _key_line(text, end + 1, newline):
-            break
-        end = newline
-    yield begin[0], end
+    if begin is not None:
+        yield _open_block(text, begin, len(text))
 
 
 def _secret_spans(text: str, needles: tuple[str, ...]) -> Iterable[Span]:
     for needle in needles:
         yield from _value_spans(text, needle)
-    for pattern in (_TOKENS, _SLACK, _AUTHORIZATION):
+    for pattern in (_TOKENS, _SLACK, _URL_PASSWORD, _AUTHORIZATION):
         for match in pattern.finditer(text):
             yield match.span(1)
     for match in _AUTHORITY.finditer(text):
@@ -226,6 +279,8 @@ def _process(decoded: str, needles: tuple[str, ...], discard: int) -> str:
 
 
 # --- the log ---
+
+_NON_BLANK = re.compile(rb"\S")
 
 
 class Rendered(NamedTuple):
@@ -273,15 +328,16 @@ class StepLog:
         if dropped:
             mark = min(HELD_BACK, len(self._raw))
             # Not inside a character.
-            while mark < len(self._raw) and self._raw[mark] & 0xC0 == 0x80:
-                mark += 1
+            for _ in range(3):  # a character has at most three continuation bytes
+                if mark < len(self._raw) and self._raw[mark] & 0xC0 == 0x80:
+                    mark += 1
             discard = len(self._raw[:mark].decode("utf-8", "surrogateescape"))
         decoded = self._raw.decode("utf-8", "surrogateescape")
         data = _process(decoded, self._needles, discard).encode("utf-8")
         start = len(data) - self._max
         if start > 0:
             newline = data.find(b"\n", start - 1)
-            if 0 <= newline < len(data) - 1:
+            if newline >= 0 and _NON_BLANK.search(data, newline + 1):
                 start = newline + 1
             else:
                 while start < len(data) and data[start] & 0xC0 == 0x80:
@@ -305,16 +361,20 @@ class StepLog:
         flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC
         try:
             fd = os.open(name, flags, FILE_MODE, dir_fd=directory_fd)
+            closed = False
             try:
                 os.fchmod(fd, FILE_MODE)
                 view = memoryview(data)
                 while view:
                     view = view[_write(fd, view) :]
+                closed = True  # before the call: a descriptor is never closed twice
+                _close(fd)
             except BaseException:
+                if not closed:
+                    with suppress(OSError):
+                        _close(fd)
                 os.unlink(name, dir_fd=directory_fd)
                 raise
-            finally:
-                os.close(fd)
         except OSError as error:
             raise VerifyctlError(
                 ErrorCode.INTERNAL, f"cannot write the step log {path}: {error.strerror}"

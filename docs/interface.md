@@ -616,7 +616,7 @@ ever on disk.
    selectors among them) and each byte of invalid UTF-8 become `U+FFFD`.
 3. [Secrets are masked](#masking).
 4. The result is cut to its last `log_max_bytes`, from the first line start after the cut point,
-   or at a character boundary if no text would be left from there. When output was dropped,
+   or at a character boundary if only blank text would be left from there. When output was dropped,
    `truncated` is true and the log starts with the line
    `[verifyctl: earlier output dropped; <n> bytes received]`, which is not counted in
    `log_max_bytes`.
@@ -633,18 +633,33 @@ Replaced by `[masked]`, in step logs, whether it is found before or after escape
 removed:
 
 - every value, of 8 characters or more, of a variable named in `mask_env`, as the caller had it
-  (also when `drop_env` names it), and each line of 8 characters or more of a multi-line value;
+  (also when `drop_env` names it), and each line of a multi-line value that has 8 characters or
+  more without its surrounding blanks. A multi-line value is also matched whole when it was
+  printed with CRLF (which step 2 makes two newlines);
 - tokens, not preceded by a letter, digit or `_`, matching `gh[pousr]_[A-Za-z0-9]{20,}`, `github_pat_[A-Za-z0-9_]{20,}`,
   `glpat-[A-Za-z0-9_-]{20,}`, `sk-[A-Za-z0-9_-]{20,}`, `xox[abposr]-[A-Za-z0-9-]{10,}` or
   `AKIA[0-9A-Z]{16}`;
 - the path of a `https://hooks.slack.com/services/...` URL;
-- the userinfo of a URL that holds a password;
-- the value of an `Authorization:` header;
+- the userinfo of a URL that holds a password. A password holding `/`, `?` or `#` is found
+  after `://user:` when it has no `@`, blank, quote `"`, `<` or `>` and is at most 256 characters,
+  as is the user name; digits followed by `/`, `?` or `#` are a port, not a password;
+- the value of an `Authorization:` header: the word in any case, also as the end of a longer word
+  (`HTTP_AUTHORIZATION`, `Proxy-Authorization`), also with its quotes escaped as in JSON, and not
+  when followed by a second colon (`authorization::`);
 - a PEM private key block, including one whose first or last line is missing. Such a block
   covers the adjoining lines that look like key material (blank, a PEM header, base64 only, or
-  ending in 16 or more base64 characters).
+  ending in 16 or more base64 characters, trailing quotes and commas ignored). Without its first
+  line, the one line just before the END line also counts when its last blank-separated word is
+  base64 of 4 or more characters, in a multiple of 4. A BEGIN line followed by another BEGIN line
+  before any END line is a block without its end. Everything between a BEGIN line and the END
+  line that closes it is masked, whatever it looks like.
 
-Masking is a safeguard, not a guarantee.
+Masking is a safeguard, not a guarantee. Known gaps, where a secret or part of it may be written:
+
+- a stray escape introducer in front of a token that also has a colour code inside it;
+- a token split by an invisible or control character or a byte that is not UTF-8;
+- part of a secret longer than 64 KiB, escape sequences inside it counted, that the raw buffer
+  cut.
 
 ## Run result
 
@@ -775,8 +790,9 @@ that says to use minutes. A value is at most 1000000000 seconds, in config, step
 ## Environment
 
 No config key is read from the environment. `XDG_CONFIG_HOME` and `XDG_STATE_HOME` are honored.
-`HOME` chooses the default [config](#config) location when `XDG_CONFIG_HOME` is unset or relative
-(a relative one is ignored), and expands a leading `~/`. When `HOME` is unset, the user's passwd
+`HOME` chooses the default [config](#config) location when `XDG_CONFIG_HOME` is unset or relative,
+and the default [state](#records-and-logs) directory when `XDG_STATE_HOME` is (a relative one is
+ignored), and expands a leading `~/`. When `HOME` is unset, the user's passwd
 entry is used. Where `HOME` is needed, an empty or relative one, or none and no passwd entry, is
 `invalid_config`.
 The `VERIFYCTL_*` variables that [steps receive](#step-environment) are outputs, not settings.

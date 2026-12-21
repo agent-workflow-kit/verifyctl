@@ -106,6 +106,26 @@ def test_another_users_directory_is_refused(
     assert "another user" in refused(tmp_path / "verifyctl")
 
 
+@pytest.mark.parametrize("swapped", ["parent", "verifyctl"])
+def test_a_symlink_swapped_in_after_mkdir_is_not_chmodded(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, swapped: str
+) -> None:
+    victim = tmp_path / "victim"
+    victim.mkdir()
+    victim.chmod(0o755)
+    real = os.mkdir
+
+    def swap(path: str, mode: int = 0o777, *, dir_fd: int | None = None) -> None:
+        real(path, mode, dir_fd=dir_fd)
+        if os.path.basename(path) == swapped:
+            os.rmdir(path, dir_fd=dir_fd)
+            os.symlink(victim, path, dir_fd=dir_fd)
+
+    monkeypatch.setattr(os, "mkdir", swap)
+    refused(tmp_path / "parent" / "verifyctl")
+    assert mode(victim) == 0o755
+
+
 @pytest.mark.parametrize("part", ["", ".", "..", "a/b"])
 def test_a_part_is_one_plain_name(tmp_path: Path, part: str) -> None:
     with pytest.raises(ValueError):

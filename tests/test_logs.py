@@ -186,6 +186,17 @@ def test_a_value_holding_escapes_is_masked() -> None:
     assert "cdefghij" not in clean(f"<{value}>", secrets=(value,))
 
 
+def test_a_value_holding_an_escape_is_masked_when_printed_without_it() -> None:
+    assert clean("<abcdefgh>", secrets=("abcd\x1b[1mefgh",)) == f"<{MARK}>"
+
+
+@pytest.mark.parametrize("newline", ["\n", "\r\n"])
+def test_a_multi_line_value_printed_with_crlf_is_masked_whole(newline: str) -> None:
+    value = newline.join(["first-line-of-it", "ab", "last-line-of-it"])
+    printed = "first-line-of-it\r\nab\r\nlast-line-of-it"
+    assert clean(f"<{printed}>", secrets=(value,)) == f"<{MARK}>"
+
+
 @pytest.mark.parametrize(
     "token",
     [
@@ -214,6 +225,11 @@ def test_tokens_are_masked(token: str) -> None:
         "https://user@example.com/repo.git",
         "git@example.com:org/repo.git",
         "https://hooks.slack.com/",
+        "test http::header::authorization::tests::parses ... ok",
+        "tests/test_authorization::test_login PASSED",
+        "http://localhost:8080/?m=a@b",
+        "http://localhost:8080#a@b",
+        "http://[::1]:8080/a@b",
     ],
 )
 def test_look_alikes_are_not_masked(text: str) -> None:
@@ -234,6 +250,20 @@ def test_url_userinfo_with_a_password(userinfo: str) -> None:
     )
 
 
+@pytest.mark.parametrize("password", ["Ab/cd+Efgh", "Ab?cdEfgh", "Ab#cdEfgh", "/34abc:x"])
+def test_url_password_holding_delimiters(password: str) -> None:
+    assert clean(f"db postgres://app:{password}@db:5432/x end") == (
+        f"db postgres://{MARK}@db:5432/x end"
+    )
+
+
+def test_many_urls_without_an_at_are_processed_in_linear_time() -> None:
+    text = "://a:b/" * 30_000
+    started = time.monotonic()
+    assert clean(text) == text
+    assert time.monotonic() - started < 5
+
+
 @pytest.mark.parametrize(
     "line",
     [
@@ -243,6 +273,9 @@ def test_url_userinfo_with_a_password(userinfo: str) -> None:
         '{"Authorization": "Bearer abc.def"}',
         "{'Authorization': 'Bearer abc.def'}",
         "Author\x1b[1mization: Bearer abc.def",
+        "HTTP_AUTHORIZATION: Bearer abc.def",
+        '{\\"Authorization\\": \\"Bearer abc.def\\"}',
+        '{\\\\\\"Authorization\\\\\\": \\\\\\"Bearer abc.def\\\\\\"}',
     ],
 )
 def test_authorization_header(line: str) -> None:
@@ -287,6 +320,40 @@ def test_a_key_block_without_its_end_behind_a_line_prefix() -> None:
     begin, lines, _ = pem()
     prefixed = "".join(f"12:00 DEBUG {line}\n" for line in (begin + lines).splitlines()[:-1])
     assert "MIIE" not in clean(prefixed)
+
+
+def test_two_truncated_keys() -> None:
+    begin, lines, _ = pem()
+    first = f"a\n{begin}{lines}FAILED one\n"
+    result = clean(f"{first}{begin}{lines}FAILED two\n")
+    assert result == f"a\n{MARK}\nFAILED one\n{MARK}\nFAILED two\n"
+    assert clean(f"{begin}{lines}{begin}{lines}") == f"{MARK}\n{MARK}"
+
+
+def test_a_key_cut_within_a_line_before_the_next_key() -> None:
+    begin, lines, _ = pem()
+    cut = lines + "MIIEowIBAAKCAQEA0Zq7"
+    assert "MIIE" not in clean(f"{begin}{cut}{begin}{lines}")
+
+
+def test_a_mention_of_the_marker_then_a_truncated_key() -> None:
+    begin, lines, _ = pem()
+    mention = f"looking for {begin.strip()} in the file\nnot found\n"
+    result = clean(f"{mention}{begin}{lines}done: ok\n")
+    assert result == f"looking for {MARK}\nnot found\n{MARK}\ndone: ok\n"
+
+
+def test_output_between_a_mention_and_a_complete_key_survives() -> None:
+    begin, lines, end = pem()
+    result = clean(f"grep '{begin.strip()}'\nFAILED a test\n{begin}{lines}{end}b\n")
+    assert result == f"grep '{MARK}\nFAILED a test\n{MARK}\nb\n"
+
+
+def test_a_short_last_line_behind_a_prefix_before_the_end() -> None:
+    _, lines, end = pem()
+    prefixed = "".join(f"12:00:01 {line}\n" for line in (lines + end).splitlines())
+    result = clean(f"reading the key\n{prefixed}b\n")
+    assert result == f"reading the key\n{MARK}\nb\n"
 
 
 def test_a_key_block_without_its_beginning() -> None:
@@ -355,6 +422,14 @@ def test_one_huge_line_keeps_the_end(tail: bytes) -> None:
     assert rendered.truncated
     kept = body(rendered.data)
     assert len(kept) == 1024 and kept.endswith("THE END" + tail.decode())
+
+
+@pytest.mark.parametrize("tail", ["\r\n", "\n\n", "\n   \n"])
+def test_a_long_line_followed_by_blank_lines_keeps_its_end(tail: str) -> None:
+    log = StepLog(1024)
+    log.write(b"y" * 4096 + b"THE END" + tail.encode())
+    kept = body(log.render().data)
+    assert len(kept) == 1024 and "yTHE END" in kept
 
 
 def test_the_cut_is_at_a_character_boundary() -> None:
@@ -428,10 +503,19 @@ def test_a_mask_across_the_64_kib_mark_is_dropped_whole() -> None:
 
 
 def test_the_mark_does_not_split_a_character() -> None:
-    data = "é".encode() * ((100_000 + KIB64) // 2) + b"x"
+    # The mark is after two of the four bytes of the character.
+    rest = 100_000 - 2
+    data = b"x" * 10 + b"." * (KIB64 - 2) + "🎉".encode() + b"K" * rest
     log = StepLog(100_000)
     log.write(data)
-    assert set(body(log.render().data)) == {"é", "x"}
+    assert body(log.render().data) == "K" * rest
+
+
+def test_a_run_of_continuation_bytes_at_the_mark_is_kept() -> None:
+    log = StepLog(1024)
+    log.write(b"\x80" * (1024 + KIB64 + 10))
+    kept = body(log.render().data)
+    assert kept and set(kept) == {"\ufffd"}
 
 
 # --- the file ---
@@ -449,7 +533,7 @@ def test_the_log_file_holds_only_processed_output(run_dir: tuple[int, Path]) -> 
     fd, path = run_dir
     log = StepLog(1024, (SECRET,))
     log.write(f"\x1b[1m{SECRET}\n".encode())
-    old = os.umask(0o000)
+    old = os.umask(0o777)  # would take every bit of the mode
     try:
         saved = log.save(fd, str(path), log_name(1, "unit"))
     finally:
@@ -514,6 +598,28 @@ def test_a_full_disk_leaves_no_partial_log(
         log.save(fd, str(path), "001-a.log")
     assert raised.value.code is ErrorCode.INTERNAL
     assert os.listdir(path) == []
+
+
+def test_a_failed_close_leaves_no_log(
+    run_dir: tuple[int, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fd, path = run_dir
+    real = os.close
+    closed: list[int] = []
+
+    def fail(target: int) -> None:
+        closed.append(target)
+        real(target)
+        raise OSError(errno.EIO, os.strerror(errno.EIO))
+
+    monkeypatch.setattr(logs, "_close", fail)
+    log = StepLog(1024)
+    log.write(b"output")
+    with pytest.raises(VerifyctlError) as raised:
+        log.save(fd, str(path), "001-a.log")
+    assert raised.value.code is ErrorCode.INTERNAL
+    assert os.listdir(path) == []
+    assert len(closed) == 1
 
 
 def test_short_writes_are_completed(

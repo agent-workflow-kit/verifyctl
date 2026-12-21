@@ -60,7 +60,17 @@ def _make_parents(path: str) -> None:
         os.mkdir(path, DIR_MODE)
     except FileExistsError:
         return
-    os.chmod(path, DIR_MODE)
+    _chmod_made(path, None, path)
+
+
+def _chmod_made(name: str, parent: int | None, path: str) -> None:
+    """``chmod`` follows a symlink, so only what is still our own directory gets it."""
+    info = os.lstat(name, dir_fd=parent)
+    if not stat.S_ISDIR(info.st_mode):
+        raise _unusable(path, "it is not a directory")
+    if info.st_uid != os.geteuid():
+        raise _unusable(path, "it is owned by another user")
+    os.chmod(name, DIR_MODE, dir_fd=parent)  # a umask may have taken the owner's bits
 
 
 def _open_private(name: str, parent: int | None, path: str) -> int:
@@ -69,7 +79,7 @@ def _open_private(name: str, parent: int | None, path: str) -> int:
     except FileExistsError:
         pass
     else:
-        os.chmod(name, DIR_MODE, dir_fd=parent)  # a umask may have taken the owner's bits
+        _chmod_made(name, parent, path)
     fd = os.open(name, _FLAGS, dir_fd=parent)
     try:
         info = os.fstat(fd)

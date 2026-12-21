@@ -52,7 +52,7 @@ def error_of(out: str) -> dict[str, str]:
 
 # --- no unimplemented path looks like a pass ---
 
-IMPLEMENTED = {"validate", "show-declaration", "prune"}
+IMPLEMENTED = {"run", "validate", "show-declaration", "prune"}
 
 
 @pytest.mark.parametrize("name", [n for n in COMMANDS if n not in IMPLEMENTED])
@@ -67,7 +67,7 @@ def test_an_unimplemented_command_is_an_internal_error(
 
 
 def test_unimplemented_output_is_golden(capsys: pytest.CaptureFixture[str]) -> None:
-    assert cli.main(["--json", "run", "--tier", "lite"]) == 1
+    assert cli.main(["--json", "last", "--tier", "lite"]) == 1
     golden.assert_output("error-not-implemented", capsys.readouterr().out)
 
 

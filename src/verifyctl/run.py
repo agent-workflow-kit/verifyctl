@@ -1,0 +1,493 @@
+"""``run``: execute a tier (interface.md, run, Outcomes, Records and logs).
+
+This composes the other modules and holds no rule of its own about selection, steps, logs or
+records. What it decides is the order of things and what each way out reports. The rule that
+guards against a false pass: ``pass`` is only ever produced by ``_finish``, from a run in which at
+least one step ran, every step is ``pass``, nothing was interrupted and nothing selected lacks
+the tier.
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+from collections.abc import Sequence
+from dataclasses import dataclass
+from datetime import datetime
+from typing import Any, Literal, cast
+
+from verifyctl import changes, declaration, records, select, tree
+from verifyctl.config import Config, load_config
+from verifyctl.declaration import NotDeclared, Source
+from verifyctl.declschema import Step as DeclaredStep
+from verifyctl.errors import ErrorCode, ExitCode, VerifyctlError
+from verifyctl.gateway import SubprocessGateway, SystemClock
+from verifyctl.hardgit import HardGit, RepoGit
+from verifyctl.logs import StepLog, log_name, secret_values
+from verifyctl.output import well_formed
+from verifyctl.runner import (
+    Interrupts,
+    Step,
+    StepContext,
+    StepResult,
+    StepRunner,
+    StepStatus,
+)
+from verifyctl.select import PlannedStep, Selection, Unverified
+from verifyctl.statedir import state_root
+
+Tier = Literal["lite", "full"]
+
+_UNVERIFIED_EXIT = {
+    Unverified.NO_CHANGES: ExitCode.NO_CHANGES,
+    Unverified.TIER_MISSING: ExitCode.TIER_MISSING,
+    Unverified.NO_STEPS: ExitCode.NOT_FOUND,
+}
+_UNDECLARED_REASON = {
+    NotDeclared.NO_DECLARATION: "no_declaration",
+    NotDeclared.NOT_ENABLED: "not_enabled",
+}
+
+
+@dataclass(frozen=True)
+class Outcome:
+    payload: dict[str, Any]
+    human: str
+    exit_code: ExitCode
+    warnings: tuple[str, ...] = ()
+
+
+class _Interrupts(Interrupts):
+    """Counts signals. Until the first step is about to start, a second one aborts at once
+    (as ``KeyboardInterrupt``), so that a slow git command cannot hold up a caller that insists."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.abort_on_second = True
+
+    def _note(self, _signum: int) -> None:
+        super()._note(_signum)
+        if self.abort_on_second and self.count >= 2:
+            raise KeyboardInterrupt
+
+
+def _interrupted() -> VerifyctlError:
+    return VerifyctlError(ErrorCode.INTERRUPTED, "interrupted")
+
+
+def _check(interrupts: Interrupts) -> None:
+    """Between the phases before the first step: a signal is reported as ``interrupted``."""
+    if interrupts.count:
+        raise _interrupted()
+
+
+# --- the result document ---
+
+
+def _base_json(found: changes.Changes) -> dict[str, Any] | None:
+    base = found.base
+    if base is None:
+        return None
+    return {"ref": base.ref, "commit": base.commit, "merge_base": base.merge_base}
+
+
+def _step_json(planned: PlannedStep, result: StepResult | None, log: str | None, cut: bool) -> Any:
+    entry: dict[str, Any] = {
+        "package": planned.package,
+        "name": planned.step.name,
+        "argv": list(planned.step.run),
+        "status": StepStatus.NOT_RUN.value if result is None else result.status.value,
+        "exit_code": None if result is None else result.exit_code,
+        "signal": None if result is None else result.signal,
+        "duration_s": None if result is None else result.duration_s,
+        "log": log,
+        "truncated": cut,
+    }
+    return entry
+
+
+def _timeout(config: Config, repo_id: str | None, tier: Tier, step: DeclaredStep) -> float:
+    return config.step_timeout_s(repo_id, tier) if step.timeout_s is None else step.timeout_s
+
+
+class _Run:
+    """The facts a run has gathered; ``document`` puts them in the shape of run.json."""
+
+    def __init__(self, args: argparse.Namespace, config: Config, clock: SystemClock) -> None:
+        self.args = args
+        self.config = config
+        self.tier = cast(Tier, args.tier)
+        self.clock = clock
+        self.started_at: datetime = clock.now()
+        self.began = clock.monotonic()
+        self.run_id = records.new_run_id(self.started_at)
+        self.root = ""
+        self.repo_id: str | None = None
+        self.commit: str | None = None
+        self.source = Source.NONE
+        self.differs: bool | None = None
+        self.found: changes.Changes | None = None
+        self.selection: Selection | None = None
+
+    def document(
+        self,
+        result: str,
+        reason: str | None,
+        steps: list[dict[str, Any]],
+        *,
+        finished: bool = True,
+        changed_during_run: bool = False,
+        coverage: str | None = None,
+    ) -> dict[str, Any]:
+        now = self.clock.now()
+        found, selection = self.found, self.selection
+        scope = None
+        if selection is not None:
+            scope = selection.scope_json()
+            if coverage is not None:
+                scope["coverage"] = coverage
+        return {
+            "schema_version": 1,
+            "run_id": self.run_id,
+            "result": result,
+            "reason": reason,
+            "tier": self.tier,
+            "repo": self.repo_id,
+            "tree": well_formed(self.root),
+            "commit": self.commit,
+            "base": None if found is None else _base_json(found),
+            "dirty": None if found is None else found.dirty,
+            "changed_during_run": changed_during_run,
+            "changed_count": None if found is None else len(found.paths),
+            "scope": scope,
+            "packages": [] if selection is None else list(selection.packages),
+            "missing": [] if selection is None else list(selection.missing),
+            "declaration": {"source": self.source.value, "differs_from_base": self.differs},
+            "started": records.timestamp(self.started_at),
+            "finished": records.timestamp(now) if finished else None,
+            "duration_s": round(self.clock.monotonic() - self.began, 3) if finished else None,
+            "steps": steps,
+        }
+
+
+# --- human text ---
+
+
+def _no_changes_text(base: str) -> str:
+    return f"no changed files since {base}; pass --base or --scope all"
+
+
+def _summary(document: dict[str, Any], base_ref: str) -> list[str]:
+    result, reason = document["result"], document["reason"]
+    if reason == "no_changes":
+        head = _no_changes_text(base_ref)
+    else:
+        head = result if reason is None else f"{result} ({reason})"
+        head = f"{head}: tier {document['tier']}"
+    lines = [head]
+    for step in document["steps"]:
+        where = f" [{step['package']}]" if step["package"] else ""
+        detail = step["status"]
+        if step["exit_code"] is not None:
+            detail += f", exit {step['exit_code']}"
+        if step["signal"] is not None:
+            detail += f", signal {step['signal']}"
+        log = f" log {step['log']}" if step["log"] else ""
+        lines.append(f"  {step['name']}{where}: {detail}{log}")
+    if document["missing"]:
+        lines.append("  packages without this tier: " + ", ".join(document["missing"]))
+    scope = document["scope"]
+    if scope is not None and (scope["uncovered"] or scope["uncovered_repo_wide"]):
+        names = list(scope["uncovered"]) + (["(repo-wide)"] if scope["uncovered_repo_wide"] else [])
+        lines.append("  not selected, but changed: " + ", ".join(names))
+    if scope is not None and scope["coverage"] == "partial" and reason is None:
+        lines.append("  coverage: partial")
+    if document["changed_during_run"]:
+        lines.append("  the working tree changed during the run")
+    return lines
+
+
+# --- phases ---
+
+
+def _not_declared(run: _Run, why: str, code: ExitCode, base_ref: str) -> Outcome:
+    document = run.document("not_declared", why, [])
+    return Outcome(document, "\n".join(_summary(document, base_ref)), code)
+
+
+def _dry_run(run: _Run, reason: str | None, code: ExitCode, planned: Sequence[Step]) -> Outcome:
+    """``reason`` is that of the ``not_declared`` result the real run would give, else ``None``."""
+    document = run.document("not_declared", reason, [])
+    keep = ("schema_version", "tier", "repo", "tree", "commit", "base", "dirty", "changed_count")
+    keep += ("scope", "packages", "missing", "declaration")
+    shown: dict[str, Any] = {key: document[key] for key in keep}
+    shown["dry_run"] = True
+    shown["result"] = None if reason is None else "not_declared"
+    shown["reason"] = reason
+    shown["steps"] = [
+        {
+            "package": step.package,
+            "name": step.name,
+            "argv": list(step.argv),
+            "dir": step.dir,
+            "timeout_s": step.timeout_s,
+        }
+        for step in planned
+    ]
+    if reason == "no_changes":
+        text = _no_changes_text(run.args.base)
+    elif reason is None:
+        text = f"dry run: would run {len(planned)} steps"
+    else:
+        text = f"dry run: not_declared ({reason})"
+    lines = [text]
+    lines += [f"  {s.name}" + (f" [{s.package}]" if s.package else "") for s in planned]
+    return Outcome(shown, "\n".join(lines), code)
+
+
+def _plan(run: _Run, selection: Selection) -> list[Step]:
+    return [
+        Step(
+            name=item.step.name,
+            argv=item.step.run,
+            timeout_s=_timeout(run.config, run.repo_id, run.tier, item.step),
+            dir=item.step.dir,
+            package=item.package,
+        )
+        for item in selection.steps
+    ]
+
+
+def _changed_during_run(repo: RepoGit, start: changes.Changes) -> bool:
+    """interface.md, Tree changes during a run. Unknown is reported as changed: a clean pass
+    must never rest on a check that could not be made."""
+    try:
+        if repo.head() != start.head:
+            return True
+        if start.dirty:
+            return False
+        state = changes.worktree_state(repo, start.head)
+        return bool(state.staged or state.unstaged)
+    except VerifyctlError:
+        return True
+
+
+def _execute_steps(
+    run: _Run,
+    repo: RepoGit,
+    interrupts: Interrupts,
+    selection: Selection,
+    found: changes.Changes,
+) -> Outcome:
+    config, tier = run.config, run.tier
+    root_state = state_root()
+    plan = _plan(run, selection)
+    warnings: list[str] = []
+    steps = [_step_json(p, None, None, False) for p in selection.steps]
+
+    # The last check before the run exists: after this a record is written, and it must end
+    # marked as not passed.
+    _check(interrupts)
+    run_dir = records.create_run(root_state, cast(str, run.repo_id), run.started_at)
+    with run_dir:
+        run.run_id = run_dir.run_id
+        changed_file = os.path.join(os.path.abspath(run_dir.path), "changed-files")
+        changes.write_changed_files(changed_file, found.paths)
+        run_dir.write(run.document("fail", "incomplete", steps, finished=False))
+
+        context = StepContext(
+            tree=run.root,
+            run_id=run_dir.run_id,
+            tier=tier,
+            base_commit="" if found.base is None else found.base.merge_base,
+            changed_files=changed_file,
+            packages=selection.packages,
+        )
+        runner = StepRunner(
+            SubprocessGateway(),
+            run.clock,
+            interrupts,
+            env=os.environ,
+            kill_grace=config.kill_grace,
+            drop_env=config.drop_env,
+        )
+        secrets = secret_values(os.environ, config.mask_env)
+        results: list[StepResult | None] = [None] * len(plan)
+        for index, step in enumerate(plan):
+            interrupts.abort_on_second = False
+            if interrupts.count:
+                break  # the rest stay not_run
+            result, log_path, cut = _run_step(
+                runner, run, step, context, index + 1, run_dir, secrets, warnings
+            )
+            results[index] = result
+            steps[index] = _step_json(selection.steps[index], result, log_path, cut)
+            if result.error:
+                warnings.append(f"step {step.name}: {result.error}")
+            # After every step, the last one too: a signal during clean-up leaves the step as it
+            # was (it can be ``pass``), and the run still is not.
+            if index + 1 < len(plan):
+                run_dir.write(run.document("fail", "incomplete", steps, finished=False))
+
+        interrupted = interrupts.count > 0
+        started_any = any(r is not None and r.status is not StepStatus.NOT_RUN for r in results)
+        document = _finish(
+            run, repo, found, selection, steps, interrupted=interrupted, started=started_any
+        )
+        run_dir.write(document)
+        _after_record(run, root_state, document, warnings)
+    if interrupted and not started_any:
+        # interface.md, Errors: interrupted before the first step started. The record is kept,
+        # marked as not passed.
+        raise _interrupted()
+    base_ref = run.args.base
+    return Outcome(
+        document,
+        "\n".join(_summary(document, base_ref)),
+        _exit_code(document, selection),
+        tuple(warnings),
+    )
+
+
+def _run_step(
+    runner: StepRunner,
+    run: _Run,
+    step: Step,
+    context: StepContext,
+    position: int,
+    run_dir: records.RunDir,
+    secrets: tuple[str, ...],
+    warnings: list[str],
+) -> tuple[StepResult, str | None, bool]:
+    # An earlier step can have replaced the directory: it is resolved again when the step starts.
+    if declaration.resolve_dir(run.root, step.dir) is None:
+        return (
+            StepResult(StepStatus.ERROR, error="dir is not a directory inside the tree"),
+            None,
+            False,
+        )
+    log = StepLog(run.config.log_max_bytes, secrets)
+    # TODO(#14): pass an observer that records the step's session in the lock file.
+    result = runner.run(step, context, sink=log.write)
+    if result.status is StepStatus.NOT_RUN:
+        return result, None, False
+    try:
+        saved = log.save(run_dir.fd, os.path.abspath(run_dir.path), log_name(position, step.name))
+    except VerifyctlError as error:
+        # The step keeps its status: a log that cannot be written says nothing about the check.
+        warnings.append(f"step {step.name}: {error.message}")
+        return result, None, False
+    return result, saved.path, saved.truncated
+
+
+def _finish(
+    run: _Run,
+    repo: RepoGit,
+    found: changes.Changes,
+    selection: Selection,
+    steps: list[dict[str, Any]],
+    *,
+    interrupted: bool,
+    started: bool,
+) -> dict[str, Any]:
+    """The only place a result is decided after steps ran."""
+    statuses = [step["status"] for step in steps]
+    changed = _changed_during_run(repo, found) if started else False
+    reached = "not_run" not in statuses
+    coverage = selection.coverage if reached and not interrupted else "partial"
+    if interrupted:
+        result, reason = "fail", "interrupted"
+    elif not statuses or any(status != "pass" for status in statuses):
+        result, reason = "fail", "step_failed"
+    elif selection.unverified is not None:
+        result, reason = "not_declared", selection.unverified.value
+    else:
+        result, reason = "pass", None
+    return run.document(
+        result, reason, steps, changed_during_run=changed, coverage=coverage
+    )
+
+
+def _exit_code(document: dict[str, Any], selection: Selection) -> ExitCode:
+    result = document["result"]
+    if result == "pass":
+        return ExitCode.OK
+    if result == "fail":
+        return ExitCode.FAIL
+    assert selection.unverified is not None
+    return _UNVERIFIED_EXIT[selection.unverified]
+
+
+def _after_record(
+    run: _Run, root_state: str, document: dict[str, Any], warnings: list[str]
+) -> None:
+    """The log line and pruning never change the outcome of the run."""
+    now = run.clock.now()
+    try:
+        records.log_run(root_state, document, now)
+    except VerifyctlError as error:
+        warnings.append(f"{records.LOG} could not be written: {error.message}")
+    records.prune_after_run(root_state, cast(str, run.repo_id), run.config.retention, now)
+
+
+def _unrecorded(run: _Run, selection: Selection) -> Outcome:
+    """A run that starts no step: ``no_changes``, ``no_steps`` or ``tier_missing`` with nothing
+    to run. No run directory and no record."""
+    assert selection.unverified is not None and not selection.steps
+    document = run.document("not_declared", selection.unverified.value, [])
+    return Outcome(
+        document,
+        "\n".join(_summary(document, run.args.base)),
+        _UNVERIFIED_EXIT[selection.unverified],
+    )
+
+
+def _git_of(config: Config) -> HardGit:
+    return HardGit.find(SubprocessGateway(), os.environ, config.git_bin)
+
+
+def execute(args: argparse.Namespace) -> Outcome:
+    """The ``run`` command. Raises ``VerifyctlError`` for anything that is not a result."""
+    config = load_config(args.config)
+    run = _Run(args, config, SystemClock())
+    with _Interrupts() as interrupts:
+        git = _git_of(config)
+        found_tree = tree.locate(args.tree or ".", git)
+        run.root = found_tree.root
+        repo = found_tree.git(git)
+        run.repo_id = tree.repo_id(found_tree, git, config)
+        _check(interrupts)
+
+        # 2. Is anything declared? Before change detection, the lock and the file are read.
+        decision = declaration.decide(run.root, config, run.repo_id)
+        if decision.source is Source.NONE:
+            assert decision.reason is not None
+            run.commit = repo.head()
+            why = _UNDECLARED_REASON[decision.reason]
+            if args.dry_run:
+                return _dry_run(run, why, ExitCode.NOT_FOUND, ())
+            return _not_declared(run, why, ExitCode.NOT_FOUND, args.base)
+        _check(interrupts)
+
+        # TODO(#14): take the tree lock here (--wait; not for --dry-run) and refuse a stale step.
+        loaded = declaration.load(run.root, config, run.repo_id)
+        assert loaded.declaration is not None
+        run.source = loaded.source
+        found = changes.detect(repo, found_tree, args.base)
+        run.found, run.commit = found, found.head
+        run.differs = declaration.differs_from_base(
+            repo, None if found.base is None else found.base.merge_base, loaded
+        )
+        # ``--scope`` is passed as typed; select checks the names.
+        selection = select.select(loaded.declaration, run.tier, found.paths, args.scope)
+        run.selection = selection
+        _check(interrupts)
+
+        if args.dry_run:
+            unverified = selection.unverified
+            code = ExitCode.OK if unverified is None else _UNVERIFIED_EXIT[unverified]
+            reason = None if unverified is None else unverified.value
+            return _dry_run(run, reason, code, _plan(run, selection))
+        if not selection.steps:
+            return _unrecorded(run, selection)
+        return _execute_steps(run, repo, interrupts, selection, found)

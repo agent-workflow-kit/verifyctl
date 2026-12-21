@@ -3,18 +3,21 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import os
+import signal
 import sys
+import threading
 import traceback
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, NoReturn, TextIO
 
-from verifyctl import __version__, describe, records
+from verifyctl import __version__, describe, records, run
 from verifyctl.config import load_config
 from verifyctl.duration import parse_duration
 from verifyctl.errors import ErrorCode, ExitCode, VerifyctlError
-from verifyctl.gateway import SystemClock
+from verifyctl.gateway import SystemClock, signal_handlers
 from verifyctl.output import printable, render_json
 from verifyctl.statedir import state_root
 
@@ -82,9 +85,13 @@ def _show_declaration(args: argparse.Namespace) -> Result:
     return Result(found.payload, found.human, code)
 
 
+def _run_command(args: argparse.Namespace) -> Result:
+    outcome = run.execute(args)
+    return Result(outcome.payload, outcome.human, outcome.exit_code, outcome.warnings)
+
+
 HANDLERS: dict[str, Handler] = {
-    # TODO(#13): run. It also owns --output and the rules that need the declaration.
-    "run": _not_implemented("run"),
+    "run": _run_command,
     "validate": _validate,
     "show-declaration": _show_declaration,
     # TODO(#15): last.
@@ -289,7 +296,12 @@ def _emit(text: str) -> None:
         raise _LostOutput(*error.args) from error
 
 
-def _report(error: VerifyctlError, *, as_json: bool) -> int:
+def _report(error: VerifyctlError, *, as_json: bool, output: str | None = None) -> int:
+    if output is not None:
+        # The error envelope goes to --output too; a file that cannot be written changes nothing:
+        # the old result was removed, and the exit code says the run has no result.
+        with contextlib.suppress(VerifyctlError, OSError):
+            records.write_output(output, error.envelope())
     if as_json:
         _write(sys.stdout, render_json(error.envelope()))
     if isinstance(error, _UsageError) and not as_json:
@@ -330,6 +342,7 @@ def _run(argv: list[str]) -> int:
     # Read ahead of parsing, so that a command line that cannot be parsed is reported in JSON.
     as_json = "--json" in (argv[: argv.index("--")] if "--" in argv else argv)
     verbose = False
+    output: str | None = None
     try:
         parser = build_parser()
         args = parser.parse_args(argv)
@@ -339,14 +352,21 @@ def _run(argv: list[str]) -> int:
         if args.version:
             _emit(f"{PROG} {__version__}\n")
             return ExitCode.OK
+        if args.command == "run" and args.output is not None:
+            # The command line is accepted: an older result must not survive.
+            records.clear_output(args.output)
+            output = args.output
         result = HANDLERS[args.command](args)
+        if output is not None:
+            records.write_output(output, result.payload)
     except SystemExit as exit_:  # argparse, for --help
         return int(exit_.code or 0)
     except VerifyctlError as error:
-        return _report(error, as_json=as_json)
+        return _report(error, as_json=as_json, output=output)
     except KeyboardInterrupt:
-        # TODO(#13): SIGTERM and SIGHUP before the first step report this too.
-        return _report(VerifyctlError(ErrorCode.INTERRUPTED, "interrupted"), as_json=as_json)
+        # SIGTERM and SIGHUP are raised as this too (``main``).
+        interrupted = VerifyctlError(ErrorCode.INTERRUPTED, "interrupted")
+        return _report(interrupted, as_json=as_json, output=output)
     except _LostOutput:  # --help or --version: main() handles it like any other lost output
         raise
     except Exception as exc:
@@ -356,7 +376,7 @@ def _run(argv: list[str]) -> int:
         # The exception's own text can hold a config value or file content, so it is left out,
         # here and from the traceback.
         message = f"unexpected {type(exc).__name__}; --verbose shows where"
-        return _report(VerifyctlError(ErrorCode.INTERNAL, message), as_json=as_json)
+        return _report(VerifyctlError(ErrorCode.INTERNAL, message), as_json=as_json, output=output)
     if args.json:
         _emit(render_json(result.payload))
     else:
@@ -386,10 +406,29 @@ def _discard_if_broken(stream: TextIO | None) -> None:
         _discard(stream)
 
 
+def _raise_interrupt(_signum: int) -> None:
+    raise KeyboardInterrupt
+
+
+@contextlib.contextmanager
+def _terminate_like_interrupt() -> Iterator[None]:
+    """SIGTERM and SIGHUP end a command as SIGINT does. A SIGHUP that was ignored on entry (as
+    under ``nohup``) stays ignored. A step in progress is handled by ``run`` itself."""
+    if threading.current_thread() is not threading.main_thread():
+        yield
+        return
+    signums = [signal.SIGTERM]
+    if signal.getsignal(signal.SIGHUP) is not signal.SIG_IGN:
+        signums.append(signal.SIGHUP)
+    with signal_handlers(signums, _raise_interrupt):
+        yield
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     """Run one command and return its exit code."""
     try:
-        code = _run(list(sys.argv[1:] if argv is None else argv))
+        with _terminate_like_interrupt():
+            code = _run(list(sys.argv[1:] if argv is None else argv))
         for stream in (sys.stdout, sys.stderr):
             if stream is not None:
                 stream.flush()
@@ -400,7 +439,6 @@ def main(argv: Sequence[str] | None = None) -> int:
         return ExitCode.INTERNAL
     except KeyboardInterrupt:
         # Interrupted while writing: the output is incomplete, and its reader may be stuck.
-        # TODO(#13): SIGTERM and SIGHUP.
         _discard(sys.stdout)
         _discard(sys.stderr)
         return ExitCode.INTERNAL

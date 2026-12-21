@@ -1,0 +1,61 @@
+# verifyctl: instructions for Claude sessions
+
+`verifyctl` is a awkit layer 1 primitive: it runs the checks a repository declares and reports
+the result. It must work fully standalone (no harness, bus, shared library or other awkit
+tool).
+
+**Naming.** Tools have no shared prefix; see design guide §1 naming rules.
+
+## Read first
+
+- `docs/interface.md` is the single normative source; `schemas/` describes the same JSON shapes.
+  `docs/design.md` records decisions and `docs/plan.md` the order of work.
+- `../awkit-docs/architecture.md` and `../awkit-docs/design-guide.md`: the shared rules.
+
+## Verify
+
+`make verify` (lint, format check, types, tests, markdown) must pass before every commit. CI runs
+it on Python 3.12 and 3.13; `uv sync --python 3.12` switches the local environment.
+
+## Layout
+
+`src/verifyctl/`, as in `docs/design.md`, Implementation notes:
+
+| Module | Holds |
+|---|---|
+| `gateway` | every child process, the clock and signal handlers |
+| `cli`, `output`, `errors` | command line, the JSON form of output, the error types |
+| `tree`, `hardgit`, `changes` | working tree and repo id, hardened git, changed files |
+| `config`, `declaration`, `select`, `runner`, `logs`, `records`, `lock` | not written yet |
+
+## Tests
+
+- Test-first. `tests/conftest.py` gives every test a private `HOME`, XDG dirs and git config,
+  and records every child started through the real gateway; it kills exactly those and fails on
+  a leak. A test that learns of a descendant records it with `tracker.track_pid`.
+- Start processes in tests through the gateway (or `tests/git_util.py`), so they are recorded.
+- Fakes (`tests/fake_gateway.py`) are passed in; nothing patches `subprocess`.
+- Golden output: `tests/golden.py`. Schema checks: `tests/schema_util.py`.
+- Tests marked `live` need something real and are not part of `make verify` or CI.
+
+## Rules
+
+- Open source: never add confidential information (company names, hostnames, ticket project
+  keys, repo or org names, people's names, local paths, private skills). Check PR titles, bodies
+  and comments with `guard text` where the private-content guard is installed.
+- Never import sibling repos.
+- No upward awareness: never behave differently for a particular caller.
+- A change to behaviour changes `docs/interface.md` and `schemas/` in the same pull request, and
+  `awkit-docs/interface-registry.md`.
+- All process spawning and signalling goes through `src/verifyctl/gateway.py`.
+- Never run destructive git commands. Never kill processes by name or pattern; signal only an
+  exact pid or a process group this tool or its tests started.
+- Minimize dependencies; justify each one in `docs/design.md`.
+
+## Repository workflow
+
+- Work in a git worktree on a branch `<type>/<short-slug>`, never in the main checkout.
+- PR titles are Conventional Commit headers; they become the squash commit, the version bump and
+  the changelog line. No `!` before 1.0: a breaking change is a `feat` whose title names it.
+- Never use `--no-verify`. Never hand-edit `CHANGELOG.md` or the version.
+- Merge only on the maintainer's instruction, with `awkit-ci`'s `scripts/pr-merge`.

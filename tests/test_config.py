@@ -50,6 +50,14 @@ def refused(flag: str | None = None) -> str:
     return caught.value.message
 
 
+def problem(path: Path) -> str:
+    """The refusal without the file it names: tmp_path holds the test name and parameters."""
+    message = refused()
+    prefix = f"{path}: "
+    assert message.startswith(prefix), message
+    return message.removeprefix(prefix)
+
+
 def enabled(loaded: config.Config) -> list[str]:
     return sorted(k for k, v in loaded.repos.items() if v.enabled)
 
@@ -128,7 +136,7 @@ def test_the_step_timeout_precedence(base: Path) -> None:
 @pytest.mark.parametrize("key", ["kill_grace", "lock_wait", "retention", "log_max_bytes"])
 def test_only_step_timeout_is_overridable_per_repo(base: Path, key: str) -> None:
     write(base / "config.yaml", f"repos:\n  {REMOTE}:\n    {key}: 5000\n")
-    assert key in refused()
+    assert key in problem(base / "config.yaml")
 
 
 # --- unknown keys, wrong types ---
@@ -149,8 +157,7 @@ def test_only_step_timeout_is_overridable_per_repo(base: Path, key: str) -> None
 )
 def test_unknown_keys(base: Path, text: str, named: str) -> None:
     write(base / "config.yaml", text)
-    message = refused()
-    assert named in message and str(base / "config.yaml") in message
+    assert named in problem(base / "config.yaml")
     assert schema_util.errors("config", yaml.safe_load(text))
 
 
@@ -180,6 +187,10 @@ def test_unknown_keys(base: Path, text: str, named: str) -> None:
         "log_max_bytes: 1023",
         "log_max_bytes: '2048'",
         "log_max_bytes: 2048.5",
+        "log_max_bytes: 1023.0",
+        "log_max_bytes: 1000000000001",
+        "log_max_bytes: .inf",
+        "log_max_bytes: .nan",
         "log_max_bytes: true",
         "log_max_bytes: null",
         "git_bin: git",
@@ -209,9 +220,7 @@ def test_unknown_keys(base: Path, text: str, named: str) -> None:
 )
 def test_wrong_values_name_the_file_and_key(base: Path, text: str) -> None:
     write(base / "config.yaml", text)
-    message = refused()
-    assert str(base / "config.yaml") in message
-    assert text.split(":")[0] in message
+    assert text.split(":")[0] in problem(base / "config.yaml")
 
 
 def test_a_message_never_holds_the_value(base: Path) -> None:
@@ -232,7 +241,7 @@ def test_a_message_never_holds_the_value(base: Path) -> None:
 
 def test_an_h_value_says_to_use_minutes(base: Path) -> None:
     write(base / "config.yaml", "step_timeout: {full: 2h}")
-    assert "use minutes" in refused()
+    assert "use minutes" in problem(base / "config.yaml")
 
 
 # --- repo keys and clone ---
@@ -284,20 +293,20 @@ def test_accepted_repo_keys(base: Path, key: str) -> None:
 )
 def test_refused_repo_keys(base: Path, key: str) -> None:
     write(base / "config.yaml", f'repos:\n  "{key}":\n    clone: /srv/x\n')
-    assert "repos" in refused()
+    assert "repos" in problem(base / "config.yaml")
     write(base / "config.yaml", f'repos:\n  "{key}":\n    enabled: true\n')
-    assert "repos" in refused()
+    assert "repos" in problem(base / "config.yaml")
 
 
 def test_a_local_key_requires_a_clone(base: Path) -> None:
     write(base / "config.yaml", "repos: {local/x: {enabled: true}}")
-    message = refused()
-    assert "local/x" in message and "clone" in message and "config.yaml" in message
+    message = problem(base / "config.yaml")
+    assert "local/x" in message and "clone" in message
 
 
 def test_a_remote_key_refuses_a_clone(base: Path) -> None:
     write(base / "config.yaml", f"repos: {{{REMOTE}: {{clone: /srv/x}}}}")
-    message = refused()
+    message = problem(base / "config.yaml")
     assert REMOTE in message and "clone" in message
 
 
@@ -307,7 +316,7 @@ def test_a_remote_key_refuses_a_clone(base: Path) -> None:
 def test_a_clone_is_absolute_or_under_home(base: Path, clone: str) -> None:
     # A relative path would be resolved from wherever the command runs: inside any repository.
     write(base / "config.yaml", f'repos: {{local/x: {{clone: "{clone}"}}}}')
-    assert "clone" in refused()
+    assert "clone" in problem(base / "config.yaml")
 
 
 def test_a_clone_need_not_exist(base: Path) -> None:
@@ -348,14 +357,13 @@ def test_a_clone_need_not_exist(base: Path) -> None:
 )
 def test_hostile_yaml(base: Path, text: str, said: str) -> None:
     write(base / "config.yaml", text)
-    message = refused()
-    assert said in message and str(base / "config.yaml") in message
-    assert len(message) < 1000
+    assert said in problem(base / "config.yaml")
+    assert len(refused()) < 1000
 
 
 def test_not_utf8(base: Path) -> None:
     (base / "config.yaml").write_bytes(b"lock_wait: \xff\n")
-    assert "UTF-8" in refused()
+    assert "UTF-8" in problem(base / "config.yaml")
 
 
 def test_a_huge_unknown_key_is_not_echoed_whole(base: Path) -> None:
@@ -468,7 +476,9 @@ def test_a_drop_in_that_is_not_a_regular_file(base: Path, tmp_path: Path, kind: 
         path.mkdir()
     else:
         os.mkfifo(path)
-    assert str(path) in refused()
+    said = problem(path)
+    if kind in ("symlink", "dangling"):
+        assert said == "cannot read: is a symlink, which is not followed"
 
 
 @pytest.mark.parametrize("kind", ["symlink", "file"])
@@ -478,13 +488,13 @@ def test_config_d_that_is_not_a_directory(base: Path, tmp_path: Path, kind: str)
         (base / "config.d").symlink_to(tmp_path / "elsewhere")
     else:
         (base / "config.d").write_text("")
-    assert "config.d" in refused()
+    assert "not a directory" in problem(base / "config.d")
 
 
 def test_too_many_drop_ins(base: Path) -> None:
     for n in range(config.MAX_DROPINS + 1):
         write(base / "config.d" / f"{n:04}.yaml", "")
-    assert "too many" in refused()
+    assert "too many" in problem(base / "config.d")
 
 
 # --- which file: --config, XDG_CONFIG_HOME, HOME ---
@@ -665,9 +675,98 @@ def test_the_commented_examples_of_the_example_config_load(base: Path) -> None:
         "git_bin: git",
         "kill_grace: 0ms",
         "retention: 0.0d",
+        "step_timeout: {lite: 1000000001}",
+        "step_timeout: {full: 1000000000.5}",
+        "kill_grace: 1000000001",
+        "lock_wait: 1000000001",
+        "retention: 1000000001",
+        f"repos: {{{REMOTE}: {{step_timeout: {{lite: 1000000001}}}}}}",
+        "repos: {local/x: {clone: /x, step_timeout: {full: 1000000001}}}",
+        "log_max_bytes: 1000000000001",
+        'git_bin: "/a\\0b"',
+        'repos: {local/x: {clone: "/a\\0b"}}',
+        'repos: {local/x: {clone: "~/a\\0b"}}',
     ],
 )
 def test_the_schema_refuses_what_the_loader_refuses(base: Path, text: str) -> None:
     write(base / "config.yaml", text)
     refused()
     assert schema_util.errors("config", yaml.safe_load(text))
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "step_timeout: {lite: 1000000000, full: 1000000000}",
+        "kill_grace: 1000000000",
+        "lock_wait: 1000000000",
+        "retention: 1000000000",
+        "log_max_bytes: 1000000000000",
+        "log_max_bytes: 2048.0",
+    ],
+)
+def test_the_schema_accepts_what_the_loader_accepts_at_the_bounds(base: Path, text: str) -> None:
+    write(base / "config.yaml", text)
+    config.load_config(None)
+    schema_util.assert_valid("config", yaml.safe_load(text))
+
+
+def test_an_integral_float_is_a_byte_count(base: Path) -> None:
+    write(base / "config.yaml", "log_max_bytes: 2048.0")
+    loaded = config.load_config(None)
+    assert loaded.log_max_bytes == 2048 and type(loaded.log_max_bytes) is int
+
+
+@pytest.mark.parametrize(
+    ("text", "key"),
+    [
+        ('repos: {local/x: {clone: "/a\\ud800"}}', "repos.local/x.clone"),
+        ('repos: {local/x: {clone: "~/\\ud800"}}', "repos.local/x.clone"),
+        ('git_bin: "/a\\ud800"', "git_bin"),
+        ('mask_env: ["A\\ud800"]', "mask_env.0"),
+        ('drop_env: ["\\udfff"]', "drop_env.0"),
+    ],
+)
+def test_a_value_that_cannot_be_encoded_is_refused(base: Path, text: str, key: str) -> None:
+    write(base / "config.yaml", text)
+    assert problem(base / "config.yaml").startswith(f"{key}: ")
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "!!int 1:30",
+        "!!int 0x10",
+        "!!int 010",
+        "!!int 0b1",
+        "!!int 1_000",
+        "!!int +1",
+        '!!int "5\\n"',
+        "!!float 1:30.5",
+        "!!float 1_0.5",
+        "!!float 1e3",
+        "!!float +.inf",
+        "!!float 010",
+    ],
+)
+def test_a_tagged_number_is_a_plain_decimal_too(base: Path, value: str) -> None:
+    write(base / "config.yaml", f"lock_wait: {value}\n")
+    assert "plain decimal" in problem(base / "config.yaml")
+
+
+@pytest.mark.parametrize(
+    ("value", "seconds"), [("!!int 10", 10), ("!!float 1.5", 1.5), ("!!float 2", 2)]
+)
+def test_a_tagged_plain_decimal_is_read(base: Path, value: str, seconds: float) -> None:
+    write(base / "config.yaml", f"lock_wait: {value}\n")
+    assert config.load_config(None).lock_wait == seconds
+
+
+def test_no_home_and_no_passwd_entry(monkeypatch: pytest.MonkeyPatch) -> None:
+    def missing(uid: int) -> None:
+        raise KeyError(uid)
+
+    monkeypatch.delenv("HOME")
+    monkeypatch.delenv("XDG_CONFIG_HOME")
+    monkeypatch.setattr(config.pwd, "getpwuid", missing)
+    assert "HOME" in refused()

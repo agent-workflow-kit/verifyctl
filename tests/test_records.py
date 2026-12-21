@@ -225,7 +225,8 @@ def test_the_log_gets_one_line_per_call(root: Path, monkeypatch: pytest.MonkeyPa
     old = os.umask(0o000)
     try:
         monkeypatch.setattr(os, "write", spy)
-        steps = [step(), step("fail"), step("timeout"), step("not_run")]
+        statuses = ["pass", "fail", "timeout", "error", "interrupted", "not_run"]
+        steps = [step(status) for status in statuses]
         records.log_run(root, result(**failed(steps=steps)), NOW)
         records.log_prune(root, 3, NOW + timedelta(seconds=1))
     finally:
@@ -235,8 +236,8 @@ def test_the_log_gets_one_line_per_call(root: Path, monkeypatch: pytest.MonkeyPa
     first, second = (json.loads(line) for line in lines)
     assert (first["event"], first["steps"], first["failed"], first["coverage"]) == (
         "run",
+        6,
         4,
-        2,
         "all",
     )
     assert second == {"ts": "2026-12-21T14:00:01Z", "event": "prune", "removed": 3}
@@ -262,6 +263,21 @@ def test_the_log_is_only_appended_to_a_regular_file(root: Path, kind: str) -> No
         records.log_prune(root, 1, NOW)
     assert raised.value.code is ErrorCode.INTERNAL
     assert victim.read_text() == "keep"
+
+
+def test_a_torn_line_does_not_swallow_the_next(root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    records.log_prune(root, 1, NOW)
+    real = os.write
+    with monkeypatch.context() as patched:
+        patched.setattr(os, "write", lambda fd, data: real(fd, bytes(data[:7])))
+        with pytest.raises(VerifyctlError):
+            records.log_prune(root, 2, NOW)
+    records.log_prune(root, 3, NOW)
+    records.log_prune(root, 4, NOW)
+    lines = (root / "log.jsonl").read_bytes().split(b"\n")
+    assert lines[1] == b'{"ts":"'
+    assert [json.loads(lines[n])["removed"] for n in (0, 2, 3)] == [1, 3, 4]
+    assert lines[4:] == [b""]
 
 
 # --- --output ---
@@ -327,6 +343,35 @@ def test_writing_the_output_replaces_a_link_and_not_its_target(tmp_path: Path) -
     records.write_output(str(tmp_path / "out"), {})
     assert not (tmp_path / "out").is_symlink()
     assert (tmp_path / "target").read_text() == "keep"
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads every directory")
+@pytest.mark.parametrize("fails", [False, True])
+def test_writing_the_output_in_a_directory_that_cannot_be_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fails: bool
+) -> None:
+    directory = tmp_path / "d"
+    directory.mkdir()
+    (directory / "out").write_text("old")
+
+    def stop(*args: object, **kwargs: object) -> None:
+        raise OSError(28, "No space left on device")
+
+    if fails:
+        monkeypatch.setattr(os, "replace", stop)
+    directory.chmod(0o300)
+    try:
+        if fails:
+            with pytest.raises(VerifyctlError) as raised:
+                records.write_output(str(directory / "out"), {})
+            assert raised.value.code is ErrorCode.INTERNAL
+        else:
+            records.write_output(str(directory / "out"), {})
+    finally:
+        directory.chmod(0o700)
+    assert os.listdir(directory) == ["out"]
+    assert (directory / "out").read_text() == ("old" if fails else "{}\n")
+    assert fails or mode(directory / "out") == 0o600
 
 
 @pytest.mark.parametrize("kind", ["no_parent", "fifo", "interrupted"])

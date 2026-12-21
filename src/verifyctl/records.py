@@ -99,10 +99,11 @@ def _write_all(fd: int, data: bytes) -> None:
         view = view[os.write(fd, view) :]
 
 
-def _replace(directory_fd: int, name: str, data: bytes) -> None:
-    """``name`` in the directory holds its old content or ``data``, never part of either."""
+def _replace(directory_fd: int | None, name: str, data: bytes) -> None:
+    """``name`` in the directory holds its old content or ``data``, never part of either.
+    Without a descriptor ``name`` is a path, and the directory is not synced."""
     # Not made from ``name``, which may be as long as a file name can be.
-    temporary = f".verifyctl-{secrets.token_hex(8)}.tmp"
+    temporary = os.path.join(os.path.dirname(name), f".verifyctl-{secrets.token_hex(8)}.tmp")
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC
     fd = os.open(temporary, flags, 0o600, dir_fd=directory_fd)
     try:
@@ -117,7 +118,8 @@ def _replace(directory_fd: int, name: str, data: bytes) -> None:
         with contextlib.suppress(OSError):
             os.unlink(temporary, dir_fd=directory_fd)
         raise
-    os.fsync(directory_fd)
+    if directory_fd is not None:
+        os.fsync(directory_fd)
 
 
 @dataclass
@@ -196,19 +198,22 @@ def create_run(
 
 
 def _append(root: str | os.PathLike[str], entry: Mapping[str, Any]) -> None:
-    """One line with one ``write``, so that writers at the same time do not mix."""
+    """One line with one ``write``, so that writers at the same time do not mix. A line that an
+    earlier write left torn is ended first, in the same write."""
     data = render_json(entry).encode("ascii")
     path = os.path.join(os.fspath(root), LOG)
     directory = open_state_dir(root)
     try:
         # O_NONBLOCK: a FIFO of that name must not block.
-        flags = os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW
+        flags = os.O_RDWR | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW
         fd = os.open(LOG, flags | os.O_NONBLOCK | os.O_CLOEXEC, 0o600, dir_fd=directory)
         try:
             info = os.fstat(fd)
             if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid():
                 raise _internal(f"cannot use {path}: not a file of this user")
             os.fchmod(fd, 0o600)
+            if info.st_size and os.pread(fd, 1, info.st_size - 1) != b"\n":
+                data = b"\n" + data
             if os.write(fd, data) != len(data):
                 raise _internal(f"cannot write {path}: only part of the line was written")
         finally:
@@ -243,10 +248,12 @@ def log_prune(root: str | os.PathLike[str], removed: int, now: datetime) -> None
 
 @dataclass
 class Pruned:
-    """What a prune removed (run id and repo id, ``None`` if unknown) and how many runs stay."""
+    """What a prune removed (run id and repo id, ``None`` if unknown), how many runs stay and
+    which of those could not be deleted (path and why)."""
 
     removed: list[tuple[str, str | None]] = field(default_factory=list)
     kept: int = 0
+    failed: list[tuple[str, str]] = field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -282,7 +289,7 @@ def _read_record(run_fd: int, run_id: str, key: str) -> _Run:
 
 @contextlib.contextmanager
 def _directory(parent: int, name: str, path: str, *, tighten: bool) -> Iterator[int | None]:
-    """An entry of the state tree; ``None`` if it is gone, a link or not safe to use."""
+    """A run directory; ``None`` if it is gone, a link or not safe to use."""
     try:
         fd = open_existing_dir(path, name, parent, tighten=tighten)
     except VerifyctlError:
@@ -342,9 +349,10 @@ def _prune_repo(
     running: Running,
     pruned: Pruned,
 ) -> None:
-    with _directory(runs_fd, key, path, tighten=not dry_run) as repo_fd:
-        if repo_fd is None:
-            return
+    repo_fd = open_existing_dir(path, key, runs_fd, tighten=not dry_run)
+    if repo_fd is None:
+        return
+    try:
         found: list[_Run] = []
         for name in sorted(os.listdir(repo_fd)):
             if not _RUN_ID.fullmatch(name):
@@ -378,11 +386,29 @@ def _prune_repo(
                 expired = expired and run.record is not None and run.run_id not in keep
             else:
                 expired = expired and age is not None and age > NO_RECORD_GRACE
-            if expired and _remove(repo_fd, run.run_id, f"{path}/{run.run_id}", dry_run):
+            run_path = f"{path}/{run.run_id}"
+            try:
+                gone = expired and _remove(repo_fd, run.run_id, run_path, dry_run)
+            except OSError as error:
+                pruned.failed.append((run_path, error.strerror or "error"))
+                pruned.kept += 1
+                continue
+            if gone:
                 repo = None if run.record is None else run.record["repo"]
                 pruned.removed.append((run.run_id, repo))
             elif _exists(repo_fd, run.run_id):
                 pruned.kept += 1
+    finally:
+        os.close(repo_fd)
+
+
+def _check_repo_dirs(runs_fd: int, root: str, keys: list[str]) -> None:
+    """Refuse an unusable repo directory before anything is deleted, so that no removal goes
+    unreported."""
+    for key in keys:
+        fd = open_existing_dir(f"{root}/runs/{key}", key, runs_fd, tighten=False)
+        if fd is not None:
+            os.close(fd)
 
 
 def _remove(repo_fd: int, run_id: str, path: str, dry_run: bool) -> bool:
@@ -435,10 +461,11 @@ def prune(
             return pruned
         try:
             keys = [state_key(repo)] if repo is not None else sorted(os.listdir(runs_fd))
+            keys = [key for key in keys if _KEY.fullmatch(key)]
+            _check_repo_dirs(runs_fd, root, keys)
             for key in keys:
-                if _KEY.fullmatch(key):
-                    path = f"{root}/runs/{key}"
-                    _prune_repo(runs_fd, key, path, older_than, now, dry_run, running, pruned)
+                path = f"{root}/runs/{key}"
+                _prune_repo(runs_fd, key, path, older_than, now, dry_run, running, pruned)
         finally:
             os.close(runs_fd)
     except OSError as error:
@@ -488,15 +515,23 @@ def write_output(path: str, document: Mapping[str, Any]) -> None:
     data = render_json(document).encode("ascii")
     directory, name = os.path.split(path)
     try:
-        fd = os.open(directory or ".", os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+        try:
+            fd = os.open(directory or ".", os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+        except OSError as error:
+            if error.errno != errno.EACCES:
+                raise
+            fd, target = None, path  # writable but not readable: work by path
+        else:
+            target = name
         try:
             with contextlib.suppress(FileNotFoundError):
-                mode = os.lstat(name, dir_fd=fd).st_mode
+                mode = os.lstat(target, dir_fd=fd).st_mode
                 # A rename would take the place of a device or a FIFO.
                 if not (stat.S_ISREG(mode) or stat.S_ISLNK(mode)):
                     raise _internal(f"cannot write {path}: not a file")
-            _replace(fd, name, data)
+            _replace(fd, target, data)
         finally:
-            os.close(fd)
+            if fd is not None:
+                os.close(fd)
     except OSError as error:
         raise _internal(f"cannot write {path}: {error.strerror}") from None

@@ -302,15 +302,22 @@ each repo id and tier, and never deletes a run in progress: an `incomplete` reco
 lock is held, or whose [recorded step](#locking) is still alive. A `run` also prunes its own repo's
 expired runs when it finishes. Schema: [`schemas/cli/prune.json`](../schemas/cli/prune.json).
 
+A `runs/<repo key>` that is not usable as a directory of the
+[state tree](#records-and-logs) is `internal`, with its path; `prune` checks all of them before it
+deletes anything. A run that cannot be deleted is counted in `kept`, the others are still deleted,
+and `prune` warns once on stderr for each. If `log.jsonl` cannot be written after the deletion,
+the result is printed as usual, with exit 0 and a warning on stderr.
+
 What `prune` does not understand it keeps, and counts in `kept`: a record of a newer
-`schema_version`, a damaged one, one that is not of the directory it is in, a run directory that
-is a symlink, is not private or holds a directory. A run directory with no `record.json` (the
-process died before the first write) is deleted once the time in its run id is older than both
-`--older-than` and one day, and is listed with `repo` null. Anything in the state directory that
-is not named like a repo key or a run id is left alone. A symlink inside a run directory is
-removed, never followed. `prune` creates no directory, and `--dry-run` writes nothing. Each
-`prune` that is not a dry run appends one line to `log.jsonl`; the prune at the end of a run
-appends one only when it removed something, and never changes the run's outcome.
+`schema_version`, a damaged one, one that is not of the directory it is in, a run directory that is
+a symlink, is owned by another user or group- or world-writable, or holds a directory. A run
+directory with no `record.json` (the process died before the first write) is deleted once the time
+in its run id is older than both `--older-than` and one day, and is listed with `repo` null.
+Anything in the state directory that is not named like a repo key or a run id is left alone. A
+symlink inside a run directory is removed, never followed. `prune` creates no directory, and
+`--dry-run` writes nothing. Each `prune` that is not a dry run appends one line to `log.jsonl`; the
+prune at the end of a run appends one only when it removed something, and never changes the run's
+outcome.
 
 ## Global flags
 
@@ -653,7 +660,9 @@ callers use the JSON output or `--output`.
 `log.jsonl` is a public, append-only log, one JSON object per recorded run or prune, each
 appended with a single `write` on a file opened with `O_APPEND`
 ([`schemas/log.json`](../schemas/log.json)). It holds ids, outcomes and counts, never paths of
-files, argv or output.
+files, argv or output. In a run line `failed` counts the steps that are `fail`, `timeout`,
+`error` or `interrupted`, not `not_run`. A line torn by a failed write is ended before the next
+append; readers skip a line that is not a whole JSON object.
 
 ### Step logs
 

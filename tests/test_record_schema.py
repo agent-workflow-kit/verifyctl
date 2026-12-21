@@ -1,0 +1,106 @@
+"""``recordschema`` and ``schemas/cli/run.json`` describe the same record."""
+
+from __future__ import annotations
+
+import json
+from typing import Any
+
+import pytest
+
+from tests import schema_util
+from tests.record_util import failed, incomplete, result, step
+from verifyctl import records
+from verifyctl.recordschema import RunResult
+
+MODEL = RunResult.model_json_schema()
+RUN = schema_util.load("cli/run")
+DEFS = schema_util.load("defs")
+
+
+def _resolve(node: dict[str, Any]) -> dict[str, Any]:
+    if "$ref" not in node:
+        return node
+    name = node["$ref"].rsplit("/", 1)[-1]
+    return (MODEL if node["$ref"].startswith("#/$defs/") and name[0] == "_" else DEFS)["$defs"][
+        name
+    ]
+
+
+def _values(node: dict[str, Any]) -> set[object]:
+    """The values an enumerated property allows, apart from null; empty if not enumerated."""
+    node = _resolve(node)
+    if "const" in node:
+        return {node["const"]}
+    found: set[object] = set(node.get("enum", []))
+    for branch in node.get("anyOf", []):
+        found |= _values(branch)
+    return found
+
+
+@pytest.mark.parametrize(
+    "schema, model",
+    [
+        (RUN, MODEL),
+        (RUN["properties"]["steps"]["items"], MODEL["$defs"]["_Step"]),
+        (DEFS["$defs"]["base"], MODEL["$defs"]["_Base"]),
+        (DEFS["$defs"]["scope"], MODEL["$defs"]["_Scope"]),
+        (DEFS["$defs"]["declaration_info"], MODEL["$defs"]["_Declaration"]),
+    ],
+    ids=["run", "step", "base", "scope", "declaration"],
+)
+def test_the_same_properties_and_values(schema: dict[str, Any], model: dict[str, Any]) -> None:
+    assert set(schema["properties"]) == set(model["properties"])
+    assert set(schema["required"]) == set(model["required"])
+    for name, node in schema["properties"].items():
+        assert _values(node) == _values(model["properties"][name]), name
+
+
+def _nothing(reason: str = "no_declaration", **over: Any) -> dict[str, Any]:
+    return {
+        "result": "not_declared",
+        "reason": reason,
+        "base": None,
+        "dirty": None,
+        "changed_count": None,
+        "scope": None,
+        "declaration": {"source": "none", "differs_from_base": None},
+        "steps": [],
+        **over,
+    }
+
+
+def _undeclared(reason: str, **over: Any) -> dict[str, Any]:
+    return {"result": "not_declared", "reason": reason, "steps": [], **over}
+
+
+_COMMITTED = {"source": "committed", "differs_from_base": None}
+
+
+@pytest.mark.parametrize(
+    "over, valid",
+    [
+        ({}, True),
+        (failed(), True),
+        (incomplete(), True),
+        (_nothing(), True),
+        (_nothing("not_enabled"), True),
+        (_nothing(declaration=_COMMITTED), False),
+        (_nothing("not_enabled", declaration=_COMMITTED), False),
+        (_nothing(dirty=False), False),
+        (_nothing(steps=[step()]), False),
+        (_undeclared("no_changes"), True),
+        (_undeclared("no_steps"), True),
+        (_undeclared("tier_missing"), True),
+        (_undeclared("no_changes", steps=[step()]), False),
+        (_undeclared("no_steps", steps=[step()]), False),
+        ({"reason": "step_failed"}, False),
+        ({"steps": []}, False),
+        (failed(reason="no_changes"), False),
+        (failed(scope=None), False),
+        (_undeclared("step_failed"), False),
+    ],
+)
+def test_the_same_documents_are_accepted(over: dict[str, Any], valid: bool) -> None:
+    document = result(**over)
+    assert (records.parse_record(json.dumps(document).encode()) is not None) is valid
+    assert (not schema_util.errors("cli/run", document)) is valid

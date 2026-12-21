@@ -30,6 +30,7 @@ class Result:
     payload: Mapping[str, Any]  # the --json document
     human: str  # without --json; may hold untrusted text
     exit_code: ExitCode
+    warnings: tuple[str, ...] = ()  # for stderr; may hold untrusted text
 
 
 # The namespace has every global flag (json, config, tree, verbose, quiet) and the command's own;
@@ -44,9 +45,13 @@ def _prune(args: argparse.Namespace) -> Result:
     older_than = config.retention if args.older_than is None else args.older_than
     now = SystemClock().now()
     pruned = records.prune(root, older_than, now, dry_run=args.dry_run)
+    warnings = [f"cannot delete {path}: {why}" for path, why in pruned.failed]
     # Not when there is no state: a prune creates none.
     if not args.dry_run and os.path.isdir(root):
-        records.log_prune(root, len(pruned.removed), now)
+        try:
+            records.log_prune(root, len(pruned.removed), now)
+        except VerifyctlError as error:  # what was removed is still to be reported
+            warnings.append(f"{records.LOG} could not be written: {error.message}")
     payload = {
         "schema_version": 1,
         "dry_run": args.dry_run,
@@ -56,7 +61,7 @@ def _prune(args: argparse.Namespace) -> Result:
     verb = "would remove" if args.dry_run else "removed"
     lines = [f"{verb} {len(pruned.removed)} runs, {pruned.kept} kept"]
     lines += [f"{run_id} {repo or '(no record)'}" for run_id, repo in pruned.removed]
-    return Result(payload, "\n".join(lines), ExitCode.OK)
+    return Result(payload, "\n".join(lines), ExitCode.OK, tuple(warnings))
 
 
 def _not_implemented(command: str) -> Handler:
@@ -347,6 +352,8 @@ def _run(argv: list[str]) -> int:
     else:
         for line in result.human.splitlines():
             _emit(printable(line) + "\n")
+    for warning in result.warnings:
+        _write(sys.stderr, f"{PROG}: warning: {printable(warning)}\n")
     return result.exit_code
 
 

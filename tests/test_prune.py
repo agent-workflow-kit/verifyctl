@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import json
 import os
 import shutil
@@ -192,16 +193,102 @@ def _victim(tmp_path: Path, root: Path) -> Path:
     return outside
 
 
-@pytest.mark.parametrize("level", ["run", "repo"])
-def test_a_linked_directory_is_not_entered(root: Path, tmp_path: Path, level: str) -> None:
+def test_a_linked_run_directory_is_not_entered(root: Path, tmp_path: Path) -> None:
     outside = _victim(tmp_path, root)
-    if level == "run":
-        (runs_dir(root) / outside.name).symlink_to(outside)
-    else:
-        runs_dir(root).rmdir()
-        runs_dir(root).symlink_to(outside.parent)
-    assert removed(prune(root)) == []
+    (runs_dir(root) / outside.name).symlink_to(outside)
+    pruned = prune(root)
+    assert (removed(pruned), pruned.kept) == ([], 1)
     assert sorted(os.listdir(outside)) == ["001-step-1.log", "record.json"]
+
+
+@pytest.mark.parametrize("dry_run", [False, True])
+@pytest.mark.parametrize("kind", ["writable", "symlink", "file"])
+def test_an_unsafe_repo_directory_stops_the_prune_before_any_deletion(
+    root: Path, tmp_path: Path, kind: str, dry_run: bool
+) -> None:
+    repos = sorted([REPO, "local/notes"], key=records.state_key)
+    first = add_run(root, 40 * DAY, repo=repos[0], **failed())  # would be deleted first
+    add_run(root, 40 * DAY, repo=repos[1], **failed())
+    bad = runs_dir(root, repos[1])
+    if kind == "writable":
+        bad.chmod(0o777)
+    else:
+        os.rename(bad, tmp_path / "moved")
+        if kind == "symlink":
+            bad.symlink_to(tmp_path / "moved")
+        else:
+            bad.write_text("keep")
+    with pytest.raises(VerifyctlError) as raised:
+        prune(root, dry_run=dry_run)
+    assert raised.value.code is ErrorCode.INTERNAL
+    assert str(bad) in raised.value.message
+    assert first.is_dir()
+    assert not (root / "log.jsonl").exists()
+
+
+def test_an_error_on_a_repo_directory_is_not_swallowed(
+    root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    add_run(root, 40 * DAY, **failed())
+    real = os.open
+
+    def full(path: str, *args: int, **kwargs: int) -> int:
+        if path == records.state_key(REPO):
+            raise OSError(errno.EMFILE, "Too many open files")
+        return real(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", full)
+    with pytest.raises(VerifyctlError) as raised:
+        prune(root)
+    assert records.state_key(REPO) in raised.value.message
+
+
+def test_a_run_that_cannot_be_deleted_does_not_stop_the_others(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root = Path(os.environ["XDG_STATE_HOME"]) / "verifyctl"
+    repos = sorted([REPO, "local/notes"], key=records.state_key)
+    stuck = add_run(root, 10_000 * DAY, repo=repos[0], **failed())
+    gone = [add_run(root, 10_000 * DAY, repo=repo, **failed()) for repo in repos]
+    stuck_inode = stuck.stat().st_ino
+    real = os.unlink
+
+    def refuse(path: str, *, dir_fd: int | None = None) -> None:
+        if dir_fd is not None and os.fstat(dir_fd).st_ino == stuck_inode:
+            raise PermissionError(errno.EPERM, "Operation not permitted")
+        real(path, dir_fd=dir_fd)
+
+    monkeypatch.setattr(os, "unlink", refuse)
+    assert cli.main(["prune", "--json"]) == 0
+    out = capsys.readouterr()
+    result = json.loads(out.out)
+    assert sorted(r["run_id"] for r in result["removed"]) == sorted(p.name for p in gone)
+    assert result["kept"] == 1
+    assert out.err == f"verifyctl: warning: cannot delete {stuck}: Operation not permitted\n"
+    assert not any(p.exists() for p in gone)
+    # The prune after a run logs what it did remove.
+    add_run(root, 10_000 * DAY, repo=repos[0], **failed())
+    records.prune_after_run(root, repos[0], MONTH, NOW)
+    last = (root / "log.jsonl").read_text().splitlines()[-1]
+    assert json.loads(last)["removed"] == 1
+
+
+# G
+def test_the_record_is_deleted_first(root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    run = add_run(root, 40 * DAY, **failed())
+    listdir, unlink = os.listdir, os.unlink
+
+    def refuse_logs(path: str, *, dir_fd: int | None = None) -> None:
+        if path.endswith(".log"):
+            raise PermissionError(errno.EPERM, "Operation not permitted")
+        unlink(path, dir_fd=dir_fd)
+
+    # The log sorts before the record, so only the record-first rule deletes the record.
+    monkeypatch.setattr(os, "listdir", lambda path: sorted(listdir(path)))
+    monkeypatch.setattr(os, "unlink", refuse_logs)
+    pruned = prune(root)
+    assert (removed(pruned), pruned.kept) == ([], 1)
+    assert listdir(run) == ["001-step-1.log"]
 
 
 @pytest.mark.parametrize("level", ["verifyctl", "runs"])
@@ -257,11 +344,13 @@ def test_with_no_state_nothing_is_made(root: Path, parts: tuple[str, ...]) -> No
 
 def test_a_dry_run_changes_nothing(root: Path) -> None:
     run = add_run(root, 40 * DAY, **failed())
-    run.chmod(0o755)
+    directories = [root, root / "runs", runs_dir(root), run]
+    for directory in directories:
+        directory.chmod(0o755)
     pruned = prune(root, dry_run=True)
     assert removed(pruned) == [run.name]
     assert sorted(os.listdir(run)) == ["001-step-1.log", "record.json"]
-    assert run.stat().st_mode & 0o777 == 0o755
+    assert [d.stat().st_mode & 0o777 for d in directories] == [0o755] * 4
     assert not (root / "log.jsonl").exists()
 
 
@@ -305,6 +394,26 @@ def test_pruning_after_a_run_never_fails_the_run(root: Path) -> None:
     records.prune_after_run(root.parent / "none", REPO, MONTH, NOW)
     (root / "runs").chmod(0o777)
     records.prune_after_run(root, REPO, MONTH, NOW)
+
+
+def test_the_prune_after_a_run_logs_only_a_removal(root: Path) -> None:
+    add_run(root, DAY)
+    records.prune_after_run(root, REPO, MONTH, NOW)
+    assert not (root / "log.jsonl").exists()
+
+
+def test_the_command_reports_the_result_when_the_log_cannot_be_written(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    root = Path(os.environ["XDG_STATE_HOME"]) / "verifyctl"
+    old = add_run(root, 10_000 * DAY, **failed())
+    (root / "log.jsonl").mkdir()
+    assert cli.main(["prune", "--json"]) == 0
+    out = capsys.readouterr()
+    assert json.loads(out.out)["removed"] == [{"run_id": old.name, "repo": REPO}]
+    assert out.err.startswith("verifyctl: warning: log.jsonl could not be written: ")
+    assert out.err.count("\n") == 1
+    assert not old.exists()
 
 
 def test_the_command(capsys: pytest.CaptureFixture[str]) -> None:

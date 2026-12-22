@@ -61,20 +61,22 @@ to land with the code):
 
 | Order | Issue | Delivers | Depends on |
 |---|---|---|---|
-| 1 | #78 | `VERIFYCTL_CONFIG` only (D53) | none; touches `cli` and `config` |
-| 2 | #79 | per-repo `log_max_bytes`, `kill_grace`, `extra_drop_env`; `max_parallel` is added by #76 (D54) | none; same config code as #78, so after it |
-| 3 | #69 | `clone` as a binding on any entry, `repo_defaults`, `require_clone` (D46) | none; security work, so first among the config items; `repo_defaults` is where #72 adds `hooks` |
+| 1 | #69 | `clone` as a binding on any entry (structural comparison, fail closed), `repo_defaults` per key, `require_clone` (D46) | none; security work, so first; `repo_defaults` is where #72 adds `hooks` |
+| 2 | #78 | `VERIFYCTL_CONFIG` only, absolute path (D53) | none; touches `cli` and `config` |
+| 3 | #79 | per-repo `log_max_bytes`, `kill_grace`, `extra_drop_env` (D54); `max_parallel` lands with #76 | after #69 and #78 (same config code and schema) |
 | 4 | #73 | `--label`, `labels` | none |
 | 5 | #74 | `runs` | after #73 for `--label` filtering (works without) |
 | 6 | #77 | `globs`, dry-run `selection` | none; changes `declaration`, `select` and the digest |
-| 7 | #75 | `validate --probe` | after #77 (`glob_unmatched`) and #72 (hook lookups); the hook and glob parts can be left to those issues |
-| 8 | #72 | hooks, `hook_failed`, `hooks_s` | after #69 (`repo_defaults`); uses the runner and the lock entry; touches `run`, `decide`, `show-run` |
-| 9 | #76 | parallel packages | last: the largest; after #72 (the lock entry and runner already handle a second kind of process) and #79 (`max_parallel`) |
+| 7 | #72 | hooks, `hook_failed`, `hooks_s` | after #69 (`repo_defaults`); uses the runner and the lock entry; touches `run`, `decide`, `show-run` |
+| 8 | #75 | `validate --probe`, in one pull request | after #77 (`glob_unmatched`) and #72 (hook lookups): the whole feature is one change |
+| 9 | #76 | parallel packages, with the append-only lock form defined first | last and the largest; after #72 and #79; may be cut or deferred if the single-thread supervision rewrite is not safe |
 
-Issues #69, #72 and #76 are the ones that touch behaviour of a run and need a live check;
-issues #73, #74, #75 and #77 are small and independent of each other. #78 and #79 share config code and the
-precedence rules, so they are not run in parallel; #69, #72 and #79 all add keys to the config
-schema.
+Issues #69, #72 and #76 are the ones that touch behaviour of a run and need a live check; issues
+#73, #74, #75 and #77 are small and independent of each other. #78 and #79 share config code and
+the precedence rules, so they are not run in parallel; #69, #72 and #79 all add keys to the
+config schema. Once any of these is used, mixing `verifyctl` versions on one state directory is
+not supported (records written with a new feature carry fields an earlier 1.x rejects; the
+optional ones are written only when a feature is in use).
 
 ## Compatibility policy after 1.0
 

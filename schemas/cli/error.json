@@ -5,9 +5,13 @@
   "type": "object",
   "additionalProperties": false,
   "required": [
+    "schema_version",
     "error"
   ],
   "properties": {
+    "schema_version": {
+      "const": 1
+    },
     "error": {
       "type": "object",
       "additionalProperties": false,

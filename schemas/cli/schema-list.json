@@ -1,0 +1,29 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "verifyctl/cli/schema-list.json",
+  "title": "verifyctl schema --list result",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "verifyctl_version",
+    "schemas"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": 1
+    },
+    "verifyctl_version": {
+      "type": "string",
+      "minLength": 1
+    },
+    "schemas": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "pattern": "^[a-z][a-z0-9-]*(/[a-z][a-z0-9-]*)*$"
+      }
+    }
+  }
+}

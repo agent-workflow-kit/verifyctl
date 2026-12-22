@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import json
 import os
 import signal
 import sys
@@ -13,7 +14,7 @@ from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, NoReturn, TextIO
 
-from verifyctl import __version__, describe, records, run, tree
+from verifyctl import __version__, describe, records, run, schemadoc, tree
 from verifyctl.config import load_config
 from verifyctl.duration import parse_duration
 from verifyctl.errors import ErrorCode, ExitCode, VerifyctlError
@@ -110,6 +111,16 @@ def _last(args: argparse.Namespace) -> Result:
     return Result(payload, human, ExitCode.OK)
 
 
+def _schema(args: argparse.Namespace) -> Result:
+    if args.list:
+        found = schemadoc.names()
+        payload = {"schema_version": 1, "verifyctl_version": __version__, "schemas": found}
+        return Result(payload, "\n".join(found), ExitCode.OK)
+    text = schemadoc.read(args.name)
+    # The document itself, not an envelope: its `$id` and `$schema` say what it is.
+    return Result(json.loads(text), text.rstrip("\n"), ExitCode.OK)
+
+
 def _not_implemented(command: str) -> Handler:
     def handler(args: argparse.Namespace) -> Result:
         raise VerifyctlError(ErrorCode.INTERNAL, f"`{command}` is not implemented yet")
@@ -141,6 +152,7 @@ HANDLERS: dict[str, Handler] = {
     "show-declaration": _show_declaration,
     "last": _last,
     "prune": _prune,
+    "schema": _schema,
 }
 
 
@@ -267,6 +279,10 @@ def build_parser() -> argparse.ArgumentParser:
     prune = command("prune", "delete old records and logs")
     _value(prune, "--older-than", metavar="DURATION", help="default: the retention")
     prune.add_argument("--dry-run", action="store_true", help="report what would be deleted")
+
+    schema = command("schema", "print a JSON Schema of this version")
+    schema.add_argument("name", nargs="?", type=_text, help="e.g. cli/run; see --list")
+    schema.add_argument("--list", action="store_true", help="list the schema names")
     return parser
 
 
@@ -325,6 +341,8 @@ def _check(args: argparse.Namespace, usage: str) -> None:
         raise _UsageError("--verbose and --quiet cannot be combined")
     if args.config is not None and (not os.path.exists(args.config) or os.path.isdir(args.config)):
         raise _UsageError(f"--config does not name a file: {args.config}")
+    if args.command == "schema" and args.list == (args.name is not None):
+        raise _UsageError("schema takes a NAME or --list, not both and not neither", usage)
     if args.command == "prune":
         args.older_than = _duration("--older-than", args.older_than, days=True)
     if args.command != "run":

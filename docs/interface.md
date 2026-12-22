@@ -206,6 +206,7 @@ when nothing is declared.
 | [`show-declaration`](#show-declaration) | print the effective declaration and its source | no |
 | [`last`](#last) | find the last clean pass of a tier | no |
 | [`prune`](#prune) | delete old records and logs | no |
+| [`schema`](#schema) | print a JSON Schema of the installed version | no |
 
 ### run
 
@@ -341,6 +342,30 @@ symlink inside a run directory is removed, never followed. `prune` creates no di
 `--dry-run` writes nothing. Each `prune` that is not a dry run appends one line to `log.jsonl`; the
 prune at the end of a run appends one only when it removed something, and never changes the run's
 outcome.
+
+### schema
+
+```text
+verifyctl schema --list
+verifyctl schema NAME
+```
+
+Gives callers the JSON Schemas (draft 2020-12) of the **installed** version, the same files as
+`schemas/` in the repository, which the package carries. It reads no configuration, needs no
+working tree and runs nothing. Exactly one of `--list` and `NAME` is required (else a usage
+error).
+
+- `--list` prints the names, sorted, one per line; with `--json` the document of
+  [`schemas/cli/schema-list.json`](../schemas/cli/schema-list.json):
+  `{"schema_version": 1, "verifyctl_version": "...", "schemas": ["cli/error", ...]}`.
+- `NAME` is a listed name: the path under `schemas/` without `.json` (`cli/run`, `defs`, `log`,
+  `config`, `declaration`). It prints that schema, indented without `--json` and compact with it
+  (the same JSON value; the schema is not wrapped in an envelope, its `$id` says what it is). A
+  name that is not listed, however spelled (a suffix, `..`, an absolute path), is a usage error
+  (exit 2). A schema's `$ref`s name its siblings relatively (`../defs.json`): fetch each
+  referenced name too.
+
+Exit codes: 0, or 2 for a usage error (1 if the installation lacks its schemas).
 
 ## Global flags
 
@@ -839,6 +864,66 @@ Nulls: `commit` and `base` are null when the repository has no commit. For `no_d
 A dry run has `dry_run: true`, the would-be `result` and `reason` when it would be
 `not_declared` (else `result: null`), the same selection fields and `steps` with `package`,
 `name`, `argv`, `dir` and `timeout_s`. A `tier_missing` dry run lists the steps that would run.
+
+## Schema evolution
+
+The policy for changes to everything a caller reads, from 1.0 on. It follows the design guide
+(section 13: semver, a breaking change after 1.0 is a `!` commit and a registry update) and adds
+what that section leaves open. Before 1.0 any of this may change, as a `feat` whose title names
+the break.
+
+**Versions.** A JSON document of the interface carries its own `schema_version` (an integer,
+`1` today) as the first key: every `--json` result and error envelope, and `record.json`. It
+changes only with a breaking change to that document. The version of the tool (`--version`,
+`schema --list`) says which additive fields can exist. The other documents are versioned by
+what they are: the declaration by its `version` key, the config by the tool's own version (it has
+no version key: a key a version does not know is rejected, so a new key needs a new
+`verifyctl`), and each `log.jsonl` line by its `event` (a log outlives upgrades and mixes
+versions, so a line has no `schema_version`; fields added to it are optional in its schema).
+
+**Breaking** (a major version, a `!` commit, a new `schema_version` of the document): removing,
+renaming or retyping a field; making an optional field required or null where it was not; changing
+what a field, an exit code or a `reason` means, or the exit code of a result; a new value of an
+enum that a caller must act on (a new `result`, a new error `code`, a new `status`, a new
+`source`); tightening what a caller may send (a flag value, a declaration or config the tool
+used to accept and now rejects); removing or renaming a command or flag.
+
+**Additive** (a minor version, a `feat`): a new command; a new optional flag; a new field in a
+document; a new `reason` or error `reason` for a result that already is not a pass (`fail`,
+`not_declared`, a refused error), because callers are told below to treat a `reason` they do not
+know as the failure it belongs to; a new value of a field that documents itself as open (the
+`x-untrusted` texts); a new schema file; a looser validation. A pass never gets a new `reason`,
+and no existing outcome changes its exit code.
+
+**What callers must do.**
+
+- Ignore fields they do not know. Never reject a document for an extra key.
+- Read `schema_version` and refuse (treat as an error, not as a pass) a document whose major is
+  higher than the one the caller was written for.
+- Take `result: pass` with exit code 0 as the only pass. Treat any `result`, `reason`, `status`
+  or exit code not listed in the interface as not a pass.
+- Read the exit code first, then the document; a document is not needed to know failure.
+
+**The shipped schemas stay strict.** They keep `additionalProperties: false`. They describe the
+exact shape of the version they ship with, and verifyctl's own tests prove its output matches
+them, so a field cannot be added without the schema, the interface and the registry changing
+together. This is the deviation from a "tolerant reader" schema, and it is deliberate: a relaxed
+schema could not catch drift in the tool's own output. Consequences:
+
+- A caller that validates strictly **must validate with the schemas of the version it runs**:
+  `verifyctl schema NAME` (or `schemas/` of the same tag), never a copy from another version.
+  An additive field arrives with a minor version and with its schema, so a caller that
+  fetches the schemas at run time (or at install) always validates against its own tool.
+- A caller that pins schemas (copies them into its tests, as design guide section 13 allows)
+  pins them to a version and re-pins on upgrade; validating a newer tool's output with older
+  schemas fails on a new field by design.
+- A caller that wants to survive upgrades without re-pinning validates only the fields it uses
+  and ignores the rest, as above.
+
+Deviations from the design guide section 13, recorded here: the guide does not say what is
+additive; the rule that a new `reason` of a non-pass is additive, and that callers must treat an
+unknown one as not a pass, is this tool's; the guide asks for no installed copy of the schemas,
+the `schema` command is this tool's.
 
 ## Locking
 

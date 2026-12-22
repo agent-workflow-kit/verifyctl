@@ -75,4 +75,4 @@ class VerifyctlError(Exception):
         if self.reason is not None:
             error["reason"] = self.reason.value
         error["message"] = well_formed(self.message)
-        return {"error": error}
+        return {"schema_version": 1, "error": error}

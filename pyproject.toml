@@ -20,8 +20,12 @@ build-backend = "hatchling.build"
 [tool.hatch.build.targets.wheel]
 packages = ["src/verifyctl"]
 
+# The schemas of this version travel with it: `verifyctl schema` reads them.
+[tool.hatch.build.targets.wheel.force-include]
+"schemas" = "verifyctl/schemas"
+
 [dependency-groups]
-dev = ["pytest>=8", "ruff>=0.6", "pyright>=1.1.380", "pymarkdownlnt>=0.9.41", "jsonschema>=4.26", "referencing>=0.35"]
+dev = ["pytest>=8", "ruff>=0.6", "pyright>=1.1.380", "pymarkdownlnt>=0.9.41", "jsonschema>=4.26", "referencing>=0.35", "hatchling"]
 
 [tool.ruff]
 line-length = 100

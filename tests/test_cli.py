@@ -20,6 +20,7 @@ COMMANDS = {
     "show-declaration": ["show-declaration"],
     "last": ["last", "--tier", "full"],
     "prune": ["prune"],
+    "schema": ["schema", "--list"],
 }
 
 
@@ -53,7 +54,7 @@ def error_of(out: str) -> dict[str, str]:
 
 # --- no unimplemented path looks like a pass ---
 
-IMPLEMENTED = {"run", "validate", "show-declaration", "prune", "last"}
+IMPLEMENTED = {"run", "validate", "show-declaration", "prune", "last", "schema"}
 
 
 @pytest.mark.parametrize("name", [n for n in COMMANDS if n not in IMPLEMENTED])

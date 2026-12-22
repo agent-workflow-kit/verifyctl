@@ -769,7 +769,7 @@ def test_output_gets_the_error_envelope_and_not_a_stale_result(
     out = tmp_path / "result.json"
     out.write_text('{"result": "pass"}')
     document, _ = verify(capsys, "run", "--tier", "lite", "--output", str(out), code=2)
-    assert json.loads(out.read_text()) == {"error": document["error"]}
+    assert json.loads(out.read_text()) == {"schema_version": 1, "error": document["error"]}
 
 
 def test_output_replaces_a_symlink_and_never_writes_through_it(
@@ -856,7 +856,7 @@ def test_a_signal_before_the_first_step_is_an_error_and_runs_nothing(
     out = tmp_path / "result.json"
     document, _ = verify(capsys, "run", "--tier", "lite", "--output", str(out), code=12)
     assert document["error"]["code"] == "interrupted"
-    assert json.loads(out.read_text()) == {"error": document["error"]}
+    assert json.loads(out.read_text()) == {"schema_version": 1, "error": document["error"]}
     assert not (repo / "ran.txt").exists()
     assert not (state_root() / "runs").exists()  # no step started: no record
 

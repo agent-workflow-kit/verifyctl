@@ -1,1 +1,1 @@
-{"error":{"code":"refused","reason":"busy","message":"another run holds this tree"}}
+{"schema_version":1,"error":{"code":"refused","reason":"busy","message":"another run holds this tree"}}

@@ -29,15 +29,24 @@ Tracking issues: #22 (follow-ups in other tools) and #23 (1.x ideas).
 
 ## Status
 
-Stages 0 to 3 and the code of stage 4 are done: `run`, `validate`, `show-declaration`, `last`,
-`prune`, the tree lock, the security pass (#16), the live tests of #17 (except its human gate,
-below) and the README (#19).
-Interface, schemas and behaviour were checked against each other and the tool was used on a
-single-package and a multi-package repository; the record is
-[`release-readiness.md`](release-readiness.md). Still open, none of it blocking the first usable
-0.x: the human gate of #17 (`make live` on git 2.54 or newer), macOS and WSL (#18) and the
-interface registry row (awkit-docs). The version is the one the release job cuts after the pull
-request of #20 merges; the coordinator records it on #20.
+Stages 0 to 4 are done and released on 0.x (v0.12.4 at the time of writing): `run`, `validate`,
+`show-declaration`, `last`, `prune`, the tree lock, the security pass (#16), the live tests of #17
+(run on Linux, git 2.56.1) and the README (#19). Interface, schemas and behaviour were checked
+against each other ([`release-readiness.md`](release-readiness.md)).
+
+The first acceptance criterion of #21, "a caller has used it end to end without interface
+changes", was exercised by an example caller that uses only the public interface:
+[`one-point-oh-readiness.md`](one-point-oh-readiness.md) and
+[`examples/caller/`](../examples/caller/). Result: no interface change needed.
+
+What remains for 1.0, in this order:
+
+1. #18: the live checklist on macOS and WSL, recorded in [`live-checklist.md`](live-checklist.md)
+   (including the macOS `stale_step` check, which is not implemented yet).
+2. The maintainer's go-ahead to freeze the interface, after reading the two records above.
+3. The 1.0 release: a `feat!` commit with `major_on_zero = true` in the release configuration.
+   Neither is in place: nothing in this repository cuts 1.0 until the maintainer asks.
+4. awkit-docs#107, the interface registry row for the frozen interface.
 
 ## Version roadmap
 

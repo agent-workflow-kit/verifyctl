@@ -139,3 +139,15 @@ in a test file of this change.
   discarded), so it never fires there.
 - The released version is recorded on #20 by the release job's coordinator after the merge; this
   document does not guess it.
+
+## 4. What remains for 1.0 (#21)
+
+- A caller used the interface end to end with no interface change:
+  [`one-point-oh-readiness.md`](one-point-oh-readiness.md). The criterion is met by an example
+  caller (no real tool caller existed), so the maintainer decides whether that is enough.
+- #18: macOS and WSL results in [`live-checklist.md`](live-checklist.md), including the rows
+  added by #17 and the macOS `stale_step` implementation.
+- The maintainer's go-ahead.
+- The release: a `feat!` commit and `major_on_zero = true`, neither done yet; the version stays
+  0.x until then.
+- awkit-docs#107: the interface registry for the frozen interface.

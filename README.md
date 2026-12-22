@@ -360,7 +360,8 @@ state.
 
 - [`docs/interface.md`](docs/interface.md): the normative command line, files and JSON.
 - [`docs/design.md`](docs/design.md): decisions; [`docs/plan.md`](docs/plan.md): order of work.
-- [`schemas/`](schemas/) and [`examples/`](examples/).
+- [`schemas/`](schemas/) and [`examples/`](examples/), including a small
+  [example caller](examples/caller/) (a lead and workers) that uses only the command line.
 - awkit [architecture](https://github.com/agent-workflow-kit/awkit-docs/blob/main/architecture.md)
   and [design guide](https://github.com/agent-workflow-kit/awkit-docs/blob/main/design-guide.md).
 

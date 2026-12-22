@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import stat
 from collections.abc import Callable
@@ -14,7 +15,7 @@ from tests.git_util import commit_all, git, make_repo
 from tests.hardgit_util import detect, open_tree
 from verifyctl import changes
 from verifyctl.errors import ErrorCode, VerifyctlError
-from verifyctl.gateway import SubprocessGateway
+from verifyctl.gateway import Completed, SubprocessGateway
 
 
 def write(root: Path, name: str | bytes, content: str = "x\n") -> None:
@@ -568,6 +569,115 @@ def test_a_broken_packed_head_is_internal(repo: Path) -> None:
     packed = "# pack-refs with: peeled fully-peeled sorted \n" + "0" * 40 + " refs/heads/main\n"
     (repo / ".git" / "packed-refs").write_text(packed)
     internal(repo)
+
+
+def reftable_repo(path: Path) -> Path:
+    path.mkdir()
+    done = SubprocessGateway().run(
+        ("git", "init", "-q", "-b", "main", "--ref-format=reftable"),
+        env=os.environ,
+        cwd=str(path),
+        timeout=60,
+    )
+    if done.returncode != 0:
+        unsupported = re.search(rb"unknown option|ref.?format", done.stderr, re.IGNORECASE)
+        if git_version() < (2, 45) or unsupported:
+            pytest.skip("this git has no reftable support (2.45 or later)")
+        pytest.fail(f"git init failed: {done.stderr!r}")
+    return path
+
+
+def git_version() -> tuple[int, ...]:
+    done = SubprocessGateway().run(("git", "--version"), env=os.environ, cwd=".", timeout=15)
+    match = re.search(rb"(\d+)\.(\d+)", done.stdout)
+    return (int(match[1]), int(match[2])) if match else (0,)
+
+
+def test_an_unborn_reftable_branch_has_no_commit(tmp_path: Path) -> None:
+    assert_unborn(reftable_repo(tmp_path / "unborn"))
+
+
+@pytest.mark.parametrize("damage", ["garbage", "truncated", "empty", "missing"])
+def test_a_broken_reftable_is_internal(tmp_path: Path, damage: str) -> None:
+    """git is silent about an unreadable table, and its ``HEAD`` file never names the branch."""
+    repo = reftable_repo(tmp_path / "repo")
+    write(repo, "f")
+    commit_all(repo)
+    for table in (repo / ".git" / "reftable").glob("*.ref"):
+        if damage == "missing":
+            table.unlink()
+        else:
+            data = {"garbage": b"not a table", "truncated": table.read_bytes()[:40], "empty": b""}
+            table.write_bytes(data[damage])
+    internal(repo)
+
+
+@pytest.mark.parametrize("flip", [0x9A, 0xFF, 0x01, 0x7F])
+def test_a_damaged_reftable_that_garbles_the_branch_name_is_internal(
+    tmp_path: Path, flip: int
+) -> None:
+    """One damaged byte in the table can make git print a garbled name and exit 0."""
+    repo = reftable_repo(tmp_path / "repo")
+    write(repo, "f")
+    commit_all(repo)
+    (table,) = (repo / ".git" / "reftable").glob("*.ref")
+    data = bytearray(table.read_bytes())
+    at = data.index(b"refs/heads/main") + len(b"refs/h")  # inside the symref target of HEAD
+    data[at] = flip
+    table.write_bytes(bytes(data))
+    internal(repo)
+
+
+def test_a_head_naming_the_reftable_stub_in_a_files_repository_is_internal(tmp_path: Path) -> None:
+    repo = make_repo(tmp_path / "repo")
+    (repo / ".git" / "HEAD").write_text("ref: refs/heads/.invalid\n")
+    internal(repo)
+
+
+@pytest.mark.parametrize(
+    "target",
+    [
+        b"refs/../x",
+        b"heads/main",
+        b"refs/a b",
+        b"refs/x\x01y",
+        b"refs/x\x7fy",
+        b"refs/x.lock",
+        b"refs/a/.hidden",
+        b"refs/a//b",
+        b"refs/a/",
+        b"refs/a.",
+        b"refs/a..b",
+        b"refs/a@{b",
+        b"refs/a~b",
+        b"refs/a^b",
+        b"refs/a:b",
+        b"refs/a?b",
+        b"refs/a*b",
+        b"refs/a[b",
+        b"refs/a\\b",
+        b"refs/h\x9aads/main",
+        b"refs/heads/.invalid",
+        b"",
+    ],
+)
+def test_a_reftable_branch_name_that_is_not_a_legal_ref_is_internal(
+    tmp_path: Path, target: bytes
+) -> None:
+    repo = make_repo(tmp_path / "repo")
+    _, git_at = open_tree(repo)
+    git_at._read = lambda *args: Completed(0, target + b"\n", b"")  # type: ignore[method-assign]
+    with pytest.raises(VerifyctlError) as caught:
+        git_at._require_reftable_head()
+    assert caught.value.code is ErrorCode.INTERNAL
+
+
+def test_a_legal_reftable_branch_name_is_accepted(tmp_path: Path) -> None:
+    repo = make_repo(tmp_path / "repo")
+    _, git_at = open_tree(repo)
+    name = "refs/heads/feat/\u00e9t\u00e9-1".encode()
+    git_at._read = lambda *args: Completed(0, name + b"\n", b"")  # type: ignore[method-assign]
+    git_at._require_reftable_head()
 
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root reads anything")

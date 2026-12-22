@@ -63,6 +63,33 @@ _OVERRIDES = (
 
 _OBJECT_NAME = re.compile(rb"(?:[0-9a-f]{40}|[0-9a-f]{64})")
 _HEAD_LIMIT = 64 * 1024  # bytes
+# What the ``HEAD`` file of a reftable repository holds: a stub that never names the branch (the
+# table does), and no files-backend ref can have this name (a component may not start with a dot).
+_REFTABLE_HEAD = b"refs/heads/.invalid"
+
+
+_REF_NAME_FORBIDDEN = re.compile(rb"[\x00-\x20\x7f ~^:?*\[\\]")
+
+
+def _is_ref_name(name: bytes) -> bool:
+    """Whether ``name`` is a legal git ref name under ``refs/`` (``git check-ref-format``).
+
+    A damaged reftable can make git print a garbled name and exit 0, so the name is checked.
+    """
+    try:
+        name.decode("utf-8")
+    except UnicodeDecodeError:
+        return False
+    parts = name.split(b"/")
+    return (
+        parts[0] == b"refs"
+        and len(parts) > 1
+        and not _REF_NAME_FORBIDDEN.search(name)
+        and b".." not in name
+        and b"@{" not in name
+        and not name.endswith(b".")
+        and all(p and not p.startswith(b".") and not p.endswith(b".lock") for p in parts)
+    )
 
 
 def _internal(message: str) -> VerifyctlError:
@@ -457,6 +484,16 @@ class RepoGit:
             raise _internal(f"HEAD cannot be checked: {e.strerror or e}") from None
         if not unborn:
             raise _internal("HEAD cannot be resolved, and it is not an unborn branch")
+        if ref == _REFTABLE_HEAD:
+            self._require_reftable_head()
+
+    def _require_reftable_head(self) -> None:
+        """A reftable ``HEAD`` stub proves nothing, and git is as silent about an unreadable
+        table as about an unborn branch, so git must still name the branch ``HEAD`` points at."""
+        done = self._read("symbolic-ref", "--quiet", "HEAD")
+        target = done.stdout.removesuffix(b"\n")
+        if done.returncode != 0 or target == _REFTABLE_HEAD or not _is_ref_name(target):
+            raise _internal("HEAD cannot be resolved, and the ref table cannot name its branch")
 
     def merge_base(self, base: str, head: str) -> str | None:
         """The first merge base git prints; ``None`` when there is none."""

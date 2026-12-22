@@ -27,7 +27,7 @@ import pytest
 
 from tests.git_util import commit_all, git, make_repo
 from tests.proc_util import HAS_PROC, Tracker, alive, proc_stat
-from tests.test_hardgit import Markers, hostile_repo, index_of
+from tests.test_hardgit import Markers, everything, hostile_repo, index_of
 from verifyctl.gateway import ChildSpec, SubprocessGateway
 
 pytestmark = pytest.mark.live
@@ -191,6 +191,99 @@ def test_a_reftable_repository_works(tmp_path: Path) -> None:
     assert done["result"] == "pass"
 
 
+BACKENDS = [
+    "files",
+    pytest.param(
+        "reftable",
+        marks=pytest.mark.skipif(git_version() < (2, 45), reason="needs git 2.45 or later"),
+    ),
+]
+
+
+def snapshot(git_dir: Path) -> dict[str, tuple[bytes, int] | None]:
+    """Every file under ``git_dir`` with its bytes and mtime, and every directory (``None``).
+
+    Persistent files only: a file git creates and removes within one command is not seen.
+    """
+    found: dict[str, tuple[bytes, int] | None] = {}
+    for path in sorted(git_dir.rglob("*")):
+        name = str(path.relative_to(git_dir))
+        found[name] = None if path.is_dir() else (path.read_bytes(), path.stat().st_mtime_ns)
+    return found
+
+
+def stat_dirty_repo(path: Path, backend: str) -> tuple[Path, str]:
+    """A repository with a commit, stat-dirty files (a refresh would rewrite the index), a
+    staged, an unstaged and an untracked change."""
+    path.mkdir()
+    init = ["init", "-q", "-b", "main"]
+    git(path, *init, *(["--ref-format=reftable"] if backend == "reftable" else []))
+    for name in ("one", "two", "three", "edit"):
+        (path / name).write_text("content\n")
+    first = commit_all(path, "first")
+    (path / "later").write_text("x")
+    commit_all(path, "later")
+    for name in ("one", "two", "three"):
+        os.utime(path / name, (1, 1))  # same content, new stat: git would refresh the index
+    (path / "edit").write_text("changed\n")
+    (path / "staged").write_text("s\n")
+    git(path, "add", "staged")
+    (path / "new").write_text("new\n")
+    return path, first
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_the_hardened_git_commands_write_no_index_or_refs(tmp_path: Path, backend: str) -> None:
+    repo, first = stat_dirty_repo(tmp_path / "repo", backend)
+    configure(repo)
+    (repo / ".verifyctl.yaml").write_text("version: 1\nlite:\n  - {run: ['true']}\n")
+    git_dir = repo / ".git"
+    # Control: a plain `git status` does write here (it refreshes the index), so an equal
+    # snapshot below says something. Then make the files stat-dirty again.
+    before_control = snapshot(git_dir)
+    SubprocessGateway().run(
+        ("git", "status", "--porcelain"), env=os.environ, cwd=str(repo), timeout=60
+    )
+    assert snapshot(git_dir) != before_control, "control: plain git status should have written"
+    for name in ("one", "two", "three"):
+        os.utime(repo / name, (2, 2))  # stat-dirty again
+    before = snapshot(git_dir)
+    everything(repo, first)  # every command the module can run (tests/test_hardgit.py)
+    assert snapshot(git_dir) == before
+    for argv, code in (
+        (("validate",), 0),
+        (("run", "--tier", "lite", "--base", first), 0),
+        (("run", "--tier", "lite", "--base", first, "--dry-run"), 0),
+    ):
+        verifyctl(repo, *argv, code=code)
+    assert snapshot(git_dir) == before
+
+
+def break_ref_storage(repo: Path, backend: str) -> None:
+    """Make the ref of the checked-out branch unreadable, as a crash or a bad disk would."""
+    if backend == "files":
+        (repo / ".git" / "refs" / "heads" / "main").write_text("zzz")
+        return
+    tables = sorted((repo / ".git" / "reftable").glob("*.ref"))
+    assert tables
+    for table in tables:
+        table.write_bytes(b"garbage, not a reftable")
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_a_broken_ref_is_reported_the_same_on_every_ref_backend(
+    tmp_path: Path, backend: str
+) -> None:
+    repo, _ = stat_dirty_repo(tmp_path / "repo", backend)
+    configure(repo)
+    (repo / ".verifyctl.yaml").write_text("version: 1\nlite:\n  - {run: ['true']}\n")
+    git(repo, "rm", "-rqf", ".")  # an empty index: git is silent about the broken ref
+    break_ref_storage(repo, backend)
+    document = verifyctl(repo, "run", "--tier", "lite", code=None)
+    assert document["_exit"] != 0, document
+    assert document["error"]["code"] == "internal", document
+
+
 # --- real hung steps ---
 
 # Every pid is written first, so a step killed early on a busy machine still left them. The
@@ -330,10 +423,9 @@ def test_a_killed_verifyctl_leaves_what_its_step_started_running_until_it_is_kil
     """SIGKILL cannot be handled, so nothing cleans up the step's session.
 
     Today only the step's own process dies (the gateway asks for SIGTERM when its parent
-    dies, PR_SET_PDEATHSIG); what it started stays behind, orphaned. TODO(#14): once the lock
-    exists, assert that the next run finds the orphans through the lock (docs/interface.md,
-    Locking; design D21) and what it then does. Only what exists today is asserted here, and
-    the test kills the orphans itself.
+    dies, PR_SET_PDEATHSIG); what it started stays behind, orphaned. The next run finds them
+    through the lock and is refused ``stale_step`` (docs/interface.md, Locking; design D21),
+    without signalling them; once the test has killed them, the next run goes ahead.
     """
     declaration = HUNG.replace("timeout: 5s", "timeout: 300s")
     repo, pids = project_with_pids(tmp_path, monkeypatch, declaration)
@@ -348,6 +440,10 @@ def test_a_killed_verifyctl_leaves_what_its_step_started_running_until_it_is_kil
     assert gone(step_pid, step_start), "the step process outlived its dead parent"
     survivors = {n: v for n, v in found.items() if n != "step"}
     assert [n for n, (pid, st) in survivors.items() if gone(pid, st)] == []
+    # The orphans live on, so the lock entry still names a live session.
+    refused = verifyctl(repo, "run", "--tier", "lite", code=20)
+    assert refused["error"]["reason"] == "stale_step", refused
+    assert [n for n, (pid, st) in survivors.items() if gone(pid, st)] == []  # not signalled
     for pid, started in found.values():
         if alive(pid, started):  # the start time is the guard against a reused pid
             os.kill(pid, signal.SIGKILL)
@@ -355,6 +451,10 @@ def test_a_killed_verifyctl_leaves_what_its_step_started_running_until_it_is_kil
     while time.monotonic() < deadline and not all(gone(p, st) for p, st in found.values()):
         time.sleep(0.05)
     assert_all_gone(found)
+    # Nothing of the session is left: the entry is discarded and the run goes ahead (a quick
+    # step: the declaration of the hung one would wait for its timeout).
+    (repo / ".verifyctl.yaml").write_text("version: 1\nlite:\n  - {run: ['true']}\n")
+    assert verifyctl(repo, "run", "--tier", "lite")["result"] == "pass"
 
 
 # --- a linked worktree, no remote ---

@@ -171,6 +171,7 @@ and is reported (`tier_missing`).
 | `decide` | the flags of `run` except `--dry-run`, plus `--max-attempts N` (1 to 20), `--partial allow\|block`, `--summary BYTES` (default 1500), `--no-count`, `--reset`; always prints one decision document and exits 0 for every started run |
 | `last` | `--tier lite\|full` (required), `--any-branch`, `--repo ID` |
 | `prune` | `--older-than DURATION`, `--dry-run` |
+| `show-run` | `RUN_ID` (required), `--log STEP`, `--bytes N` (with `--log`) |
 | `schema` | `--list`, or a `NAME` (such as `cli/run`): the JSON Schemas of the installed version |
 
 [`docs/interface.md`](docs/interface.md) is the full reference.

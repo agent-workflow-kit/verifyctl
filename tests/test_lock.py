@@ -13,6 +13,7 @@ from pathlib import Path
 
 import pytest
 
+from tests import schema_util
 from tests.git_util import commit_all, git, make_repo
 from tests.proc_util import needs_proc, needs_waitid
 from tests.record_util import NOW, add_run, incomplete
@@ -293,6 +294,28 @@ def test_a_step_that_is_still_there_is_refused_and_not_signalled(state: str, tre
     child.signal_group(signal.SIGKILL)
     child.wait(30)
     lock.acquire(state, tree, 0, NEVER).close()  # a step that is gone is discarded
+
+
+@needs_proc
+def test_a_stale_step_that_ends_during_the_refusal_still_names_its_holder(
+    state: str, tree: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The liveness verdict that refuses is the one the details are built from: a step whose
+    processes exit between two checks is still refused with its run and session (D33)."""
+    child = sleeper()
+    try:
+        record(state, tree, child)
+        verdicts = iter([True, False])
+        monkeypatch.setattr(lock, "step_alive", lambda *_: next(verdicts, False))
+        error = refused(state, tree)
+    finally:
+        child.signal_group(signal.SIGKILL)
+        child.wait(30)
+    assert error.reason is RefusalReason.STALE_STEP
+    assert error.details == {
+        "holder": {"run_id": "20261221T140000Z-abcdef", "session_id": child.pid, "alive": True}
+    }
+    schema_util.assert_valid("cli/error", error.envelope())
 
 
 @needs_proc

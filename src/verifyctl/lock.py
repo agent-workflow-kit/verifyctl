@@ -160,6 +160,12 @@ def _holder(entry: Entry | None) -> dict[str, Any]:
     in the window between the holder's flock and its truncate."""
     if entry is not None and not entry.verifiably_alive():
         entry = None
+    return _holder_of(entry)
+
+
+def _holder_of(entry: Entry | None) -> dict[str, Any]:
+    """``_holder`` for an entry already judged: none of its own liveness check, so a refusal that
+    rested on the entry being verifiably there names it even if its processes exit meanwhile."""
     return {
         "holder": {
             "run_id": None if entry is None else entry.run_id,
@@ -250,7 +256,7 @@ def acquire(state: str, tree_root: str, wait_s: float, interrupted: Callable[[],
                 f"a step of run {entry.run_id} (session {entry.session_id}) is still running "
                 "in this tree",
                 RefusalReason.STALE_STEP,
-                details=_holder(entry),
+                details=_holder_of(entry),
             )
         with contextlib.suppress(OSError):
             os.ftruncate(fd, 0)

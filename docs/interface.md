@@ -614,7 +614,8 @@ record. With none, or with no repo id, the exit is 10 (`not_found`). Passes olde
 branch. Without the filter the commit may not exist in the current clone. In the JSON,
 `any_branch` is true when the ancestry filter was not applied. Without `--json` the output is one
 line, `<commit> <tier> <finished> <run_id>`. "Newest" means the latest `started`, ties broken by
-the larger run id (the order `prune` uses). Schema:
+the larger run id (the order `prune` uses). A run's id is always larger than the ids of the
+repo's earlier runs of the same second, so the later of two such runs is the newer. Schema:
 [`schemas/cli/last.json`](../schemas/cli/last.json).
 
 ### decide

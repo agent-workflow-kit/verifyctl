@@ -189,12 +189,24 @@ def create_run(
     *,
     suffix: Callable[[], str] = _suffix,
 ) -> RunDir:
-    """A new run directory, created exclusively: an id that is taken is never reused."""
+    """A new run directory, created exclusively: an id that is taken is never reused.
+
+    The id of a run sorts after every id of the repo made in the same second: ids break the
+    tie between runs that started in one second (``find_last``, ``prune``), and a random suffix
+    alone would put a later run before an earlier one half of the time."""
     key = state_key(repo)
+    stamp = now.astimezone(UTC).strftime(_ID_TIME)
     parent = open_state_dir(root, "runs", key)
     try:
+        try:
+            taken = [name for name in os.listdir(parent) if name.startswith(f"{stamp}-")]
+        except OSError as error:
+            raise _internal(f"cannot read {root}/runs/{key}: {error.strerror}") from None
+        latest = max(taken, default="")
         for _ in range(_ID_ATTEMPTS):
-            run_id = f"{now.astimezone(UTC).strftime(_ID_TIME)}-{suffix()}"
+            run_id = f"{stamp}-{suffix()}"
+            if run_id <= latest:
+                continue
             path = os.path.join(os.fspath(root), "runs", key, run_id)
             try:
                 fd = make_new_dir(parent, run_id, path)

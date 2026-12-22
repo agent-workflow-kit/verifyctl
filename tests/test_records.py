@@ -61,6 +61,24 @@ def test_a_run_id_collision_takes_a_new_id(root: Path) -> None:
     assert read(first)["run_id"] == first.run_id
 
 
+def test_a_run_started_in_the_same_second_gets_a_larger_id(root: Path) -> None:
+    # The id breaks ties between runs of one second (find_last, prune): a later run must not
+    # sort before an earlier one because its random suffix happened to be smaller.
+    suffixes = iter(["mmmmmm", "aaaaaa", "mmmmmm", "nnnnnn"])
+    with records.create_run(root, REPO, NOW, suffix=lambda: next(suffixes)) as first:
+        pass
+    with records.create_run(root, REPO, NOW, suffix=lambda: next(suffixes)) as second:
+        pass
+    assert (first.run_id[-6:], second.run_id[-6:]) == ("mmmmmm", "nnnnnn")
+
+
+def test_a_run_of_another_second_is_not_held_to_the_ids_of_this_one(root: Path) -> None:
+    with records.create_run(root, REPO, NOW, suffix=lambda: "zzzzzz"):
+        pass
+    with records.create_run(root, REPO, NOW + timedelta(seconds=1), suffix=lambda: "aaaaaa") as run:
+        assert run.run_id.endswith("aaaaaa")
+
+
 @pytest.mark.parametrize("kind", ["file", "symlink"])
 def test_something_else_of_the_name_counts_as_a_collision(root: Path, kind: str) -> None:
     runs_dir(root).mkdir(parents=True, mode=0o700)

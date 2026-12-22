@@ -892,15 +892,16 @@ readers skip a line with an `event` they do not know).
 renaming or retyping a field; making an optional field required or null where it was not; changing
 what a field, an exit code or a `reason` means, or the exit code of a result; a new exit code for
 an outcome that already has one; a new value of an enum that a caller acts on per value (a new
-`result`, a new error `code`, a new `status`, a new `source`, a new `reason` of `not_declared`,
-which the caller table treats value by value); tightening what a caller may send (a flag value, a
+`result`, a new error `code`, a new `status`, a new `source`, a new `reason` of `not_declared`, a
+new error `reason` of a refusal such as `busy`, `stale_step` or `untrusted_tree`, which the caller
+table treats value by value); tightening what a caller may send (a flag value, a
 declaration or config the tool used to accept and now rejects); removing or renaming a command
 or flag. A rejection that fixes a defect or a security hole is allowed in a minor or patch
 release and is called out in the release notes: it is not a breaking change.
 
 **Additive** (a minor version, a `feat`): a new command; a new optional flag; a new field in a
-document; a new `reason` of `fail`, or a new error `reason` of a refusal, because the caller acts
-the same on every such value (not a pass; read the message); a new exit code that belongs to a new
+document; a new `reason` of `fail`, because the caller acts the same on every such value (not a
+pass; read the message); a new exit code that belongs to a new
 command or a new optional flag; a new value of a field that documents itself as open (the
 `x-untrusted` texts); a new schema file; a looser validation; a new key in the declaration or the
 config, which is additive for the tool but is rejected by an older `verifyctl` (`extra=forbid`),
@@ -936,8 +937,8 @@ schema could not catch drift in the tool's own output. Consequences:
   and ignores the rest, as above.
 
 Deviations from the design guide section 13, recorded here: the guide does not say what is
-additive; the rule that a new `reason` of `fail` or of a refusal is additive (a new `reason` of
-`not_declared` is not, as callers act on it per value), and that callers must treat any unknown
+additive; the rule that a new `reason` of `fail` is additive (a new `reason` of `not_declared`
+or of a refusal is not, as callers act on each per value), and that callers must treat any unknown
 value as not a pass, is this tool's; the guide asks for no installed copy of the schemas,
 the `schema` command is this tool's.
 

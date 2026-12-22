@@ -142,7 +142,7 @@ class Caller:
         print(f"  !! DISCREPANCY: {text}")
 
     def schema_for(self, command: str, doc: dict[str, Any]) -> str:
-        if "error" in doc and set(doc) == {"schema_version", "error"}:
+        if is_error_envelope(doc):
             return "cli/error"
         if command == "run":
             return "cli/run-dry-run" if doc.get("dry_run") else "cli/run"
@@ -178,7 +178,7 @@ class Caller:
             self.discrepancy(f"{label}: no --output file written (exit {code})")
         shown = ""
         if isinstance(doc, dict):
-            if "error" in doc:
+            if is_error_envelope(doc):
                 shown = f"error {doc['error'].get('code')}/{doc['error'].get('reason')}"
             elif "result" in doc:
                 shown = f"{doc['result']}/{doc['reason']}"
@@ -277,6 +277,11 @@ class Caller:
                 self.discrepancy(f"{label}: exit {code} does not agree with result {doc['result']}")
             if expect == 0 and doc.get("reason") is not None:
                 self.discrepancy(f"{label}: a pass has reason {doc['reason']}, expected null")
+
+
+def is_error_envelope(doc: Any) -> bool:
+    """The one test for "this document is the error envelope, not a command result"."""
+    return isinstance(doc, dict) and set(doc) == {"schema_version", "error"}
 
 
 def verdict(code: int, command: str) -> str:

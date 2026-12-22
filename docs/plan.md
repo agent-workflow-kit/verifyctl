@@ -31,9 +31,9 @@ Tracking issues: #22 (follow-ups in other tools) and #23 (1.x ideas).
 
 Decided in #49, specified in [`interface.md`](interface.md#schema-evolution): removing, renaming
 or retyping a field, changing an exit code or the meaning of a `reason`, a new value callers must
-act on and tighter validation are breaking (a `!` commit, a major version). A new optional field,
-command or flag, and a new `reason` of a result that already is not a pass, are additive (a
-`feat`). Callers ignore unknown fields, treat an unknown `reason` as not a pass and read
+act on (a new refusal `reason` included) and tighter validation are breaking (a `!` commit, a
+major version). A new optional field, command or flag, and a new `reason` of `fail`, are additive
+(a `feat`). Callers ignore unknown fields, treat an unknown `reason` as not a pass and read
 `schema_version`. The shipped schemas stay `additionalProperties: false`: they describe the exact
 shape of the installed version, which `verifyctl schema` prints, so a strict caller validates with
 the schemas of the version it runs. Every `--json` document and `record.json` carries

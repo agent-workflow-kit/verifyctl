@@ -227,6 +227,8 @@ def test_the_example_caller_tells_an_error_envelope_from_a_result(
     caller = _caller()
     assert cli.main(["--json", "schema", "nope"]) == 2
     envelope = json.loads(capsys.readouterr().out)
+    assert caller.is_error_envelope(envelope)
+    assert not caller.is_error_envelope({"schema_version": 1, "result": "pass"})
     assert caller.Caller.schema_for(None, "schema", envelope) == "cli/error"
     assert caller.Caller.schema_for(None, "run", {"schema_version": 1, "dry_run": True}) == (
         "cli/run-dry-run"

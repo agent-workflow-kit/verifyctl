@@ -419,10 +419,9 @@ def test_a_killed_verifyctl_leaves_what_its_step_started_running_until_it_is_kil
     """SIGKILL cannot be handled, so nothing cleans up the step's session.
 
     Today only the step's own process dies (the gateway asks for SIGTERM when its parent
-    dies, PR_SET_PDEATHSIG); what it started stays behind, orphaned. TODO(#14): once the lock
-    exists, assert that the next run finds the orphans through the lock (docs/interface.md,
-    Locking; design D21) and what it then does. Only what exists today is asserted here, and
-    the test kills the orphans itself.
+    dies, PR_SET_PDEATHSIG); what it started stays behind, orphaned. The next run finds them
+    through the lock and is refused ``stale_step`` (docs/interface.md, Locking; design D21),
+    without signalling them; once the test has killed them, the next run goes ahead.
     """
     declaration = HUNG.replace("timeout: 5s", "timeout: 300s")
     repo, pids = project_with_pids(tmp_path, monkeypatch, declaration)
@@ -437,6 +436,10 @@ def test_a_killed_verifyctl_leaves_what_its_step_started_running_until_it_is_kil
     assert gone(step_pid, step_start), "the step process outlived its dead parent"
     survivors = {n: v for n, v in found.items() if n != "step"}
     assert [n for n, (pid, st) in survivors.items() if gone(pid, st)] == []
+    # The orphans live on, so the lock entry still names a live session.
+    refused = verifyctl(repo, "run", "--tier", "lite", code=20)
+    assert refused["error"]["reason"] == "stale_step", refused
+    assert [n for n, (pid, st) in survivors.items() if gone(pid, st)] == []  # not signalled
     for pid, started in found.values():
         if alive(pid, started):  # the start time is the guard against a reused pid
             os.kill(pid, signal.SIGKILL)
@@ -444,6 +447,10 @@ def test_a_killed_verifyctl_leaves_what_its_step_started_running_until_it_is_kil
     while time.monotonic() < deadline and not all(gone(p, st) for p, st in found.values()):
         time.sleep(0.05)
     assert_all_gone(found)
+    # Nothing of the session is left: the entry is discarded and the run goes ahead (a quick
+    # step: the declaration of the hung one would wait for its timeout).
+    (repo / ".verifyctl.yaml").write_text("version: 1\nlite:\n  - {run: ['true']}\n")
+    assert verifyctl(repo, "run", "--tier", "lite")["result"] == "pass"
 
 
 # --- a linked worktree, no remote ---

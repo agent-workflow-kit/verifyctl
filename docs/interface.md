@@ -751,9 +751,6 @@ time). Nothing in it comes from the repository.
 
 ### show-run
 
-> **Planned, not yet implemented (issue #64).** Specified ahead of the code, as the
-> first interface was; the implementing pull request removes this note.
-
 ```text
 verifyctl show-run RUN_ID [--json] [--log STEP [--bytes N]]
 ```
@@ -795,7 +792,8 @@ The record directory stays private; this command is the supported way to read it
   built-in secret patterns (the `mask_env` values were masked when the log was written; this
   command reads no config), with the same fixed header line as the summary and the window and
   cut rules of the [failure summary](#failure-summary). With `--json` the document is
-  `cli/show-run-log` (a schema that comes with the implementation); without it, the header line
+  [`schemas/cli/show-run-log.json`](../schemas/cli/show-run-log.json) (`schema_version`, `run_id`,
+  `position`, `name`, `header`, `tail`, `bytes`; `name` and `tail` `x-untrusted`); without it, the header line
   and then the tail as plain text.
 - **Unknown id:** exit 10 with the error envelope `code` `not_found`, as `last` does for no
   pass; so is a pruned run.

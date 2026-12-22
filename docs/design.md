@@ -161,7 +161,7 @@ changes the schema, the model and the golden tests together:
 | #58, #57, #55 | `config.json` | per repo `step_wrapper` (array of 1 to 64 strings, the first matching `^/`) and `declaration_policy` (`working_tree`, `base_only`); top level `max_attempts` (integer 1 to 20) |
 | #55 (done) | `cli/decide.json` (new) | the decision document of interface.md; `code` an open string with the documented list; `verified: true` implies `decision` `allow` and `result` `pass`; `block` implies `verified` false and `exhausted` false |
 | #55 (done) | `cli/prune.json` | optional `counters_removed` (integer) |
-| #64 | `cli/show-run-log.json` (new) | the `--log --json` document; the record itself has the `cli/run` schema |
+| #64 (done) | `cli/show-run-log.json` (new) | the `--log --json` document; the record itself has the `cli/run` schema |
 
 ## Spikes
 
@@ -295,7 +295,7 @@ The residual risks listed above were each confirmed as stated.
 - Modules: `tree` (locate the working tree and repo id), `hardgit`, `changes`, `declaration`
   (opt-in, loading), `describe` (`validate` and `show-declaration`), `select`, `runner`, `logs`,
   `logtail` (`log_tail`: window, clean and mask, then cut; reused by `decide` and `show-run --log`),
-  `summary` (the failure summary of D39), `records`, `lock`, `config`, `cli`, with `declschema`
+  `summary` (the failure summary of D39), `showrun` (D44: the lookup of a run by id and the log tail), `records`, `lock`, `config`, `cli`, with `declschema`
   (the shape of a declaration), `recordschema` (the shape of a record), `schemadoc` (the shipped
   schemas), `duration` and `yamlio` (strict YAML) as helpers of `config` and `declaration`, and `statedir` (private state
   directories) for those that keep files.

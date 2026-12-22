@@ -377,8 +377,12 @@ A late usage error (a typo in `--output`, `--tree` or `--scope`) is `allow` with
 and `code` `usage` on every call and the check never runs: validate the flags once at install time
 and treat repeated `usage` as a broken hook. `--no-count` answers without touching the counter and
 `--reset` starts a new task at attempt 1.
-Planned: `--deadline` (#60) and `show-run RUN_ID` (#64). See
-[`docs/interface.md`](docs/interface.md#decide).
+A hook that was killed before it read the result finds the run id in `--output`, or in the newest
+`run` line of `log.jsonl` in the state directory, and reads the stored result with
+`verifyctl show-run RUN_ID [--json]`; `show-run RUN_ID --log STEP [--bytes N]` prints a bounded,
+cleaned and masked tail of one step's log. It needs no working tree. Planned: `--deadline` (#60).
+See [`docs/interface.md`](docs/interface.md#decide) and
+[`show-run`](docs/interface.md#show-run).
 
 `verifyctl` needs only a working tree and a base ref. It does not depend on worktrees, on any
 other tool or on a harness, so the same calls work anywhere.

@@ -24,9 +24,7 @@ def named(name: str, **over: Any) -> dict[str, Any]:
     return {**step(), "name": name, "log": f"/logs/{name}.log", **over}
 
 
-def run_show(
-    capsys: pytest.CaptureFixture[str], *argv: str, code: int = 0
-) -> tuple[Any, str, str]:
+def run_show(capsys: pytest.CaptureFixture[str], *argv: str, code: int = 0) -> tuple[Any, str, str]:
     """``verifyctl show-run <argv>``: the parsed stdout (JSON if ``--json`` was given)."""
     capsys.readouterr()
     exit_code = cli.main(["show-run", *argv])
@@ -170,7 +168,9 @@ def test_an_incomplete_record_is_shown(capsys: pytest.CaptureFixture[str], root:
 def test_human_output_is_short_and_free_of_control_characters(
     capsys: pytest.CaptureFixture[str], root: Path
 ) -> None:
-    path = add_run(root, timedelta(hours=1), **failed(steps=[named("lint"), named("test", status="fail")]))
+    path = add_run(
+        root, timedelta(hours=1), **failed(steps=[named("lint"), named("test", status="fail")])
+    )
     _, out, _ = run_show(capsys, path.name)
     lines = out.splitlines()
     assert path.name in lines[0]
@@ -386,9 +386,7 @@ def test_a_log_that_is_not_utf8_is_cleaned(capsys: pytest.CaptureFixture[str], r
     assert "ok" in document["tail"] and "bad" in document["tail"]
 
 
-def test_a_secret_in_a_log_is_masked_again(
-    capsys: pytest.CaptureFixture[str], root: Path
-) -> None:
+def test_a_secret_in_a_log_is_masked_again(capsys: pytest.CaptureFixture[str], root: Path) -> None:
     token = "ghp_" + "A1b2C3d4E5" * 3
     path = with_log(root, f"before\nGITHUB_TOKEN={token}\nafter {token}\n")
     document = tail_of(capsys, path, "1")
@@ -460,10 +458,10 @@ def test_the_log_is_found_by_position_never_by_the_path_in_the_record(
     error_of(capsys, path.name, "--log", "1", code=10, kind="not_found")
 
 
-def test_a_step_without_a_log_is_not_found(
-    capsys: pytest.CaptureFixture[str], root: Path
-) -> None:
-    path = add_run(root, timedelta(hours=1), **failed(steps=[named("a", status="not_run", log=None)]))
+def test_a_step_without_a_log_is_not_found(capsys: pytest.CaptureFixture[str], root: Path) -> None:
+    path = add_run(
+        root, timedelta(hours=1), **failed(steps=[named("a", status="not_run", log=None)])
+    )
     (path / "001-a.log").write_text("a file that the record does not know\n")
     error_of(capsys, path.name, "--log", "1", code=10, kind="not_found")
 

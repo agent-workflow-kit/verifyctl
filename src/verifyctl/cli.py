@@ -282,6 +282,28 @@ def _merge_globals(args: argparse.Namespace) -> None:
             setattr(args, name, value)
 
 
+def _help_argv(argv: Sequence[str]) -> list[str] | None:
+    """The command line that shows the help asked for, or None if ``-h``/``--help`` is not there.
+
+    Help wins over every other error on the line (interface.md, Global flags), so it is looked
+    for after a usage error: ahead of parsing, a ``--help`` could be the value of a flag.
+    """
+    tokens = argv[: argv.index("--")] if "--" in argv else argv
+    if "--help" not in tokens and "-h" not in tokens:
+        return None
+    command: list[str] = []
+    skip = False
+    for token in tokens:
+        if skip:  # the value of a global flag, which may spell a command
+            skip = False
+        elif token in ("--config", "--tree"):
+            skip = True
+        elif token in HANDLERS:
+            command = [token]
+            break
+    return [*command, "--help"]
+
+
 def _duration(
     flag: str, value: str | None, *, zero: bool = False, days: bool = False
 ) -> float | None:
@@ -391,7 +413,14 @@ def _run(argv: list[str], delivered: list[int]) -> int:
     try:
         try:
             parser = build_parser()
-            args = parser.parse_args(argv)
+            try:
+                args = parser.parse_args(argv)
+            except _UsageError:
+                help_argv = _help_argv(argv)
+                if help_argv is None:
+                    raise
+                parser.parse_args(help_argv)  # prints the help and exits 0
+                raise
             _merge_globals(args)
             as_json, verbose = args.json, args.verbose
             _check(args, parser.format_usage())

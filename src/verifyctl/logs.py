@@ -54,6 +54,10 @@ _UNSAFE = re.compile(
     "]"
 )
 
+UNSAFE = _UNSAFE  # also used for the path text of ``changes.shown_paths``
+# What a shown path may not hold: the class above and tab, newline and carriage return.
+PATH_UNSAFE = re.compile("[\t\n\r]|" + _UNSAFE.pattern)
+
 
 class _Removed:
     """The removed spans, held as machine integers: escape-heavy output has very many."""

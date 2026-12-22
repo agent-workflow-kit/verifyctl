@@ -382,6 +382,8 @@ from. In detail:
   caller passes. A caller keeps the `declaration.digest` it expects (from a run it trusts, or
   from the user config) and compares it with the digest of the result, of `decide`'s
   `declaration_digest` and of any pass it relies on.
+- **One base.** `--base` is resolved once: the changed files are measured from the same
+  resolved commit that the declaration was read from.
 - **Selection** is unchanged: a changed root `.verifyctl.yaml` still selects every package.
 - **`last`, `validate` and `show-declaration`** load the declaration as `run` does with the
   default base (`HEAD`), so under `base_only` they read the committed file at `HEAD`. `last` does

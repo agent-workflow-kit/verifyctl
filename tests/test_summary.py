@@ -97,3 +97,14 @@ def test_bytes_is_measured_on_the_final_text() -> None:
 )
 def test_which_steps_count(status: str, cause: str | None, expected: bool) -> None:
     assert started_failure(status, cause) is expected
+
+
+def test_the_kept_end_of_a_log_does_not_start_inside_a_character() -> None:
+    from verifyctl.summary import KEEP, keep
+
+    body = ("\u00e9\u00e9\n" * 40000).encode()  # five bytes a line; KEEP is not a multiple
+    assert len(body) > KEEP
+    kept = keep(body)
+    assert len(kept) <= KEEP
+    kept.decode("utf-8")  # strict: raises on a continuation byte at the start
+    assert body.endswith(kept)

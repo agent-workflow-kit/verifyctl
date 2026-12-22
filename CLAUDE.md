@@ -33,7 +33,7 @@ it on Python 3.12 and 3.13; `uv sync --python 3.12` switches the local environme
 | `describe` | `validate` and `show-declaration` |
 | `schemadoc` | `schema`: the JSON Schemas shipped in the package |
 | `statedir`, `logs` | private state directories, one step's cleaned and masked log |
-| `logtail`, `summary` | `logtail.log_tail`: the bounded, cleaned and masked end of a text (shared by `run --summary`, and by `decide` #55 and `show-run --log` #64); `summary`: the failure summary object built from it |
+| `logtail`, `summary` | `logtail.log_tail`: the bounded, cleaned and masked end of a text (the window is widened while cleaning leaves less than the 64 KiB margin; shared by `run --summary`, and by `decide` #55 and `show-run --log` #64); `summary`: the failure summary object built from it |
 | `records`, `recordschema` | run directories, `record.json`, `log.jsonl`, `prune`, clean-pass lookup (`last`), `--output` |
 | `run` | the `run` command: composes the modules above |
 | `lock` | the per-tree `flock`, the step entry in the lock file, the stale-step check, `prune`'s in-progress question |

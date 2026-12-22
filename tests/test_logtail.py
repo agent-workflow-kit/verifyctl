@@ -111,3 +111,36 @@ def test_the_result_is_bounded_for_hostile_mixes() -> None:
     raw = (b"\x1b[" * 100 + b"\xf0\x9f" + b"\x00" * 100 + b"a\r\n") * 300
     for limit in (1, 7, 64, 500):
         assert size(log_tail(raw, limit)) <= limit
+
+
+def test_a_secret_cut_by_a_window_that_cleaning_shrinks_is_masked() -> None:
+    """Escape sequences make the cleaned window short: it is widened, so the secret is whole."""
+    limit = 100
+    line = f"key={SECRET}\n".encode()
+    size_ = limit + WINDOW_EXTRA
+    inside = 8 + (size_ - 12) % 5  # bytes of the line in the window; the rest is 5-byte units
+    filler = b"\x1b[31m" * ((size_ - inside - 4) // 5) + b"red\n"
+    data = line + filler
+    assert len(data) - size_ == len(line) - inside  # the window starts inside the secret
+    tail = log_tail(data, limit, (SECRET,))
+    assert tail.endswith("red\n")
+    for i in range(6, len(SECRET) + 1):
+        assert SECRET[:i] not in tail and SECRET[-i:] not in tail
+    assert size(tail) <= limit
+
+
+def test_widening_the_window_costs_a_bounded_amount(monkeypatch: pytest.MonkeyPatch) -> None:
+    from verifyctl import logtail
+
+    seen: list[int] = []
+    real = logtail.clean_and_mask
+
+    def counting(raw: bytes, secrets: tuple[str, ...] = ()) -> bytes:
+        seen.append(len(raw))
+        return real(raw, secrets)
+
+    monkeypatch.setattr(logtail, "clean_and_mask", counting)
+    data = b"\x1b[31m" * 100000 + b"red\n"  # all escapes: nothing ever reaches the margin
+    assert log_tail(data, 100) == "red\n"
+    assert max(seen) == len(data)  # ends at the whole input
+    assert sum(seen) <= 3 * len(data)

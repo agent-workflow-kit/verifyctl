@@ -462,7 +462,7 @@ def _run_step(
     if run.args.summary is not None and summary.started_failure(
         result.status.value, None if result.cause is None else result.cause.value
     ):
-        text = rendered.body[-summary.KEEP :]
+        text = summary.keep(rendered.body)
     return result, saved.path, saved.truncated, text
 
 

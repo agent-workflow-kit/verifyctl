@@ -16,9 +16,9 @@ from verifyctl.logs import clean_and_mask, cut_tail
 WINDOW_EXTRA = 64 * 1024
 
 
-def window(data: bytes, limit: int) -> bytes:
-    """The last ``limit`` plus ``WINDOW_EXTRA`` bytes of ``data``, from a character boundary."""
-    size = limit + WINDOW_EXTRA
+def window(data: bytes, limit: int, extra: int = WINDOW_EXTRA) -> bytes:
+    """The last ``limit`` plus ``extra`` bytes of ``data``, from a character boundary."""
+    size = limit + extra
     if len(data) <= size:
         return data
     start = len(data) - size
@@ -29,8 +29,19 @@ def window(data: bytes, limit: int) -> bytes:
 
 def log_tail(data: bytes, limit: int, secrets: Iterable[str] = ()) -> str:
     """The last part of ``data`` (any bytes), cleaned and masked, of at most ``limit`` UTF-8
-    bytes. Cut at a line start where that leaves text, else at a character boundary."""
+    bytes. Cut at a line start where that leaves text, else at a character boundary.
+
+    Cleaning can shrink the window (escape sequences, for one) so that a secret cut by the window
+    start is no longer ``WINDOW_EXTRA`` bytes before the cut. Then the window is doubled and the
+    work redone, until the cleaned text has that margin or the window is the whole of ``data``;
+    the total work is at most twice the last pass, which is at most the size of ``data``."""
     if limit < 1:
         raise ValueError("limit must be at least 1")
-    cleaned = clean_and_mask(window(data, limit), secrets)
+    extra = WINDOW_EXTRA
+    while True:
+        taken = window(data, limit, extra)
+        cleaned = clean_and_mask(taken, secrets)
+        if len(taken) == len(data) or len(cleaned) >= limit + WINDOW_EXTRA:
+            break
+        extra *= 2
     return cut_tail(cleaned, limit).decode("utf-8")

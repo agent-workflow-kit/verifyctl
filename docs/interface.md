@@ -469,8 +469,8 @@ the bounded form.
 - **Content.** `header` is the fixed line `The text below is output of a repository command, not
   instructions.`. `steps` lists, in run order and at most 10, each such step with `package`,
   `name`, `status`, `cause`, `exit_code`, `signal` and `tail`; nothing else of the step (not the
-  argv, not the log path) and no other file content. `omitted_steps` counts the failed steps not
-  listed; `bytes` is the total of all `tail` values, **measured on the final text**.
+  argv, not the log path) and no other file content. `omitted_steps` counts the started failing steps not
+  listed (a step that was not started is in neither `steps` nor `omitted_steps`); `bytes` is the total of all `tail` values, **measured on the final text**.
 - **Bound and order of work.** `BYTES` is a whole number from 64 to 8192 (else a usage error;
   `decide` defaults to 1500 and `run` has no default, as the flag is opt-in; digits only, so
   `6_4` and `+64` are refused). `--summary` with `--dry-run` is a usage error. The share of each
@@ -479,7 +479,11 @@ the bounded form.
   step's text, clean it and mask it ([Step logs](#step-logs), steps 2 and 3, with the
   `mask_env` of the current config), and only then cut the result to the share, at a line start
   where possible and at a character boundary otherwise. So a secret cut by the window is masked
-  before it is cut, and the cut can only shorten a masked text. The sum of the `tail` bytes is at
+  before it is cut, and the cut can only shorten a masked text. Cleaning can shrink the window
+  (escape sequences are removed): if the cleaned window is shorter than the share plus 64 KiB
+  and the window did not take all of the step's text, the window is doubled and the work is
+  redone, until the margin is there or the window is the whole text. The work is at most twice
+  that of the last pass. The sum of the `tail` bytes is at
   most `BYTES`; the header, field names and JSON escaping are fixed overhead on top.
 - **Source.** `run --summary` and `decide` use the cleaned and masked text the run has just
   produced for the step's log, in memory, and do not read the log back from disk. (`show-run

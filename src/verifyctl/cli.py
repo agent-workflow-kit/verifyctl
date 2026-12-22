@@ -369,8 +369,14 @@ def _duration(
 def _summary_bytes(value: str | None) -> int | None:
     if value is None:
         return None
-    # ASCII digits only: int() also takes "٣", " 64 " and "6_4".
-    if not (value.isascii() and value.isdigit()) or not MIN_BYTES <= int(value) <= MAX_BYTES:
+    # ASCII digits only: int() also takes "٣", " 64 " and "6_4". A longer digit string is
+    # rejected before int(), which raises past 4300 digits.
+    digits = value.isascii() and value.isdigit()
+    if (
+        not digits
+        or len(value.lstrip("0")) > len(str(MAX_BYTES))
+        or not (MIN_BYTES <= int(value) <= MAX_BYTES)
+    ):
         raise _UsageError(
             f"argument --summary: must be a whole number from {MIN_BYTES} to {MAX_BYTES}"
         )

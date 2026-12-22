@@ -334,9 +334,23 @@ def test_a_foreign_run_directory_under_an_earlier_key_is_internal(
     capsys: pytest.CaptureFixture[str], root: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     good = add_run(root, timedelta(hours=1))
-    shutil.copytree(good, earlier_key_dir(root, good) / good.name)
-    monkeypatch.setattr(os, "geteuid", lambda: os.stat(good).st_uid + 1)
-    error_of(capsys, good.name, code=1, kind="internal")
+    earlier = earlier_key_dir(root, good)
+    twin = earlier / good.name
+    shutil.copytree(good, twin)
+    foreign = (os.stat(twin).st_dev, os.stat(twin).st_ino)
+    real_fstat = os.fstat
+
+    def foreign_twin(fd: int) -> os.stat_result:
+        info = real_fstat(fd)
+        if (info.st_dev, info.st_ino) != foreign:
+            return info
+        fields = list(info)
+        fields[4] += 1  # st_uid: only the run directory of the earlier key looks foreign
+        return os.stat_result(tuple(fields))
+
+    monkeypatch.setattr(os, "fstat", foreign_twin)
+    message, _ = error_of(capsys, good.name, code=1, kind="internal")
+    assert earlier.name in message
 
 
 def test_a_record_with_two_links_is_internal(

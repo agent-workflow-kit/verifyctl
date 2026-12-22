@@ -9,7 +9,7 @@ when it was written, and its tail is cleaned again and masked with the built-in 
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -71,13 +71,21 @@ def _record_text(record: Mapping[str, Any]) -> str:
     return "\n".join(lines)
 
 
-def execute(run_id: str, log: str | None, size: int | None) -> Shown:
+def execute(
+    run_id: str,
+    log: str | None,
+    size: int | None,
+    warn_now: Callable[[str], None] = lambda _message: None,
+) -> Shown:
     """The record of ``run_id``, or with ``log`` the tail of that step's log (``size`` bytes,
-    or the default). ``run_id`` is a valid run id."""
+    or the default). ``run_id`` is a valid run id. A result carries its warnings; an error cannot,
+    so for an unknown id they go to ``warn_now`` before ``not_found`` is raised."""
     root = state_root()
     warnings: list[str] = []
     stored = records.find_run(root, run_id, warnings.append)
     if stored is None:
+        for warning in warnings:
+            warn_now(warning)
         raise VerifyctlError(ErrorCode.NOT_FOUND, f"no stored run {run_id}")
     with stored:
         # Re-serialised from the validated record, not copied from the file.

@@ -212,7 +212,10 @@ def _decide_command(args: argparse.Namespace) -> Result:
 
 
 def _show_run(args: argparse.Namespace) -> Result:
-    shown = showrun.execute(args.run_id, args.log, args.bytes)
+    def warn_now(message: str) -> None:
+        _write(sys.stderr, f"{PROG}: warning: {printable(message)}\n")
+
+    shown = showrun.execute(args.run_id, args.log, args.bytes, warn_now)
     return Result(shown.payload, shown.human, ExitCode.OK, shown.warnings)
 
 

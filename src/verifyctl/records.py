@@ -609,8 +609,9 @@ def _stored_record(run_fd: int, run_id: str, path: str) -> Record | None:
         raise _internal(f"cannot read {path}/{RECORD}: {error.strerror}") from None
     try:
         with os.fdopen(fd, "rb") as file:
-            if not stat.S_ISREG(os.fstat(file.fileno()).st_mode):
-                raise _internal(f"cannot read {path}/{RECORD}: not a regular file")
+            info = os.fstat(file.fileno())
+            if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_nlink != 1:
+                raise _internal(f"cannot read {path}/{RECORD}: not a plain file of this user")
             data = file.read(MAX_RECORD_BYTES + 1)
     except OSError as error:
         raise _internal(f"cannot read {path}/{RECORD}: {error.strerror}") from None
@@ -695,10 +696,10 @@ def _find_in_key(
 
 
 def read_stored_log(run: StoredRun, name: str) -> bytes | None:
-    path = run.path
     """The end (at most ``MAX_LOG_READ`` bytes) of the file ``name`` of the run directory; ``None``
     if there is none. It is opened relative to the directory without following a link, and must
     be a regular file of this user with one link, else ``internal``."""
+    path = run.path
     flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
     try:
         fd = os.open(name, flags, dir_fd=run.fd)

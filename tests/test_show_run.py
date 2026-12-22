@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import stat
 from datetime import timedelta
 from pathlib import Path
 from typing import Any
@@ -288,6 +289,93 @@ def test_the_first_match_wins_across_repo_keys(
     document, _, _ = run_show(capsys, "--json", first.name)
     expected = "lite" if keys[0] == first.parent.name else "full"
     assert document["tier"] == expected
+
+
+def earlier_key_dir(root: Path, good: Path) -> Path:
+    """A new repo key directory that sorts before the one of ``good``, a run of the default repo."""
+    for number in range(200):
+        candidate = runs_dir(root, f"github.com/example/earlier-{number}")
+        if candidate.name < good.parent.name:
+            candidate.mkdir(parents=True, mode=0o700)
+            return candidate
+    raise AssertionError("no repo key sorts before the default one")
+
+
+def test_an_unknown_id_still_shows_the_warning_of_an_unusable_key(
+    capsys: pytest.CaptureFixture[str], root: Path
+) -> None:
+    add_run(root, timedelta(hours=1))
+    bad = runs_dir(root, OTHER_REPO)
+    bad.mkdir(parents=True, mode=0o700)
+    bad.chmod(0o777)
+    _, err = error_of(capsys, "20200101T000000Z-aaaaaa", code=10, kind="not_found")
+    assert bad.name in err and "warning" in err
+
+
+def test_an_unusable_run_directory_under_an_earlier_key_is_internal(
+    capsys: pytest.CaptureFixture[str], root: Path
+) -> None:
+    good = add_run(root, timedelta(hours=1))
+    twin = earlier_key_dir(root, good) / good.name
+    shutil.copytree(good, twin)
+    twin.chmod(0o777)
+    error_of(capsys, good.name, code=1, kind="internal")
+
+
+def test_a_symlinked_run_directory_under_an_earlier_key_is_internal(
+    capsys: pytest.CaptureFixture[str], root: Path, tmp_path: Path
+) -> None:
+    good = add_run(root, timedelta(hours=1))
+    (earlier_key_dir(root, good) / good.name).symlink_to(tmp_path)
+    error_of(capsys, good.name, code=1, kind="internal")
+
+
+def test_a_foreign_run_directory_under_an_earlier_key_is_internal(
+    capsys: pytest.CaptureFixture[str], root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    good = add_run(root, timedelta(hours=1))
+    shutil.copytree(good, earlier_key_dir(root, good) / good.name)
+    monkeypatch.setattr(os, "geteuid", lambda: os.stat(good).st_uid + 1)
+    error_of(capsys, good.name, code=1, kind="internal")
+
+
+def test_a_record_with_two_links_is_internal(
+    capsys: pytest.CaptureFixture[str], root: Path, tmp_path: Path
+) -> None:
+    path = add_run(root, timedelta(hours=1))
+    os.link(path / "record.json", tmp_path / "second-name")
+    error_of(capsys, path.name, code=1, kind="internal")
+
+
+def test_a_record_of_another_user_is_internal(
+    capsys: pytest.CaptureFixture[str], root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = add_run(root, timedelta(hours=1))
+    real_fstat = os.fstat
+
+    def foreign_files(fd: int) -> os.stat_result:
+        info = real_fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
+            return info
+        fields = list(info)
+        fields[4] += 1  # st_uid
+        return os.stat_result(tuple(fields))
+
+    monkeypatch.setattr(os, "fstat", foreign_files)
+    error_of(capsys, path.name, code=1, kind="internal")
+
+
+def test_a_global_config_is_validated_but_never_read(
+    capsys: pytest.CaptureFixture[str], root: Path, tmp_path: Path
+) -> None:
+    path = add_run(root, timedelta(hours=1))
+    capsys.readouterr()
+    assert cli.main(["--config", str(tmp_path / "missing.yaml"), "show-run", path.name]) == 2
+    capsys.readouterr()
+    config = tmp_path / "broken.yaml"
+    config.write_text("this: is: not: valid: [yaml")
+    assert cli.main(["--config", str(config), "--json", "show-run", path.name]) == 0
+    assert json.loads(capsys.readouterr().out)["run_id"] == path.name
 
 
 def test_it_needs_no_tree_and_no_config(

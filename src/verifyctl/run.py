@@ -166,6 +166,7 @@ class _Run:
     ) -> dict[str, Any]:
         now = self.clock.now()
         found, selection = self.found, self.selection
+        shown = changes.shown_paths(() if found is None else found.paths)
         scope = None
         if selection is not None:
             scope = selection.scope_json()
@@ -184,6 +185,9 @@ class _Run:
             "dirty": None if found is None else found.dirty,
             "changed_during_run": changed_during_run,
             "changed_count": None if found is None else len(found.paths),
+            "changed_files": None if found is None else shown.files,
+            "changed_files_truncated": shown.truncated,
+            "changed_files_altered": shown.altered,
             "scope": scope,
             "packages": [] if selection is None else list(selection.packages),
             "missing": [] if selection is None else list(selection.missing),
@@ -250,6 +254,7 @@ def _dry_run(run: _Run, reason: str | None, code: ExitCode, planned: Sequence[St
     """``reason`` is that of the ``not_declared`` result the real run would give, else ``None``."""
     document = run.document("not_declared", reason, [])
     keep = ("schema_version", "tier", "repo", "tree", "commit", "base", "dirty", "changed_count")
+    keep += ("changed_files", "changed_files_truncated", "changed_files_altered")
     keep += ("scope", "packages", "missing", "declaration")
     shown: dict[str, Any] = {key: document[key] for key in keep}
     shown["dry_run"] = True

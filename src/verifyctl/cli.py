@@ -24,6 +24,7 @@ from verifyctl import (
     records,
     run,
     schemadoc,
+    showrun,
     tree,
 )
 from verifyctl.config import load_config
@@ -204,6 +205,11 @@ def _decide_command(args: argparse.Namespace) -> Result:
     )
 
 
+def _show_run(args: argparse.Namespace) -> Result:
+    shown = showrun.execute(args.run_id, args.log, args.bytes)
+    return Result(shown.payload, shown.human, ExitCode.OK, shown.warnings)
+
+
 HANDLERS: dict[str, Handler] = {
     "run": _run_command,
     "decide": _decide_command,
@@ -211,6 +217,7 @@ HANDLERS: dict[str, Handler] = {
     "show-declaration": _show_declaration,
     "last": _last,
     "prune": _prune,
+    "show-run": _show_run,
     "schema": _schema,
 }
 
@@ -372,6 +379,11 @@ def build_parser() -> argparse.ArgumentParser:
     _value(prune, "--older-than", metavar="DURATION", help="default: the retention")
     prune.add_argument("--dry-run", action="store_true", help="report what would be deleted")
 
+    show_run = command("show-run", "print a stored run or a bounded tail of one step's log")
+    show_run.add_argument("run_id", type=_text, metavar="RUN_ID", help="the id of the run")
+    _value(show_run, "--log", metavar="STEP", help="a step's log: its position or its name")
+    _value(show_run, "--bytes", metavar="N", help="size of the tail, 64 to 8192 (1500)")
+
     schema = command("schema", "print a JSON Schema of this version")
     schema.add_argument("name", nargs="?", type=_text, help="e.g. cli/run; see --list")
     schema.add_argument("--list", action="store_true", help="list the schema names")
@@ -436,7 +448,7 @@ def _duration(
         raise _UsageError(f"argument {flag}: {error}") from None
 
 
-def _summary_bytes(value: str | None) -> int | None:
+def _summary_bytes(value: str | None, flag: str = "--summary") -> int | None:
     if value is None:
         return None
     # ASCII digits only: int() also takes "٣", " 64 " and "6_4". A longer digit string is
@@ -448,7 +460,7 @@ def _summary_bytes(value: str | None) -> int | None:
         or not (MIN_BYTES <= int(value) <= MAX_BYTES)
     ):
         raise _UsageError(
-            f"argument --summary: must be a whole number from {MIN_BYTES} to {MAX_BYTES}"
+            f"argument {flag}: must be a whole number from {MIN_BYTES} to {MAX_BYTES}"
         )
     return int(value)
 
@@ -478,6 +490,8 @@ def _check(args: argparse.Namespace, usage: str) -> None:
         raise _UsageError("schema takes a NAME or --list, not both and not neither", usage)
     if args.command == "prune":
         args.older_than = _duration("--older-than", args.older_than, days=True)
+    if args.command == "show-run":
+        _check_show_run(args)
     if args.command not in ("run", "decide"):
         return
     if args.command == "decide":
@@ -496,6 +510,15 @@ def _check(args: argparse.Namespace, usage: str) -> None:
         raise _UsageError("--summary cannot be combined with --dry-run")
     if args.command == "decide" and args.summary is None:
         args.summary = decide.DEFAULT_SUMMARY
+
+
+def _check_show_run(args: argparse.Namespace) -> None:
+    """The id is checked before anything is looked up, so that no path can be built from it."""
+    if not showrun.valid_run_id(args.run_id):
+        raise _UsageError("RUN_ID is not a run id (like 20260101T120000Z-abcdef)")
+    if args.bytes is not None and args.log is None:
+        raise _UsageError("--bytes needs --log")
+    args.bytes = _summary_bytes(args.bytes, "--bytes")
 
 
 def _check_decide(args: argparse.Namespace) -> None:

@@ -15,6 +15,7 @@ from verifyctl.recordschema import RunResult
 MODEL = RunResult.model_json_schema()
 RUN = schema_util.load("cli/run")
 DEFS = schema_util.load("defs")
+ALWAYS_WRITTEN = {"step": {"cause"}}
 
 
 def _resolve(node: dict[str, Any]) -> dict[str, Any]:
@@ -38,19 +39,22 @@ def _values(node: dict[str, Any]) -> set[object]:
 
 
 @pytest.mark.parametrize(
-    "schema, model",
+    "schema, model, id_",
     [
-        (RUN, MODEL),
-        (RUN["properties"]["steps"]["items"], MODEL["$defs"]["_Step"]),
-        (DEFS["$defs"]["base"], MODEL["$defs"]["_Base"]),
-        (DEFS["$defs"]["scope"], MODEL["$defs"]["_Scope"]),
-        (DEFS["$defs"]["declaration_info"], MODEL["$defs"]["_Declaration"]),
+        (RUN, MODEL, "run"),
+        (RUN["properties"]["steps"]["items"], MODEL["$defs"]["_Step"], "step"),
+        (DEFS["$defs"]["base"], MODEL["$defs"]["_Base"], "base"),
+        (DEFS["$defs"]["scope"], MODEL["$defs"]["_Scope"], "scope"),
+        (DEFS["$defs"]["declaration_info"], MODEL["$defs"]["_Declaration"], "declaration"),
     ],
     ids=["run", "step", "base", "scope", "declaration"],
 )
-def test_the_same_properties_and_values(schema: dict[str, Any], model: dict[str, Any]) -> None:
+def test_the_same_properties_and_values(
+    schema: dict[str, Any], model: dict[str, Any], id_: str
+) -> None:
     assert set(schema["properties"]) == set(model["properties"])
-    assert set(schema["required"]) == set(model["required"])
+    # Optional in the model so that old records stay readable, required in the current output.
+    assert set(schema["required"]) == set(model["required"]) | ALWAYS_WRITTEN.get(id_, set())
     for name, node in schema["properties"].items():
         assert _values(node) == _values(model["properties"][name]), name
 
@@ -113,3 +117,21 @@ def test_a_record_written_before_the_digest_is_still_a_record() -> None:
     assert records.parse_record(json.dumps(old).encode()) is not None
     old["declaration"]["digest"] = 7
     assert records.parse_record(json.dumps(old).encode()) is None
+
+
+def test_a_record_written_before_the_cause_is_still_a_record() -> None:
+    old = result()
+    del old["steps"][0]["cause"]
+    assert records.parse_record(json.dumps(old).encode()) is not None
+    old["steps"][0]["cause"] = "boom"
+    assert records.parse_record(json.dumps(old).encode()) is None
+    assert schema_util.errors("cli/run", old)
+
+
+@pytest.mark.parametrize("cause", ["not_started", "not_stopped", None])
+def test_every_cause_is_accepted(cause: str | None) -> None:
+    document = result(
+        steps=[{**step("error"), "cause": cause}], reason="step_failed", result="fail"
+    )
+    assert records.parse_record(json.dumps(document).encode()) is not None
+    schema_util.assert_valid("cli/run", document)

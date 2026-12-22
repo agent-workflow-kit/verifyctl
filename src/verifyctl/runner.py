@@ -36,6 +36,7 @@ _TICK = 0.02  # how often the exit, the timeout and signals are looked at
 _GROUP_CHECK = 0.05  # asking whether the session still runs reads all of /proc
 _AFTER_EOF = 0.005
 _CHUNK = 64 * 1024
+DRAIN_S = 5.0  # for the output to close, on top of kill_grace (interface.md, Output after exit)
 _KILL_WAIT = 2.0  # for processes to go after SIGKILL
 _LAST_READ = 0.2  # for output still in the pipe after a second signal
 _STUCK = "processes of the step could not be stopped"
@@ -96,6 +97,14 @@ class StepObserver(Protocol):
         ...
 
 
+class StepCause(StrEnum):
+    """Why a step ended other than by its own exit, timeout or interruption (interface.md,
+    Step execution). Machine-readable; ``StepResult.error`` stays the human text."""
+
+    NOT_STARTED = "not_started"  # the command or its dir could not be used
+    NOT_STOPPED = "not_stopped"  # processes of the step are left; the next run is `stale_step`
+
+
 @dataclass(frozen=True)
 class StepResult:
     status: StepStatus
@@ -106,6 +115,7 @@ class StepResult:
     error: str | None = None
     # Processes of the step are known to be left, so its lock entry stays and no step follows.
     left_behind: bool = False
+    cause: StepCause | None = None
 
 
 class Interrupts:
@@ -237,7 +247,7 @@ class StepRunner:
         env: Mapping[str, str],
         kill_grace: float,
         drop_env: Iterable[str] = (),
-        drain_s: float = 5.0,  # on top of kill_grace (interface.md, Output after exit)
+        drain_s: float = DRAIN_S,
     ) -> None:
         self._gateway = gateway
         self._clock = clock
@@ -294,6 +304,7 @@ class StepRunner:
                     duration_s=duration,
                     error="the exit status was lost",
                     left_behind=left,
+                    cause=StepCause.NOT_STOPPED,  # a lost status is never known to be stopped
                 )
             if code is None:
                 ended = StepStatus.ERROR
@@ -301,11 +312,14 @@ class StepRunner:
                 ended = StepStatus.FAIL
             else:
                 ended = StepStatus.PASS if error is None else StepStatus.ERROR
-        return StepResult(ended, exit_code, signum, duration, error, left)
+        cause = StepCause.NOT_STOPPED if left else None
+        return StepResult(ended, exit_code, signum, duration, error, left, cause)
 
     def _not_started(self, began: float, reason: str) -> StepResult:
         duration = self._clock.monotonic() - began
-        return StepResult(StepStatus.ERROR, duration_s=duration, error=reason)
+        return StepResult(
+            StepStatus.ERROR, duration_s=duration, error=reason, cause=StepCause.NOT_STARTED
+        )
 
     def _start(self, step: Step, context: StepContext) -> Child:
         cwd = _step_dir(context.tree, step.dir)

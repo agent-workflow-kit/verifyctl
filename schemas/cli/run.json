@@ -180,7 +180,8 @@
           "signal",
           "duration_s",
           "log",
-          "truncated"
+          "truncated",
+          "cause"
         ],
         "properties": {
           "package": {
@@ -254,6 +255,20 @@
           },
           "truncated": {
             "type": "boolean"
+          },
+          "cause": {
+            "description": "Why the step ended other than by its own exit, timeout or interruption: not_started (the command or dir could not be used), not_stopped (processes of the step could not be stopped, or its exit status was lost; the next run in the tree is refused stale_step). Null otherwise. not_stopped can go with any status. Absent only in records written before it existed.",
+            "anyOf": [
+              {
+                "enum": [
+                  "not_started",
+                  "not_stopped"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         }
       }

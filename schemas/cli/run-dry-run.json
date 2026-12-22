@@ -20,6 +20,7 @@
     "dry_run",
     "result",
     "reason",
+    "time_bound",
     "steps"
   ],
   "properties": {
@@ -147,6 +148,39 @@
           "type": "null"
         }
       ]
+    },
+    "time_bound": {
+      "description": "The most a real run of this plan can take, in seconds, before the caller's own time limit needs to apply (interface.md, Time bound). It does not cover the git calls that find the tree and its changes.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "steps_s",
+        "stop_s",
+        "lock_wait_s",
+        "total_s"
+      ],
+      "properties": {
+        "steps_s": {
+          "description": "The sum of the timeouts of the steps.",
+          "type": "number",
+          "minimum": 0
+        },
+        "stop_s": {
+          "description": "Per step, kill_grace plus 5 s: the time to stop its processes and read its output.",
+          "type": "number",
+          "minimum": 0
+        },
+        "lock_wait_s": {
+          "description": "How long the run waits for the tree lock (--wait or lock_wait); 0 when nothing is declared, as the real run takes no lock.",
+          "type": "number",
+          "minimum": 0
+        },
+        "total_s": {
+          "description": "The sum of the three.",
+          "type": "number",
+          "minimum": 0
+        }
+      }
     },
     "steps": {
       "type": "array",

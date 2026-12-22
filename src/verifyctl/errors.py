@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from enum import IntEnum, StrEnum
 from collections.abc import Mapping
+from enum import IntEnum, StrEnum
 from typing import Any
 
 from verifyctl.output import SCHEMA_VERSION, well_formed

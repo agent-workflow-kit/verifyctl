@@ -62,6 +62,7 @@ def step(status: str = "pass") -> dict[str, Any]:
         "duration_s": 0.1,
         "log": None,
         "truncated": False,
+        "cause": None,
     }
 
 

@@ -59,6 +59,8 @@ class _Step(_Model):
     duration_s: Seconds | None
     log: str | None
     truncated: bool
+    # Absent in records written before it existed.
+    cause: Literal["not_started", "not_stopped"] | None = None
 
 
 _FAIL = ("step_failed", "interrupted", "incomplete")

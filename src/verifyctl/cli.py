@@ -353,6 +353,7 @@ def build_parser() -> argparse.ArgumentParser:
     _value(run, "--wait", metavar="DURATION", help="how long to wait for the lock")
     _value(run, "--output", metavar="FILE", help="also write the JSON result to FILE")
     _value(run, "--summary", metavar="BYTES", help="add a bounded failure summary to the result")
+    _value(run, "--deadline", metavar="DURATION", help="stop the whole command after this long")
     run.add_argument("--dry-run", action="store_true", help="report what would run")
 
     decide_parser = command("decide", "run a tier and answer allow or block, with a retry count")
@@ -364,6 +365,9 @@ def build_parser() -> argparse.ArgumentParser:
     _value(decide_parser, "--wait", metavar="DURATION", help="how long to wait for the lock")
     _value(decide_parser, "--output", metavar="FILE", help="also write the document to FILE")
     _value(decide_parser, "--summary", metavar="BYTES", help="bound of the failure summary")
+    _value(
+        decide_parser, "--deadline", metavar="DURATION", help="stop the whole command after this long"
+    )
     _value(decide_parser, "--max-attempts", metavar="N", help="counted failures that block")
     decide_parser.add_argument(
         "--partial",
@@ -522,6 +526,11 @@ def _check(args: argparse.Namespace, usage: str) -> None:
     args.summary = _summary_bytes(args.summary)
     if args.summary is not None and args.dry_run:
         raise _UsageError("--summary cannot be combined with --dry-run")
+    args.deadline = _duration("--deadline", args.deadline)
+    if args.deadline is not None and args.dry_run:
+        raise _UsageError("--deadline cannot be combined with --dry-run")
+    # The deadline counts from here: the command line is accepted (interface.md, Deadline).
+    args.accepted_at = SystemClock().monotonic()
     if args.command == "decide" and args.summary is None:
         args.summary = decide.DEFAULT_SUMMARY
 

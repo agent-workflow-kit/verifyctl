@@ -157,7 +157,7 @@ changes the schema, the model and the golden tests together:
 | #56 (done) | `cli/run.json` | optional `summary`: `{"anyOf": [{"$ref": "../defs.json#/$defs/summary"}, {"type": "null"}]}`, not in `record.json` (the record schema is the same file, so the model marks it excluded from storage) |
 | #57 (done), #58 (done) | `defs.json` `declaration_info` | `read_from` (`working_tree`, `base`, null) and `wrapped` (boolean); optional in the schema because older records lack them, always printed by a version that has them |
 | #59 | `cli/run.json`, `cli/run-dry-run.json` | `changed_files` (array of at most 200 `x-untrusted` strings, or null), `changed_files_truncated` (boolean), `changed_files_altered` (integer); optional in the schema for the same reason |
-| #60 | `defs.json` `reason` | add `deadline`; `log.json` follows, as it refers to the same definition |
+| #60 (done) | `defs.json` `reason` | add `deadline`; `log.json` follows, as it refers to the same definition |
 | #58 (done), #57 (done), #55 (done) | `config.json` | per repo `step_wrapper` (array of 1 to 64 strings, the first matching `^/`) and `declaration_policy` (`working_tree`, `base_only`); top level `max_attempts` (integer 1 to 20) |
 | #55 (done) | `cli/decide.json` (new) | the decision document of interface.md; `code` an open string with the documented list; `verified: true` implies `decision` `allow` and `result` `pass`; `block` implies `verified` false and `exhausted` false |
 | #55 (done) | `cli/prune.json` | optional `counters_removed` (integer) |

@@ -381,7 +381,10 @@ and treat repeated `usage` as a broken hook. `--no-count` answers without touchi
 A hook that was killed before it read the result finds the run id in `--output`, or in the newest
 `run` line of `log.jsonl` in the state directory, and reads the stored result with
 `verifyctl show-run RUN_ID [--json]`; `show-run RUN_ID --log STEP [--bytes N]` prints a bounded,
-cleaned and masked tail of one step's log. It needs no working tree. Planned: `--deadline` (#60).
+cleaned and masked tail of one step's log. It needs no working tree. `--deadline DURATION` on `run`
+and `decide` stops the whole command like a SIGTERM at that time, counted from the accepted
+command line: after a step started the result is `fail` with reason `deadline` (exit 12), and
+`decide` counts it; before that `decide` allows and counts nothing.
 See [`docs/interface.md`](docs/interface.md#decide) and
 [`show-run`](docs/interface.md#show-run).
 

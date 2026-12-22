@@ -22,7 +22,7 @@ from verifyctl import changes, declaration, lock, records, select, summary, tree
 from verifyctl.config import Config, load_config
 from verifyctl.declaration import NotDeclared, Source
 from verifyctl.declschema import Step as DeclaredStep
-from verifyctl.errors import ErrorCode, ExitCode, VerifyctlError
+from verifyctl.errors import DeadlineExpired, ErrorCode, ExitCode, VerifyctlError
 from verifyctl.gateway import SubprocessGateway, SystemClock
 from verifyctl.hardgit import HardGit, RepoGit
 from verifyctl.logs import StepLog, log_name, secret_values
@@ -69,8 +69,8 @@ class _Interrupts(Interrupts):
     """Counts signals. Until the first step is about to start, a second one aborts at once
     (as ``KeyboardInterrupt``), so that a slow git command cannot hold up a caller that insists."""
 
-    def __init__(self) -> None:
-        super().__init__()
+    def __init__(self, clock: SystemClock | None = None, deadline_at: float | None = None) -> None:
+        super().__init__(clock, deadline_at)
         self.abort_on_second = True
 
     def _note(self, _signum: int) -> None:
@@ -79,14 +79,27 @@ class _Interrupts(Interrupts):
             raise KeyboardInterrupt
 
 
-def _interrupted() -> VerifyctlError:
+def _interrupted(interrupts: Interrupts | None = None) -> VerifyctlError:
+    """``interrupted``; naming the deadline when that is what stopped the run."""
+    if interrupts is not None and interrupts.deadline_hit:
+        return DeadlineExpired()
     return VerifyctlError(ErrorCode.INTERRUPTED, "interrupted")
+
+
+def deadline_at(args: argparse.Namespace) -> float | None:
+    """The deadline on the gateway's monotonic clock: ``--deadline`` from the moment the command
+    line was accepted (``cli`` records it), so that the lock wait and everything before ``run``
+    count."""
+    seconds = getattr(args, "deadline", None)
+    if seconds is None:
+        return None
+    return float(args.accepted_at) + seconds
 
 
 def _check(interrupts: Interrupts) -> None:
     """Between the phases before the first step: a signal is reported as ``interrupted``."""
     if interrupts.count:
-        raise _interrupted()
+        raise _interrupted(interrupts)
 
 
 # --- the result document ---
@@ -361,6 +374,9 @@ def _execute_steps(
             steps[index] = _step_json(selection.steps[index], result, log_path, cut)
             if result.error:
                 warnings.append(f"step {step.name}: {result.error}")
+            if result.left_behind or index + 1 == len(plan):
+                # Nothing is left to stop: a deadline that expires from here on counts for nothing.
+                interrupts.stop_deadline()
             if result.left_behind:
                 break  # its lock entry stays for the next run to find; the rest stay not_run
             # After every step, the last one too: a signal during clean-up leaves the step as it
@@ -373,12 +389,15 @@ def _execute_steps(
         # The result is final once the record is written: signals are read here, as late as
         # possible, and later ones are counted but change nothing.
         interrupted = interrupts.count > 0
-        document = _finish(run, selection, steps, interrupted=interrupted, changed=changed)
+        by_deadline = interrupted and interrupts.deadline_hit
+        document = _finish(
+            run, selection, steps, interrupted=interrupted, changed=changed, deadline=by_deadline
+        )
         run_dir.write(document)
         _after_record(run, root_state, document, warnings, lease)
-    if interrupted and not started_any:
+    if interrupted and not started_any and not by_deadline:
         # interface.md, Errors: interrupted before the first step started. The record is kept,
-        # marked as not passed.
+        # marked as not passed. (A deadline is answered with the record's own result.)
         raise _interrupted()
     base_ref = run.args.base
     payload = document
@@ -478,13 +497,14 @@ def _finish(
     *,
     interrupted: bool,
     changed: bool,
+    deadline: bool = False,
 ) -> dict[str, Any]:
     """The only place a result is decided after steps ran."""
     statuses = [step["status"] for step in steps]
     reached = "not_run" not in statuses
     coverage = selection.coverage if reached and not interrupted else "partial"
     if interrupted:
-        result, reason = "fail", "interrupted"
+        result, reason = "fail", "deadline" if deadline else "interrupted"
     elif not statuses or any(status != "pass" for status in statuses):
         result, reason = "fail", "step_failed"
     elif selection.unverified is not None:
@@ -541,8 +561,11 @@ def execute(args: argparse.Namespace) -> Outcome:
 
     On success the run's signal handlers stay installed until ``Outcome.release`` is called."""
     config = load_config(args.config)
-    run = _Run(args, config, SystemClock())
-    interrupts = _Interrupts()
+    clock = SystemClock()
+    if getattr(args, "accepted_at", None) is None:
+        args.accepted_at = clock.monotonic()
+    run = _Run(args, config, clock)
+    interrupts = _Interrupts(clock, deadline_at(args))
     with contextlib.ExitStack() as stack:
         stack.enter_context(interrupts)
         outcome = _decide_and_run(args, config, run, interrupts, stack)
@@ -603,9 +626,14 @@ def _decide_and_run(
     lease: lock.Lease | None = None
     if not args.dry_run:
         wait = config.lock_wait if args.wait is None else args.wait
-        lease = stack.enter_context(
-            lock.acquire(state_root(), run.root, wait, lambda: interrupts.count > 0)
-        )
+        try:
+            lease = stack.enter_context(
+                lock.acquire(state_root(), run.root, wait, lambda: interrupts.count > 0)
+            )
+        except VerifyctlError as error:
+            if error.code is ErrorCode.INTERRUPTED:
+                raise _interrupted(interrupts) from error
+            raise
     loaded = preloaded or declaration.load(run.root, config, run.repo_id)
     assert loaded.declaration is not None
     run.source = loaded.source

@@ -21,6 +21,7 @@
       "enum": [
         "step_failed",
         "interrupted",
+        "deadline",
         "incomplete",
         "no_declaration",
         "not_enabled",

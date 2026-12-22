@@ -123,14 +123,51 @@ class Interrupts:
 
     One instance covers a whole run, so a signal between two steps counts too. A SIGHUP that
     was ignored on entry (as under ``nohup``) stays ignored.
+
+    With ``deadline_at`` (a time of ``clock``) the deadline counts as one more signal, the first,
+    from the moment it is looked at and found past (``count`` is read all the time). A signal that
+    came first keeps the reason a signal; one that comes after is a second signal.
+    ``stop_deadline`` ends it for a run that has nothing left to stop.
     """
 
-    def __init__(self) -> None:
-        self.count = 0
+    def __init__(self, clock: Clock | None = None, deadline_at: float | None = None) -> None:
+        self._signals = 0
+        self._clock = clock
+        self._deadline_at = deadline_at
+        self._deadline_hit = False
+        self._deadline_off = False
         self._handlers: AbstractContextManager[None] | None = None
 
+    @property
+    def count(self) -> int:
+        self._look()
+        return self._signals + (1 if self._deadline_hit else 0)
+
+    @property
+    def deadline_hit(self) -> bool:
+        """Whether the deadline is what stopped the run (a signal that came first says no)."""
+        self._look()
+        return self._deadline_hit
+
+    def _look(self) -> None:
+        if (
+            self._deadline_at is None
+            or self._clock is None
+            or self._deadline_hit
+            or self._deadline_off
+            or self._signals
+        ):
+            return
+        if self._clock.monotonic() >= self._deadline_at:
+            self._deadline_hit = True
+
+    def stop_deadline(self) -> None:
+        """No later expiry counts (the last step ended): one that was already seen stays."""
+        self._deadline_off = True
+
     def _note(self, _signum: int) -> None:
-        self.count += 1
+        self._look()
+        self._signals += 1
 
     def __enter__(self) -> Interrupts:
         signums = [signal.SIGINT, signal.SIGTERM]

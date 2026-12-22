@@ -18,6 +18,7 @@ from .hardgit import RepoGit
 from .tree import WorkTree
 
 BASE_FILE_LIMIT = 256 * 1024
+SHALLOW_WALK_LIMIT = 1000  # commits looked at when HEAD moved past a pinned base
 
 Entries = dict[bytes, tuple[bytes, bytes]]  # path -> (mode, object name)
 
@@ -54,20 +55,33 @@ def _bad_base(message: str) -> VerifyctlError:
     return VerifyctlError(ErrorCode.BAD_BASE, message)
 
 
-def resolve_base(repo: RepoGit, tree: WorkTree, ref: str, head: str | None) -> Base | None:
-    """``ref`` and its merge base with ``head``; ``None`` for the default with no commit."""
+def resolve_base(
+    repo: RepoGit, tree: WorkTree, ref: str, head: str | None, pinned: str | None = None
+) -> Base | None:
+    """``ref`` and its merge base with ``head``; ``None`` for the default with no commit.
+
+    ``pinned`` is the commit ``ref`` was resolved to earlier: it is used as is, so only the
+    merge base is measured against the (possibly newer) ``head``.
+    """
     if head is None:
         if ref != "HEAD":
             raise _bad_base(f"the repository has no commit; --base {ref!r} cannot be used")
         return None
     if not ref or "\0" in ref:
         raise _bad_base(f"not a commit: {ref!r}")
-    commit = head if ref == "HEAD" else repo.resolve_commit(ref)
+    if pinned is not None:
+        commit = pinned
+    else:
+        commit = head if ref == "HEAD" else repo.resolve_commit(ref)
     if commit is None:
         raise _bad_base(f"not a commit: {ref!r}")
     if commit == head:
         return Base(ref, commit, head)
     if os.path.lexists(os.path.join(tree.common_dir, "shallow")):
+        if pinned is not None and repo.reaches(head, commit, SHALLOW_WALK_LIMIT):
+            # HEAD moved on from the pinned commit: it is itself the merge base, and the
+            # commits between are all present, so the cut history is no obstacle
+            return Base(ref, commit, commit)
         raise _bad_base(
             f"--base {ref!r} cannot be used: the clone is shallow, so its history is cut;"
             " use --scope all or git fetch --unshallow"
@@ -176,10 +190,20 @@ def worktree_state(repo: RepoGit, head: str | None) -> WorktreeState:
     return _worktree_state(repo, {} if head is None else _tree_entries(repo, head))
 
 
-def detect(repo: RepoGit, tree: WorkTree, base_ref: str = "HEAD") -> Changes:
-    """The union of committed (merge base to ``HEAD``), staged, unstaged and untracked paths."""
+def detect(
+    repo: RepoGit,
+    tree: WorkTree,
+    base_ref: str = "HEAD",
+    pinned: str | None = None,
+) -> Changes:
+    """The union of committed (merge base to ``HEAD``), staged, unstaged and untracked paths.
+
+    ``pinned`` is the commit ``base_ref`` resolved to before the lock (the commit a
+    ``base_only`` declaration was read from): ``base_ref`` is not resolved again, but ``HEAD``
+    and the merge base are measured now.
+    """
     head = repo.head()
-    base = resolve_base(repo, tree, base_ref, head)
+    base = resolve_base(repo, tree, base_ref, head, pinned)
     head_entries = {} if head is None else _tree_entries(repo, head)
     state = _worktree_state(repo, head_entries)
     committed: set[bytes] = set()

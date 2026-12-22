@@ -78,6 +78,12 @@ def parse_record(data: bytes) -> Record | None:
     return document
 
 
+def recorded_digest(record: Mapping[str, Any]) -> str | None:
+    """The declaration digest of a record; ``None`` for one written before it existed or for a
+    run that had no declaration."""
+    return record["declaration"].get("digest")
+
+
 def is_clean_pass(record: Mapping[str, Any]) -> bool:
     """interface.md, last: the runs ``last`` reports and ``prune`` keeps. The result of
     ``last`` has the time of the end, so a pass without one is not a clean pass."""
@@ -385,11 +391,12 @@ def _prune_repo(
                     run = _read_record(run_fd, name, key)
                 found.append(run)
 
-        newest: dict[tuple[str, str], tuple[datetime, str]] = {}
+        newest: dict[tuple[str, str, str | None], tuple[datetime, str]] = {}
         for run in found:
             record, started = run.record, _started(run)
             if record is not None and started is not None and is_clean_pass(record):
-                group = (record["repo"], record["tier"])
+                # One per declaration: ``last`` in a tree skips passes of another one.
+                group = (record["repo"], record["tier"], recorded_digest(record))
                 newest[group] = max(newest.get(group, (started, run.run_id)), (started, run.run_id))
         keep = {run_id for _, run_id in newest.values()}
 
@@ -497,10 +504,14 @@ def find_last(
     tier: str,
     *,
     on_branch: Callable[[str], bool] | None = None,
+    digest: str | None = None,
 ) -> Record | None:
     """The newest clean pass of ``repo`` and ``tier`` (by start, then run id), of those whose
-    commit ``on_branch`` accepts; all of them without it. ``None`` if there is none."""
+    commit ``on_branch`` accepts and, with ``digest``, that were recorded under that declaration
+    (a record with another or no digest is skipped); all of them without. ``None`` if none."""
     for _, _, record in _clean_passes(os.fspath(root).rstrip("/"), repo, tier):
+        if digest is not None and recorded_digest(record) != digest:
+            continue
         if on_branch is None or on_branch(record["commit"]):
             return record
     return None
@@ -516,7 +527,8 @@ def prune(
     running: Running | None = None,
 ) -> Pruned:
     """Delete the runs that started more than ``older_than_s`` ago, of one repo or of all,
-    keeping the newest clean pass of each repo and tier. Creates nothing, logs nothing."""
+    keeping the newest clean pass of each repo, tier and declaration digest. Creates nothing and
+    logs nothing."""
     root = os.fspath(root).rstrip("/")
     if running is None:
         running = lock.running_check(root)

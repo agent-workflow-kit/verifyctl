@@ -21,6 +21,7 @@ def _real_time(value: str) -> str:
 Name = Annotated[str, Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")]
 Sha = Annotated[str, Field(pattern=r"^([0-9a-f]{40}|[0-9a-f]{64})$")]
 Time = Annotated[str, Field(pattern=_TIME), AfterValidator(_real_time)]
+Digest = Annotated[str, Field(pattern=r"^sha256:[0-9a-f]{64}$")]
 Seconds = Annotated[float, Field(ge=0, allow_inf_nan=False)]
 
 
@@ -44,6 +45,8 @@ class _Scope(_Model):
 class _Declaration(_Model):
     source: Literal["user_config", "committed", "none"]
     differs_from_base: bool | None
+    # Absent in records written before the digest existed (they never count in a tree).
+    digest: Digest | None = None
 
 
 class _Step(_Model):

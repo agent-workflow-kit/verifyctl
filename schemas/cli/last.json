@@ -16,7 +16,8 @@
     "dirty",
     "tree",
     "any_branch",
-    "declaration"
+    "declaration",
+    "declaration_checked"
   ],
   "properties": {
     "schema_version": {
@@ -53,7 +54,20 @@
       "type": "boolean"
     },
     "declaration": {
-      "$ref": "../defs.json#/$defs/declaration_info"
+      "allOf": [
+        {
+          "$ref": "../defs.json#/$defs/declaration_info"
+        },
+        {
+          "required": [
+            "digest"
+          ]
+        }
+      ]
+    },
+    "declaration_checked": {
+      "type": "boolean",
+      "description": "true when the record was compared with the declaration in force (a tree); false with --repo."
     }
   }
 }

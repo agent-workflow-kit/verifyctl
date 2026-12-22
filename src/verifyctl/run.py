@@ -131,6 +131,7 @@ class _Run:
         self.commit: str | None = None
         self.source = Source.NONE
         self.differs: bool | None = None
+        self.digest: str | None = None
         self.found: changes.Changes | None = None
         self.selection: Selection | None = None
 
@@ -167,7 +168,11 @@ class _Run:
             "scope": scope,
             "packages": [] if selection is None else list(selection.packages),
             "missing": [] if selection is None else list(selection.missing),
-            "declaration": {"source": self.source.value, "differs_from_base": self.differs},
+            "declaration": {
+                "source": self.source.value,
+                "differs_from_base": self.differs,
+                "digest": self.digest,
+            },
             "started": records.timestamp(self.started_at),
             "finished": records.timestamp(now) if finished else None,
             "duration_s": round(self.clock.monotonic() - self.began, 3) if finished else None,
@@ -519,6 +524,7 @@ def _decide_and_run(
     loaded = declaration.load(run.root, config, run.repo_id)
     assert loaded.declaration is not None
     run.source = loaded.source
+    run.digest = declaration.digest(loaded, config, run.repo_id)  # before any step
     found = changes.detect(repo, found_tree, args.base)
     run.found, run.commit = found, found.head
     run.differs = declaration.differs_from_base(

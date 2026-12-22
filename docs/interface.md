@@ -187,6 +187,29 @@ file can enable a repository.
 `.verifyctl.yaml` is called the **committed file** even while it is untracked. It **exists** when
 `lstat` finds anything of that name at the tree root.
 
+### Declaration digest
+
+Every record holds `declaration.digest`: `sha256:` and 64 lowercase hex digits, the SHA-256 of
+the UTF-8 (ASCII) bytes of the **canonical form** of the effective declaration, or null when
+nothing is declared. `run` computes it once, after loading the declaration and before any step,
+so one run has one digest (also in its record while it runs and in a dry run). The canonical form
+is JSON with sorted keys, no spaces and ASCII escapes, of an object with:
+
+- `version` of the form (1) and `source` (`user_config` or `committed`);
+- `lite` and `full` (null when missing): the steps in order, each with `name`, `run` (argv), `dir`
+  and `timeout_s`, the step's timeout or else the config default for the tier in force for
+  this repo, as a number of seconds;
+- `packages`: by name, each with `paths` and `depends_on` (both sorted) and its own `lite` and
+  `full`.
+
+So a change of a command, tier, package, path, dependency, step name, `dir` or timeout (also of
+the config default), of the order of steps, or of the source, changes the digest. Comments,
+spacing, quoting, key order, package order, an explicit default, `5m` against `300s` and a
+trailing `/` on a path do not. The digest does not cover files that a step runs, only the
+declaration. It is not a signature: whoever can write the state directory can write a digest.
+
+`last` uses it as in [last](#last).
+
 ### Differs from the base
 
 For a committed file, the result's `declaration.differs_from_base` is true when the parsed file in
@@ -296,6 +319,15 @@ passes of the repo id, from any of its working trees, the newest whose commit is
 ancestor of `HEAD`. `--any-branch` drops the ancestry filter. So does `--repo ID`, which needs no
 working tree; without it the id is the current tree's.
 
+**Declaration.** A clean pass counts only under the declaration in force now. In a working tree
+`last` loads it as `run` does (an invalid declaration is `invalid_declaration`, exit 2), so a
+repository that is not enabled or declares nothing has no clean pass (exit 10, `not_found`, the
+message names `no_declaration` or `not_enabled`), computes its [digest](#declaration-digest) and
+skips a record whose `declaration.digest` differs or is absent: a record written before the digest
+existed never counts. This holds with `--any-branch`. `differs_from_base` is not part of the
+rule. With `--repo` there is no tree and nothing to compare: the pass is reported with its
+recorded digest (null for an old record) and `declaration_checked` is false. In a tree it is true.
+
 For the filter, a record whose commit equals `HEAD` qualifies without a git call. Otherwise
 `git merge-base --is-ancestor` exiting 0 qualifies it; any other exit, including for a commit
 that is not in this clone, skips the record and is not an error. A timeout is still `internal`.
@@ -319,7 +351,8 @@ verifyctl prune [--older-than DURATION] [--dry-run]
 
 Deletes run directories (record, changed-file list and step logs) whose run started longer ago
 than `--older-than` (default `retention`), across all repos. It keeps the newest clean pass of
-each repo id and tier, and never deletes a run in progress: an `incomplete` record whose tree
+each repo id, tier and declaration digest (what `last` in a tree could report; records without a
+digest are one group), and never deletes a run in progress: an `incomplete` record whose tree
 lock is held, or whose [recorded step](#locking) is still alive. The record's `tree` is looked
 up by path when `prune` runs, so a tree that was renamed, moved, replaced or deleted during the run
 has no lock to find and its record is not protected. A `run` also prunes its own repo's
@@ -816,7 +849,8 @@ hold text chosen by a repository.
             "uncovered_repo_wide": false},
   "packages": ["core", "api"],
   "missing": [],
-  "declaration": {"source": "committed", "differs_from_base": false},
+  "declaration": {"source": "committed", "differs_from_base": false,
+                  "digest": "sha256:9f2c...64 hex digits"},
   "started": "2026-12-21T14:00:00Z",
   "finished": "2026-12-21T14:00:09Z",
   "duration_s": 9.1,
@@ -833,7 +867,7 @@ not the repo-wide list. `repo` is null when there is no repo id.
 
 Nulls: `commit` and `base` are null when the repository has no commit. For `no_declaration` and
 `not_enabled`, `base`, `dirty`, `changed_count` and `scope` are null, `packages`, `missing` and
-`steps` are empty and `declaration.source` is `none`. Every other result has `dirty`,
+`steps` are empty, `declaration.source` is `none` and `declaration.digest` is null. Every other result has `dirty`,
 `changed_count` and `scope`. `steps` is empty for `no_changes` and `no_steps`.
 
 A dry run has `dry_run: true`, the would-be `result` and `reason` when it would be

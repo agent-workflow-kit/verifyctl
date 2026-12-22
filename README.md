@@ -278,9 +278,14 @@ verifyctl last --tier full --json
 ```
 
 Exit 10 means there is none: run `full`. Otherwise skip the run only if its `commit` equals
-`git rev-parse HEAD` and `git status --porcelain` prints nothing; otherwise run `full`. `last`
-does not look at the declaration: if the declaration was edited after that pass, run `full`
-instead of trusting it.
+`git rev-parse HEAD` and `git status --porcelain` prints nothing; otherwise run `full`.
+
+`last` in a working tree also compares the declaration: each record holds a digest of the effective
+declaration the run used (`declaration.digest`), and `last` skips passes recorded under another
+one, so a pass is never reported after the declaration (committed or user-config) was changed or
+removed, or when the repository is no longer enabled. Records from before this check have no
+digest and are never reported in a tree. With `--repo ID` there is no tree to compare:
+`declaration_checked` is false and it is the caller's job to trust or run again.
 
 **Reading the exit code.** Only 0 is a pass. Read `reason` as well as the code (`--json`).
 
@@ -340,7 +345,7 @@ values of `mask_env` variables) replaced by `[masked]`. A `mask_env` value short
 characters is not masked. Masking is a safeguard, not a guarantee; the Masking section of
 [`docs/interface.md`](docs/interface.md#masking) lists the known gaps.
 `verifyctl prune` removes runs older than `retention`, always keeping the newest clean pass of each
-repo and tier, and a `run` prunes its own repo's expired runs when it finishes.
+repo, tier and declaration, and a `run` prunes its own repo's expired runs when it finishes.
 
 ## Safety stance
 

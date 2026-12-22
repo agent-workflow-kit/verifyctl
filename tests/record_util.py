@@ -11,6 +11,7 @@ from verifyctl import records
 REPO = "github.com/example/shop"
 NOW = datetime(2026, 12, 21, 14, 0, 0, tzinfo=UTC)
 SHA = "0123456789012345678901234567890123456789"
+DIGEST = "sha256:" + "ab" * 32
 
 
 def stamp(when: datetime) -> str:
@@ -40,7 +41,7 @@ def result(run_id: str = "20261221T140000Z-aaaaaa", **over: Any) -> dict[str, An
         },
         "packages": [],
         "missing": [],
-        "declaration": {"source": "committed", "differs_from_base": False},
+        "declaration": {"source": "committed", "differs_from_base": False, "digest": DIGEST},
         "started": "2026-12-21T14:00:00Z",
         "finished": "2026-12-21T14:00:09Z",
         "duration_s": 9.0,

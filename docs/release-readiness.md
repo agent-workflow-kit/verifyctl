@@ -1,4 +1,4 @@
-# verifyctl: release readiness (0.x)
+# verifyctl: release readiness (0.x, and the 1.0 release)
 
 The record for issue #20. Platform: Linux 5.15 (x86_64), git 2.34.1, Python 3.12 and 3.13. Every
 probe ran the real command line (`verifyctl --json ...`) in scratch repositories under a scratch
@@ -147,5 +147,5 @@ in a test file of this change.
   discrepancies; the gaps found were settled in #48, #49 and #50, G4 is parked on #23).
 - #18 (macOS and WSL results in [`live-checklist.md`](live-checklist.md)) is **not done**; 1.0 is
   released without it by the maintainer's decision. Those platforms are unverified.
-- The release: a `feat!` commit and `major_on_zero = true`, both in the 1.0 pull request.
+- The release: the squash commit `feat!: freeze the interface as 1.0` with `major_on_zero = true`.
 - awkit-docs#107: the interface registry for the frozen interface, after the release.

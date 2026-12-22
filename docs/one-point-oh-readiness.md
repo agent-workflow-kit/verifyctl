@@ -129,23 +129,25 @@ repo and tier pairs; the script asserts some removed and exactly 3 kept); `last 
 
 ## Interface gaps found
 
-The first criterion is **provisionally met**: no call of the exercise needed a code or schema
-change. Reading the interface as a caller and reproducing edge cases afterwards found the gaps
-below. None is fixed here: each would add a field or change behaviour that the schemas and other
-tools rely on, so each is an **open decision for the maintainer before the 1.0 freeze**. The
+The first criterion was **provisionally met** when this record was written: no call of the
+exercise needed a code or schema change. Reading the interface as a caller and reproducing edge
+cases afterwards found the gaps below. None was fixed in the exercise itself: each would add a
+field or change behaviour that the schemas and other tools rely on, so each was an **open decision
+for the maintainer before the 1.0 freeze**. The Status column gives the outcome (details under
+each gap); with it the criterion is met and the maintainer froze the interface. The
 README gained clarifications of existing behaviour for G1 (advice), G2, G3, G5 and G8; they change
 no behaviour.
 
-| # | Gap | Severity |
-|---|---|---|
-| G1 | `last` does not notice a change of the declaration | high |
-| G2 | `busy` and `stale_step` carry no structured run id or session | medium |
-| G3 | exit 12 is also the `interrupted` error envelope, which the README did not describe | medium |
-| G4 | no command reads a record or log by run id | medium |
-| G5 | `step_failed` covers fail, timeout, error and could-not-stop | low |
-| G6 | the no-result outcomes differ per command | low |
-| G7 | schemas forbid extra properties, with no stated additive-change policy | medium |
-| G8 | no machine-readable total of the step timeouts | low |
+| # | Gap | Severity | Status at 1.0 |
+|---|---|---|---|
+| G1 | `last` does not notice a change of the declaration | high | resolved in #48 |
+| G2 | `busy` and `stale_step` carry no structured run id or session | medium | resolved in #50 |
+| G3 | exit 12 is also the `interrupted` error envelope, which the README did not describe | medium | documented only |
+| G4 | no command reads a record or log by run id | medium | deferred to #23 |
+| G5 | `step_failed` covers fail, timeout, error and could-not-stop | low | resolved in #50 |
+| G6 | the no-result outcomes differ per command | low | resolved in #50 (decided not to align) |
+| G7 | schemas forbid extra properties, with no stated additive-change policy | medium | resolved in #49 |
+| G8 | no machine-readable total of the step timeouts | low | resolved in #50 |
 
 **G1.** Reproduced on v0.12.4: record a clean pass, then change the `full` step of the user
 config declaration to `exit 1`, or remove the declaration. `last --tier full` still exits 0 with
@@ -186,6 +188,9 @@ result. All are documented; a caller must handle each form.
 
 **G7.** The schemas have `additionalProperties: false` and no policy says whether a 1.x release
 may add fields. Any new field would break a strict caller. A policy is needed before the freeze.
+
+*Resolved in #49:* the schema evolution policy in interface.md (Schema evolution), with a
+`schema_version` in the error envelope.
 
 **G8.** "Set the caller timeout above the step timeouts" is not a number the caller can read: the
 bound is the sum of the step timeouts, plus the lock wait, plus `kill_grace` per stopped step. The

@@ -19,7 +19,7 @@ The order of work and the versions it leads to. Behaviour is specified in
 | 1: Declarations | #7, #8 | loading, repo id and opt-in; `validate`, `show-declaration` | in order |
 | 2: Execution | #9, #10, #11, #12, #13 | selection, step runner, logs, records, `run` | #9 and #10 in parallel; #11 then #12; #13 last |
 | 3: Coordination | #14, #15 | tree lock, `last` | in parallel |
-| 4: Release readiness | #16, #17, #18, #19, #20 | security pass, live tests, platform checks, README, first usable release | #16, #17 and #19 in parallel; #18 after #17; #20 last |
+| 4: Release readiness | #16, #17, #18, #19, #20 | security pass, live tests, platform checks (#18 open, waived for 1.0), README, first usable release | #16, #17 and #19 in parallel; #18 after #17; #20 last |
 | 1.0 | #21 | frozen interface | released with the interface frozen (see Status) |
 
 The release on #20 also waits for awkit-docs issue #110, which brings the shared rules in line
@@ -42,7 +42,8 @@ the schemas of the version it runs. Every `--json` document and `record.json` ca
 
 ## Status
 
-Stages 0 to 4 are done and released on 0.x (v0.12.4 at the time of writing): `run`, `validate`,
+Stages 0 to 4 are done and released on 0.x, except the human gate of #18 (macOS and WSL checks), which
+is still open: `run`, `validate`,
 `show-declaration`, `last`, `prune`, the tree lock, the security pass (#16), the live tests of #17
 (run on Linux; its human gate, macOS and WSL, is #18) and the README (#19). Interface, schemas and behaviour were checked
 against each other ([`release-readiness.md`](release-readiness.md)).
@@ -50,9 +51,10 @@ against each other ([`release-readiness.md`](release-readiness.md)).
 The first acceptance criterion of #21, "a caller has used it end to end without interface
 changes", was exercised by an example caller that uses only the public interface:
 [`one-point-oh-readiness.md`](one-point-oh-readiness.md) and
-[`examples/caller/`](../examples/caller/). Result: provisionally met. No call needed a change, but
-no real tool caller exists, and the record lists eight interface gaps (G1 to G8) that stay open
-until the maintainer decides on them. #48 (G1), #49 (G7) and #50 (G2, G5, G6, G8) have since settled six of them (G3 was only documented, G4 stays deferred).
+[`examples/caller/`](../examples/caller/). Result: met. No call needed a change,
+and the record listed eight interface gaps (G1 to G8). #48 (G1), #49 (G7) and #50 (G2, G5, G6, G8)
+settled six of them, G3 was only documented, and G4 is deferred to #23. No real tool caller exists
+(the caller is a stand-in), and the maintainer froze the interface at 1.0 on that evidence.
 
 The interface is **frozen at 1.0 (status stable)**. What was and was not verified:
 
@@ -64,8 +66,8 @@ The interface is **frozen at 1.0 (status stable)**. What was and was not verifie
   platform fix that changes no interface is a 1.x `fix`.
 - 1.x ideas that are not part of the freeze are collected in #23 (among them a read of a record or
   log by run id, G4).
-- The 1.0 release is this pull request: a `feat!` title with `major_on_zero = true`. The rule in
-  `CLAUDE.md` now states the post-1.0 policy.
+- The 1.0 release is the squash commit `feat!: freeze the interface as 1.0`, with
+  `major_on_zero = true`. The rule in `CLAUDE.md` states the post-1.0 policy.
 - Still to do after the release: awkit-docs#107, the interface registry row for the frozen
   interface.
 

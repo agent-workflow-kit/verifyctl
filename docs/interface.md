@@ -1007,9 +1007,9 @@ changes in between.
 
 ## Schema evolution
 
-The policy for changes to everything a caller reads, from 1.0 on (in force since 1.0.0). It follows the design guide
-(section 13: semver, a breaking change after 1.0 is a `!` commit and a registry update) and adds
-what that section leaves open. Before 1.0 any of this could change; since 1.0 a breaking change is a `!` commit.
+The policy for changes to everything a caller reads, in force since 1.0.0. It follows the design
+guide (section 13: semver, a breaking change after 1.0 is a `!` commit and a registry update) and
+adds what that section leaves open. Before 1.0 any of this could change.
 
 **Versions.** A JSON document of the interface carries its own `schema_version` (an integer,
 `1` today) as the first key: every `--json` result and error envelope, and `record.json`. It

@@ -21,7 +21,7 @@ lock), `validate`, `show-declaration`, `last` and `prune`.
   detected, and the check reads `/proc`, so it is Linux only. On macOS it is not implemented yet (an
   entry is always discarded; tracked in #18).
 - **Platforms.** Linux is tested. macOS and WSL have not been checked yet (#18).
-- Hooks, audit log and TUI: not part of 1.0 (ideas for 1.x are collected in #23).
+- Hooks: not part of 1.0 (ideas for 1.x are collected in #23).
 
 ## Install
 

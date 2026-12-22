@@ -150,7 +150,7 @@
       ]
     },
     "time_bound": {
-      "description": "The most a real run of this plan can take, in seconds, before the caller's own time limit needs to apply (interface.md, Time bound). It does not cover the git calls that find the tree and its changes.",
+      "description": "The most a real run of this plan can take, in seconds, before the caller's own time limit needs to apply (interface.md, Time bound). It does not cover the git calls that find the tree and its changes, the overshoot of polling or the writing of the record.",
       "type": "object",
       "additionalProperties": false,
       "required": [
@@ -166,7 +166,7 @@
           "minimum": 0
         },
         "stop_s": {
-          "description": "Per step, kill_grace plus 5 s: the time to stop its processes and read its output.",
+          "description": "Per step, kill_grace plus 7 s: SIGTERM and its grace, 5 s for the output to close and, once more, up to 2 s to release a group that cannot be killed.",
           "type": "number",
           "minimum": 0
         },

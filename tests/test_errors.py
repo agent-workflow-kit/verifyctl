@@ -73,3 +73,29 @@ def test_the_schema_rejects_details_on_other_errors() -> None:
     document = VerifyctlError(ErrorCode.USAGE, "m").envelope()
     document["error"]["details"] = {"holder": {"run_id": None, "session_id": None, "alive": True}}
     assert schema_util.errors("cli/error", document)
+
+
+def _stale(holder: dict[str, object]) -> dict[str, object]:
+    document = VerifyctlError(ErrorCode.REFUSED, "held", RefusalReason.STALE_STEP).envelope()
+    document["error"]["details"] = {"holder": holder}
+    return document
+
+
+def test_the_schema_accepts_a_stale_step_with_its_run_and_session() -> None:
+    holder = {"run_id": "20261221T140000Z-k3m7qa", "session_id": 4242, "alive": True}
+    assert not schema_util.errors("cli/error", _stale(holder))
+
+
+@pytest.mark.parametrize(
+    "holder",
+    [
+        {"run_id": None, "session_id": 4242, "alive": True},
+        {"run_id": "20261221T140000Z-k3m7qa", "session_id": None, "alive": True},
+        {"run_id": None, "session_id": None, "alive": True},
+        {"run_id": "20261221T140000Z-k3m7qa", "session_id": 4_194_305, "alive": True},
+    ],
+)
+def test_the_schema_rejects_a_stale_step_without_run_or_session(
+    holder: dict[str, object],
+) -> None:
+    assert schema_util.errors("cli/error", _stale(holder))

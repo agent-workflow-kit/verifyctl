@@ -46,6 +46,9 @@ def tree_key(tree_root: str) -> str:
     return hashlib.sha256(text.encode("utf-8", "surrogateescape")).hexdigest()[:16]
 
 
+MAX_SESSION_ID = 2**22  # the largest process id Linux allows (pid_max); schema: holder.session_id
+
+
 @dataclass(frozen=True)
 class Entry:
     """The step a run recorded in the lock file."""
@@ -87,7 +90,7 @@ class Entry:
             isinstance(run_id, str)
             and re.fullmatch(RUN_ID_PATTERN, run_id) is not None
             and type(session) is int
-            and session > 1
+            and 1 < session <= MAX_SESSION_ID
             and (started is None or (type(started) is int and started >= 0))
             and (boot is None or (isinstance(boot, str) and len(boot) <= 64))
         )
@@ -152,7 +155,11 @@ def _interrupted() -> VerifyctlError:
 def _holder(entry: Entry | None) -> dict[str, Any]:
     """The ``details`` of a refusal (interface.md, Errors). Only a holder that is there gets
     one, so ``alive`` is always true: it is for callers that read every refusal alike. Run and
-    session are null while the holder has no step running (the lock file then holds no entry)."""
+    session are null while the holder has no step running (the lock file then holds no entry), and
+    also for an entry whose step is not verifiably there: it can be left by a dead earlier run
+    in the window between the holder's flock and its truncate."""
+    if entry is not None and not entry.verifiably_alive():
+        entry = None
     return {
         "holder": {
             "run_id": None if entry is None else entry.run_id,

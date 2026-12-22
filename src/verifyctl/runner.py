@@ -37,7 +37,7 @@ _GROUP_CHECK = 0.05  # asking whether the session still runs reads all of /proc
 _AFTER_EOF = 0.005
 _CHUNK = 64 * 1024
 DRAIN_S = 5.0  # for the output to close, on top of kill_grace (interface.md, Output after exit)
-_KILL_WAIT = 2.0  # for processes to go after SIGKILL
+KILL_WAIT = 2.0  # for processes to go after SIGKILL; also the most that releasing can wait again
 _LAST_READ = 0.2  # for output still in the pipe after a second signal
 _STUCK = "processes of the step could not be stopped"
 
@@ -295,7 +295,9 @@ class StepRunner:
         exit_code = code if code is not None and code >= 0 else None
         signum = -code if code is not None and code < 0 else None
         # Without /proc it cannot be told whether something is left (#18).
-        error = None if gone or child.blind else _STUCK
+        # A first process that did not exit (and is not a lost status) is known to be left.
+        known_exit = code is not None or child.lost
+        error = None if gone or (child.blind and known_exit) else _STUCK
         left = error is not None
         if ended is None:
             if child.lost:
@@ -380,7 +382,7 @@ class StepRunner:
             self._wait_for_group(child, output, self._kill_grace, until_signals=2)
         # Also when nothing was seen: a fork can slip past a look at /proc.
         child.signal_group(signal.SIGKILL)
-        self._wait_for_group(child, output, _KILL_WAIT, resend=signal.SIGKILL)
+        self._wait_for_group(child, output, KILL_WAIT, resend=signal.SIGKILL)
 
     def _drain(self, output: _Output, deadline: float) -> None:
         """Read until the pipe closes; something outside the session may hold it open."""
@@ -401,7 +403,7 @@ class StepRunner:
         Runs on every way out. A first process that survives SIGKILL is not waited for.
         """
         child.signal_group(signal.SIGKILL)
-        deadline = self._clock.monotonic() + _KILL_WAIT
+        deadline = self._clock.monotonic() + KILL_WAIT
         while (not child.wait_exited(0) or child.group_alive()) and (
             self._clock.monotonic() < deadline
         ):

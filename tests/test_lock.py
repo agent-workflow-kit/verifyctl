@@ -487,3 +487,23 @@ def test_busy_ignores_an_entry_that_is_not_one(state: str, tree: str) -> None:
         lock_path(state, tree).write_bytes(b'{"run_id": "../../x"}')
         error = refused(state, tree)
     assert error.details == {"holder": {"run_id": None, "session_id": None, "alive": True}}
+
+
+def test_busy_does_not_name_a_run_whose_step_is_not_verifiably_there(state: str, tree: str) -> None:
+    """The entry of a dead earlier run can still be in the file between the holder's flock and
+    its truncate: it is not the holder's, so it is not reported."""
+    dead = lock.Entry("20261221T140000Z-abcdef", 4_000_000, 1, "no-such-boot")
+    with lock.acquire(state, tree, 0, NEVER):
+        lock_path(state, tree).write_bytes(dead.to_json())
+        error = refused(state, tree)
+    assert error.reason is RefusalReason.BUSY
+    assert error.details == {"holder": {"run_id": None, "session_id": None, "alive": True}}
+
+
+def test_a_session_id_beyond_the_range_of_process_ids_is_not_an_entry() -> None:
+    def entry(session: int) -> bytes:
+        return lock.Entry("20261221T140000Z-abcdef", session, 1, None).to_json()
+
+    assert lock.Entry.parse(entry(4_194_304)) is not None
+    assert lock.Entry.parse(entry(4_194_305)) is None
+    assert lock.Entry.parse(entry(10**30)) is None

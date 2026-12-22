@@ -384,6 +384,20 @@ def test_a_step_that_cannot_be_stopped_is_not_a_pass(
     assert sent[0] == signal.SIGTERM and sent[1:].count(signal.SIGKILL) == len(sent) - 1 > 10
 
 
+def test_a_blind_first_process_that_survives_sigkill_is_not_stopped(
+    tree: Path, interrupts: Interrupts
+) -> None:
+    """Without /proc the leftovers cannot be seen, but a first process that did not exit is
+    known not to be stopped (D34: cause is never null on an error)."""
+    scripted = FakeResult(running=True, unkillable=True, blind=True)
+    gateway = FakeGateway(lambda spec: scripted)
+    runner = StepRunner(gateway, SystemClock(), interrupts, env=dict(os.environ), kill_grace=0.05)
+    result = runner.run(step(py("pass"), timeout=0.05), context(tree))
+    assert result.status is StepStatus.TIMEOUT
+    assert result.left_behind
+    assert result.cause is StepCause.NOT_STOPPED
+
+
 def test_leftovers_that_end_on_sigterm_leave_a_pass(tree: Path, interrupts: Interrupts) -> None:
     scripted = FakeResult(leftovers=True, stopped_by=(signal.SIGTERM,))
     result, events, sent = run_fake(interrupts, tree, scripted)

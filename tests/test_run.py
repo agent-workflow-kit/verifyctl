@@ -453,6 +453,7 @@ def test_a_step_dir_replaced_by_an_earlier_step_is_an_error_not_a_pass(
     assert statuses(document) == ["pass", "error"]
     assert not (repo / ".git" / "marker.txt").exists()
     assert document["steps"][1]["log"] is None
+    assert document["steps"][1]["cause"] == "not_started"  # D34: an error always has a cause
 
 
 def test_the_output_of_a_step_is_masked_also_when_its_variable_is_dropped(
@@ -754,16 +755,17 @@ def test_a_dry_run_gives_the_bound_on_the_time_a_run_can_take(
     repo = project(tmp_path, monkeypatch, TWO_STEPS, kill_grace="4s", lock_wait="20s")
     touch(repo)
     document, _ = verify(capsys, "run", "--tier", "lite", "--dry-run")
-    # Per step: its timeout, then the grace of SIGTERM and 5 s for the output to close.
+    # Per step: its timeout, then the grace of SIGTERM, 5 s for the output to close and the 2 s
+    # that releasing an unkillable group can still wait.
     assert document["time_bound"] == {
         "steps_s": 120,
-        "stop_s": 2 * (4 + 5),
+        "stop_s": 2 * (4 + 5 + 2),
         "lock_wait_s": 20,
-        "total_s": 120 + 18 + 20,
+        "total_s": 120 + 22 + 20,
     }
     document, _ = verify(capsys, "run", "--tier", "lite", "--dry-run", "--wait", "0")
     assert document["time_bound"]["lock_wait_s"] == 0
-    assert document["time_bound"]["total_s"] == 138
+    assert document["time_bound"]["total_s"] == 142
 
 
 def test_the_time_bound_of_a_run_that_has_no_step_is_the_lock_wait(

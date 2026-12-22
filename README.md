@@ -328,7 +328,7 @@ SIGTERM while waiting for the lock). `message` is free text: show it, do not par
 
 **Timeouts and stopping.** Set the caller's timeout above the most a run can take. Ask for it
 with the same flags and `--dry-run`: `time_bound.total_s` is the sum of the timeouts of the steps
-that would run (`steps_s`), `kill_grace` plus 5 seconds for each of them (`stop_s`) and the lock wait
+that would run (`steps_s`), `kill_grace` plus 7 seconds for each of them (`stop_s`) and the lock wait
 in force (`lock_wait_s`), in seconds. It leaves out the git calls that find the changes (add a
 margin). Stop `verifyctl` with SIGTERM,
 never SIGKILL: it then stops the running step and records `interrupted` (exit 12), once the first

@@ -748,7 +748,7 @@ who holds the tree (nothing else has `details`):
 `holder.run_id` is the run that holds the lock or left the step, `session_id` the session (and
 process group) id of its step, `alive` is always true: a holder is reported only when it is
 there. With `busy`, `run_id` and `session_id` are null while the holder has no step running (it is
-still starting, or between two steps); a caller then waits and tries again. With `stale_step` both
+still starting, or between two steps) or the step in the lock file is not verifiably there; a caller then waits and tries again. With `stale_step` both
 are set, and the caller stops that process group (`kill -TERM -- -<session_id>`) or waits for it.
 The values are made by `verifyctl`, never text from the repository. The run id is that of the
 holder's record in `runs/` if it got that far.
@@ -788,7 +788,8 @@ invalid declaration runs nothing and writes no record.
   same way, also in a process group made inside the step (as `timeout` and `set -m` do). A step
   cannot leave a background process behind through `verifyctl`.
 - **Not stopped:** if a process of the step is still there after SIGKILL, or the step's first
-  process was reaped by something else, a step that would be `pass` is `error`; `fail`, `timeout`
+  process was reaped by something else or did not exit after SIGKILL (also where `/proc` is not
+  available), a step that would be `pass` is `error`; `fail`, `timeout`
   and `interrupted` stay as they are. Its `cause` is `not_stopped`.
 - **Output after exit:** `verifyctl` waits at most `kill_grace` plus 5 seconds for the pipe to
   close, then stops reading.
@@ -987,16 +988,17 @@ version has no `cause`.
 A dry run says how long the real run can take, so that a caller can set its own time limit:
 
 ```json
-"time_bound": {"steps_s": 600, "stop_s": 45, "lock_wait_s": 60, "total_s": 705}
+"time_bound": {"steps_s": 600, "stop_s": 51, "lock_wait_s": 60, "total_s": 711}
 ```
 
 All are seconds. `steps_s` is the sum of the timeouts of the steps that would run, `stop_s` is
-`kill_grace` plus 5 seconds for each of them (SIGTERM, the grace, then SIGKILL and the wait for the
-output to close: Step execution), `lock_wait_s` the wait in force (`--wait` or `lock_wait`; 0 when
+`kill_grace` plus 7 seconds for each of them (SIGTERM and the grace, 5 seconds for the output to
+close and, once more, up to 2 seconds to release a group that cannot be killed: Step execution), `lock_wait_s` the wait in force (`--wait` or `lock_wait`; 0 when
 nothing is declared, because that run takes no lock) and `total_s` their sum. It is the worst
 case, every step running to its timeout, and holds for a run that is not interrupted. It does not
 include the git calls that find the working tree and its changes, which are each limited to 60
-or 300 seconds and usually take well under a second: the caller adds a margin. The same plan
+or 300 seconds and usually take well under a second, nor the overshoot of polling and the writing
+of the record (milliseconds): the caller adds a margin. The same plan
 (same tree, same flags) gives the same bound; the real run's selection can differ if the tree
 changes in between.
 

@@ -354,7 +354,8 @@ downloaded content, another person's branch, unreviewed generated files. `verify
 and trusts you to say. Do not run it on a tainted tree unless every step runs inside a step
 wrapper you trust to confine it (`step_wrapper` in your user config, never in the repository);
 see [`docs/interface.md`](docs/interface.md#tainted-trees-and-the-step-wrapper) (planned, #58).
-Also keep the declaration out of the tree's reach (a user-config declaration, or
+The worker session itself must not be able to write your config, the state directory or the
+wrapper, or it chooses what runs. Also keep the declaration out of the tree's reach (a user-config declaration, or
 `declaration_policy: base_only`, #57).
 
 **Calling from a hook (planned, #55 to #60, #64).** A caller that stops a worker on a failed check

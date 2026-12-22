@@ -71,12 +71,17 @@ What follows from it:
 
 1. Without a step wrapper, do not run `verifyctl run` on a tainted tree.
 2. With a [step wrapper](#step-wrapper) that the user trusts to confine the step (no network, no
-   access to credentials, home or the state directory, writes only in the tree), a check on a
-   tainted tree is acceptable. `--tree` on a worker's tree is then acceptable too.
-3. Keep the declaration out of the tree's reach as well: use a
+   access to credentials, home, config or the state directory; write access only to the tree; the
+   changed-file list read-only), a check on a tainted tree is acceptable, and so is `--tree` on a
+   worker's tree.
+3. The confinement must cover the **session that wrote the tree**, not only the steps: if the
+   worker can write the user config, the state directory (records, counters) or the wrapper
+   itself, it chooses what runs and what is believed. A caller that cannot guarantee that does
+   not run `verifyctl` on that tree at all.
+4. Keep the declaration out of the tree's reach as well: use a
    [user-config declaration](#user-config-declaration), or [`declaration_policy:
-   base_only`](#declaration-policy) with a base the tainted session did not write.
-4. Treat everything `verifyctl` prints from such a run as untrusted text; use the
+   base_only`](#declaration-policy) with a `--base` the tainted session could not write.
+5. Treat everything `verifyctl` prints from such a run as untrusted text; use the
    [failure summary](#failure-summary) to show it to a model.
 
 What a wrapper does not protect, and what stays true with one set: `verifyctl` is not a sandbox
@@ -98,6 +103,21 @@ entry must be an absolute path (no `PATH` lookup: a wrapper found through `PATH`
 the tree planted), no entry holds NUL, and the list is not empty. Absent means no wrapper (the
 default, and what 1.0 does).
 
+What the wrapper must do, as a condition of the guarantees below:
+
+- **End its own option parsing.** The step's argv follows the wrapper's, so the wrapper's last
+  entry must be what ends its options (usually `--`), as in `[/usr/local/bin/confine,
+  --no-network, --]`. To make that sufficient, a declaration that has a wrapper applied is
+  `invalid_declaration` when a step's `run[0]` starts with `-` (checked when the declaration is
+  loaded, for every step). This affects only setups that set the new key.
+- **Not read configuration from its working directory.** The wrapper is started with the step's
+  `dir` as its working directory, which is inside the tree and so may be tainted; a wrapper that
+  reads a config file, profile or plugin from the working directory lets the tree configure its
+  own confinement.
+- **Pass on the exit status** of the command, and pass on SIGTERM or die with it; run the
+  command as an ordinary child, or as the init of a PID namespace; not move it to another
+  session (see below).
+
 How the wrapper composes with the rest of [Step execution](#step-execution):
 
 - **Argv.** The process started is `step_wrapper + run`. The step's `run[0]` is looked up by the
@@ -107,15 +127,15 @@ How the wrapper composes with the rest of [Step execution](#step-execution):
   a wrapper or a `dir` that `verifyctl` itself could not start).
 - **`dir` and environment.** The wrapper is started with the step's `dir` as its working
   directory, with the [step environment](#step-environment) (`VERIFYCTL_*` variables and
-  `drop_env` as without a wrapper). `VERIFYCTL_CHANGED_FILES` and `VERIFYCTL_TREE` name paths
-  that the wrapper must make visible, or the step cannot read them. The `dir` checks are
-  unchanged.
+  `drop_env` as without a wrapper). `VERIFYCTL_TREE` and `VERIFYCTL_CHANGED_FILES` name paths
+  that the wrapper must make visible, the tree writable as the user decides and the changed-file
+  list file read-only (it lies in the private state directory, which is otherwise not exposed), or
+  the step cannot read them. The `dir` checks are unchanged.
 - **Timeout and stop.** The wrapper is the step's first process, in the step's own session and
   process group, so timeout, signals, leftover stopping, the `PR_SET_PDEATHSIG` request and the
   [stale-step check](#locking) apply to it exactly as to an unwrapped step. `verifyctl` still
   signals only process groups of the session it created, by id, never by name. The step's exit
-  status is the wrapper's: a wrapper must pass on the status of the command, and must pass on
-  SIGTERM or die with it.
+  status is the wrapper's.
 - **What weakens the stop guarantees.** A wrapper that moves the command to a session of its own
   (`setsid`, a daemonizing helper) takes it out of the step's session: it is not stopped at a
   timeout and the stale-step check cannot see it, the limit of Step execution ("only a process
@@ -320,8 +340,9 @@ For a committed file, the result's `declaration.differs_from_base` is true when 
 the working tree is not equal to the parsed file at the [merge base](#changed-files), including
 when the base has no file or an unreadable one. The base file is read with `ls-tree` and
 `cat-file blob` under the same 256 KiB limit; a symlink or other non-blob entry is unreadable.
-It is a report, not a failure. With the default base, a committed change to the declaration
-shows `false`. It is `null` for a user-config declaration, when there is no base commit and
+It is a report, not a failure. (Under [`declaration_policy: base_only`](#declaration-policy)
+the comparison is with the file at the `--base` commit.) With the default base, a committed
+change to the declaration shows `false`. It is `null` for a user-config declaration, when there is no base commit and
 when nothing is declared.
 
 ### Declaration policy
@@ -333,31 +354,43 @@ when nothing is declared.
 does) or `base_only`. It applies to a **committed** declaration; a user-config declaration is
 used unchanged under either value.
 
-With `base_only`, of an enabled repository whose `--base` resolves, `run` reads the committed
-file from the [merge base](#changed-files) (the same `ls-tree` and `cat-file blob` path, limits
-and strict loading as for `differs_from_base`) instead of from the working tree. The working
-tree's own file is not parsed and cannot change what runs. In detail:
+With `base_only`, of an enabled repository, `run` reads the committed file from **the commit
+that `--base` resolves to** (the default `HEAD`), not from the working tree and not from the
+merge base, with the same `ls-tree` and `cat-file blob` path, limits and strict loading as for
+`differs_from_base`. The caller's `--base` is the trusted anchor: a session that can run `git`
+in the tree can move `HEAD` and the merge base (`git reset --soft`), but not the commit the
+caller names. The [merge base](#changed-files) is still what the changed-file list is measured
+from. In detail:
 
-- **Same outcomes, no new reason.** A file absent at the merge base, unreadable there (a symlink
-  or other non-blob, over 256 KiB) or a repository with no commit gives `no_declaration` (exit
-  10), also when the working tree has a file. A file present at the base but invalid is
+- **Load order.** The policy needs git before anything runs: for an enabled repository `run`
+  resolves `--base` and reads the entry at that commit **before the lock**, so a `bad_base`
+  (exit 2) can come before `no_declaration`. A file present at the base commit is the
+  declaration, whether or not the working tree has one; a file absent there, unreadable there (a
+  symlink or other non-blob, over 256 KiB) or a repository with no commit gives `no_declaration`
+  (exit 10), also when the working tree has a file. A file at the base that is invalid is
   `invalid_declaration` (exit 2). A repository that is not enabled is `not_enabled` as before,
-  decided before any git call as now. No `reason`, `source` or exit code is new.
-- **`source` stays `committed`.** The result says which file ran with the optional
-  `declaration.read_from`: `base` under this policy, `working_tree` otherwise, null for a
-  user-config declaration or no declaration. The digest is that of the base file, so it differs
-  from the digest of a run that read an edited working-tree file.
-- **A changed declaration is reported, not refused.** `declaration.differs_from_base` keeps its
-  meaning (working-tree file against the base file), so it is true when the working tree's file
-  was edited after the base, and that edit is not run. A caller that wants an edit to count as a
-  failure checks `differs_from_base` itself; refusing it with a new reason would be breaking
-  (a new refusal `reason`), and is not done. A caller with a `fail`-class need uses a user-config
-  declaration.
+  decided before any git call. No `reason`, `source` or exit code is new.
+- **The working-tree file** is parsed only for the comparison of `differs_from_base`, with the
+  same limits; any failure to read or parse it makes `differs_from_base` true, never
+  `invalid_declaration`.
+- **`source` stays `committed`.** The result says which file ran with `declaration.read_from`:
+  `base` under this policy, `working_tree` otherwise, null for a user-config declaration or no
+  declaration. The digest is that of the base file.
+- **A changed declaration is reported, not refused.** Under this policy `differs_from_base`
+  compares the working-tree file with the file at the `--base` commit, so it is true when the
+  working tree's file was edited, and that edit is not run. A caller that wants an edit to count
+  as a failure checks `differs_from_base` itself; refusing it with a new reason would be
+  breaking (a new refusal `reason`), and is not done.
+- **The caller pins the digest.** Reading the base is only as trustworthy as the `--base` the
+  caller passes. A caller keeps the `declaration.digest` it expects (from a run it trusts, or
+  from the user config) and compares it with the digest of the result, of `decide`'s
+  `declaration_digest` and of any pass it relies on.
 - **Selection** is unchanged: a changed root `.verifyctl.yaml` still selects every package.
 - **`last`, `validate` and `show-declaration`** load the declaration as `run` does with the
-  default base (`HEAD`), so under `base_only` they read the committed file at `HEAD`. A pass that
-  `run` recorded with an older `--base` over a different declaration is then not found by
-  `last`: the safe direction.
+  default base (`HEAD`), so under `base_only` they read the committed file at `HEAD`. `last` does
+  **not** carry the policy's protection: a pass found by `last` is a pass of the declaration at
+  `HEAD`, which a tainted session can have changed. A caller that needs the protection compares
+  the `declaration.digest` of the pass with the digest of its own `--base` run.
 - **What it does not cover.** Only the declaration. A script a step calls, a `Makefile`, test
   files and everything else in the working tree still come from the working tree and can be
   changed by whoever wrote it. It is no sandbox; use a [step wrapper](#step-wrapper) and a base
@@ -439,19 +472,20 @@ the bounded form.
   instructions.`. `steps` lists, in run order and at most 10, each such step with `package`,
   `name`, `status`, `cause`, `exit_code`, `signal` and `tail`; nothing else of the step (not the
   argv, not the log path) and no other file content. `omitted_steps` counts the failed steps not
-  listed; `bytes` is the total of all `tail` values.
-- **Bound.** `BYTES` is a whole number from 64 to 8192 (else a usage error; `decide` defaults to
-  1500 and `run` has no default, as the flag is opt-in) and bounds the **total UTF-8 bytes of all
-  `tail` values**. The budget is shared equally among the listed steps, the remainder going to
-  the last. The size of the document beyond that is the fixed header, the other fields and JSON
-  escaping, so the caller bounds the model-facing text by `bytes` plus the header.
-- **Cleaning.** A tail is the end of the step's stored log, read without following links, cut
-  at a line start where possible and at a character boundary otherwise (as for a log), then
-  cleaned and masked again with the same functions as a log (escape sequences and control
-  characters removed, invisible characters and bad bytes made `U+FFFD`, [secrets masked](#masking)
-  with the `mask_env` of the current config), so a log changed on disk cannot bring raw text in.
-  A step that has no log (`log` null) has an empty `tail`. The earlier-output line of a truncated
-  log is not part of a tail.
+  listed; `bytes` is the total of all `tail` values, **measured on the final text**.
+- **Bound and order of work.** `BYTES` is a whole number from 64 to 8192 (else a usage error;
+  `decide` defaults to 1500 and `run` has no default, as the flag is opt-in). The share of each
+  listed step is `BYTES` divided by the number of listed steps, rounded down; a share that a step
+  does not use is **not** given to another. For each step: take the last share plus 64 KiB of the
+  step's text, clean it and mask it ([Step logs](#step-logs), steps 2 and 3, with the
+  `mask_env` of the current config), and only then cut the result to the share, at a line start
+  where possible and at a character boundary otherwise. So a secret cut by the window is masked
+  before it is cut, and the cut can only shorten a masked text. The sum of the `tail` bytes is at
+  most `BYTES`; the header, field names and JSON escaping are fixed overhead on top.
+- **Source.** `run --summary` and `decide` use the cleaned and masked text the run has just
+  produced for the step's log, in memory, and do not read the log back from disk. (`show-run
+  --log` reads the stored file, and re-cleans it.) A step that has no log (`log` null) has an
+  empty `tail`. The earlier-output line of a truncated log is not part of a tail.
 - **Untrusted.** `tail`, `name` and `package` are marked `x-untrusted`. The summary is data: a
   caller puts it in a model prompt only as quoted data, after its own header.
 
@@ -461,24 +495,36 @@ the bounded form.
 > first interface was; the implementing pull request removes this note.
 
 `--deadline DURATION` (a [duration](#durations) above zero) gives the whole command a wall-clock
-limit, counted from the start of the process: waiting for the lock, change detection and the
-steps all count. When it expires the command behaves as if it had received SIGTERM at that
-moment ([Step execution](#step-execution), Signals): the running step is stopped, the remaining
-steps are `not_run`, the record and `--output` are written, and the result is printed. A second
-expiry does not exist, but a real SIGTERM, SIGINT or SIGHUP afterwards acts as a second signal.
+limit, counted on the monotonic clock of the [gateway](design.md#implementation-notes) from the
+moment the command line has been accepted: waiting for the lock, change detection and the steps
+all count. When it expires the command behaves as if it had received SIGTERM at that moment
+([Step execution](#step-execution), Signals): the running step is stopped, the remaining steps
+are `not_run`, the record and `--output` are written, and the result is printed. A real SIGTERM,
+SIGINT or SIGHUP afterwards acts as a second signal.
 
 - **After the first step started:** result `fail`, `reason` **`deadline`**, exit 12, the stopped
-  step has status `interrupted`. `deadline` is a new `reason` of `fail`, which the
-  [policy](#schema-evolution) lists as additive: a caller already treats every `fail` that is not
-  `step_failed` as not a pass. A signal keeps `reason` `interrupted`.
-- **Before the first step started** (still waiting for the lock, or detecting changes): no
-  record, exit 12 with the error envelope `code` `interrupted`, as for a signal at that point;
-  the message says the deadline was reached. No new `error.reason` or `code` is introduced.
-  A lock wait that ends because of the deadline is this case, not `busy`.
-- The stop takes up to `stop_s` of the [time bound](#time-bound) more, so a caller with a hard
-  limit `L` passes `--deadline` of at most `L - (kill_grace + 7 s) - margin`, with a margin for the
-  git calls and the record write. The deadline is a request to stop, not an upper bound on the
-  process time.
+  step has status `interrupted` (also when the deadline fell between two steps: the next step is
+  `not_run`, and the result is still `deadline`). `deadline` is a new `reason` of `fail`, which
+  the [policy](#schema-evolution) lists as additive: a caller already treats every `fail` that
+  is not `step_failed` as not a pass. A signal keeps `reason` `interrupted`. The deadline is
+  **not** checked once the last step has ended: that run is decided as without a deadline (a
+  pass stays a pass).
+- **Before the first step started** there are two states, and neither is new. (1) The record was
+  not written yet (waiting for the lock, detecting changes): no record, exit 12 with the error
+  envelope `code` `interrupted`, as for a signal at that point; the message names the deadline.
+  No new `error.reason` or `code` is introduced; a lock wait that ends because of the deadline is
+  this case, not `busy`. (2) The record was written and no step has started: it ends as `fail`
+  with every step `not_run`, `reason` `deadline` for a deadline (`interrupted` for a signal,
+  as today), its `run_id` printed, exit 12.
+- **Stop time.** After expiry the command still needs to stop the step and finish. The real
+  tail of the time is: for the running step, `kill_grace` plus up to 7 seconds
+  ([Time bound](#time-bound)), once, not per remaining step (they are `not_run`); then the
+  `changed_during_run` check (a `git status`), the record write, the end-of-run prune and, for
+  `--summary` and `decide`, building the summary and, for `decide`, the wait for the counter lock
+  (up to 5 seconds, or the time left of the deadline if shorter; twice with `--reset`). A
+  caller with a hard limit `L` passes a deadline of at most `L` minus `kill_grace`, 7 seconds
+  and a margin for those, each of which is bounded as stated and usually milliseconds. The
+  deadline is a request to stop, not an upper bound on the process time.
 - `--deadline` with `--dry-run` is a usage error. There is no config key.
 
 ### validate
@@ -562,12 +608,13 @@ the larger run id (the order `prune` uses). Schema:
 
 > **Planned, not yet implemented (issue #55).** Specified ahead of the code, as the
 > first interface was; the implementing pull request removes this note.
+> The `--deadline` flag and the `deadline` rows below arrive with #60.
 
 ```text
 verifyctl decide --tier lite|full [--base REF] [--scope auto|all|PACKAGE]...
                  [--wait DURATION] [--output FILE] [--deadline DURATION]
                  [--max-attempts N] [--partial allow|block] [--summary BYTES]
-                 [--no-count] [--reset]
+                 [--no-count | --reset]
 ```
 
 `decide` is for a caller that runs `verifyctl` from a **hook** and wants one machine-readable
@@ -576,92 +623,127 @@ counting attempts itself. It is not a gate or a policy: it holds no rule of its 
 mapping below, which is fixed. It is caller-neutral: its document names no harness, and the
 caller adapts it.
 
-It takes the same flags as `run` with the same meaning (`--tier`, `--base`, `--scope`,
-`--wait`, `--output`, `--deadline`; no `--dry-run`), runs the tier exactly as `run` does (one
-record, the same lock, the same changed-file detection), and prints **one JSON document** on
-stdout, always, whether or not `--json` is given
-([`schemas/cli/decide.json`](../schemas/cli/decide.json)). `--output FILE` writes the same
-document, with the rules of `run --output`.
+It takes the flags of `run` with the same meaning (`--tier`, `--base`, `--scope`, `--wait`,
+`--output`, `--deadline`; no `--dry-run`), runs the tier exactly as `run` does (one record, the
+same lock, the same changed-file detection), and prints **one JSON document** on stdout, always,
+whether or not `--json` is given (the error envelope that `run` would print is not printed:
+`decide` has the document instead, and the text of the error goes to stderr). `--output FILE`
+writes the same document, with the rules of `run --output`. `--reset` with `--no-count` is a
+usage error.
 
 **Exit code.** 0 for every outcome of a run that was started, including every failure, refusal
 and error that `run` would exit with another code for: the outcome is in the document. 2 for a
 usage error in the command line itself (nothing ran, the error envelope is printed), and 1 when
 the document cannot be produced (stdout cannot be written, an unexpected error). **Exit 0 is
-therefore not a pass.** The only pass is `verified: true` (and `decision: allow`). A caller that
-takes exit 0 as "passed" is wrong for this command, and `run` keeps its rule that every exit
-other than 0 is not a pass.
+therefore not a pass.** The only pass is `verified: true`. A caller that takes exit 0 as "passed"
+is wrong for this command, and `run` keeps its rule that every exit other than 0 is not a pass. A
+caller that gets a non-zero exit or an empty stdout from `decide` has **no decision** and treats
+the work as not verified.
+
+**`verified: true` means a pass of this run**, whatever its scope: it can be partial
+(`coverage` `partial`), the tree can have been dirty and `changed_during_run` can be true. It is
+not a [clean pass](#last). The fields `coverage`, `dirty` and `changed_during_run` are in the
+document for a caller that cares.
 
 **The document.**
 
 | Field | Meaning |
 |---|---|
-| `decision` | `allow` or `block`. `block` only for a counted non-pass below the cap |
+| `decision` | `allow` or `block`. `block` only for a counted non-pass below the limits |
 | `verified` | true only for `result` `pass`. Every `allow` with `verified` false was **not** verified |
-| `code` | one word for what happened (below); an unknown value is not a pass |
-| `reason` | short text, at most 240 bytes, made only of fixed words and numbers `verifyctl` produced, never repository text; safe to show to a model |
+| `code` | one word for what happened (below); a new one is additive, and a caller treats an unknown value as not verified |
+| `reason` | short text, ASCII, at most 240 bytes, made only of fixed words and numbers `verifyctl` produced; never repository text, and never the `--base` text, a package or a step name; safe to show to a model |
 | `result` | the run's `result` (`pass`, `fail`, `not_declared`), or null when the run ended with an error or refusal |
-| `run_id`, `commit`, `declaration_digest`, `tier` | as in the run result; null when there is none |
-| `attempt`, `cap` | the position in the current sequence of counted non-passes (1 is the first), and the cap |
-| `exhausted` | true when this was a counted non-pass but the cap had already been used up |
-| `counted` | true when this run was written to the counter |
+| `run_id`, `commit`, `base`, `merge_base`, `declaration_digest`, `coverage`, `dirty`, `changed_during_run`, `tier` | as in the run result (`base` and `merge_base` are the commits of the result's `base` object), null when there is none; filled whenever the run got that far, also with `counter_unavailable` |
+| `attempt` | 1 plus the counted non-passes before this run in the current sequence; null where the table says so |
+| `cap` | the cap in force (`--max-attempts`, else `max_attempts`, else 3; 3 when the config is invalid) |
+| `exhausted` | true when this was a counted non-pass but a limit of the counter had already been reached |
+| `counted` | true when this run was written to the counter; false for an exhausted run (nothing is rewritten, not the time either), for `--no-count` and for everything the table does not count |
 | `summary` | the [failure summary](#failure-summary) for a `block` or an exhausted `allow` of a `fail`; else null |
 
-**Mapping.** One row per outcome of the run, with the exit code `run` would give it:
+**Mapping.** A run is **counted** only when at least one step was started (a step with a status
+other than `not_run`); that single rule decides every row. One row per outcome of the run, with
+the exit code `run` would give it:
 
-| Outcome (`run` exit) | `code` | `decision` | `verified` | Counted |
-|---|---|---|---|---|
-| `pass` (0) | `pass` | allow | true | no; the counter is reset |
-| `fail`, `step_failed` (12) | `step_failed` | block | false | yes |
-| `fail`, `interrupted` after the first step (12) | `interrupted` | block | false | yes |
-| `interrupted` before the first step (12, envelope) | `interrupted` | block | false | yes |
-| `fail`, `deadline` (12) | `deadline` | block | false | yes |
-| `--deadline` expired before the first step (12, envelope) | `deadline` | allow | false | no |
-| `not_declared`: `no_declaration`, `not_enabled`, `no_steps` (10) | the reason | allow | false | no |
-| `not_declared`, `no_changes` (22) | `no_changes` | allow | false | no; the `reason` says the call lacked `--base` or `--scope all` |
-| `not_declared`, `tier_missing` (23) | `tier_missing` | per `--partial`: `block` (the default) or `allow` | false | yes with `block`, no with `allow` |
-| refused `busy` after `--wait` (20) | `busy` | allow | false | no |
-| refused `stale_step` or `untrusted_tree` (20) | the reason | allow | false | no |
-| `invalid_config`, `invalid_declaration`, `bad_base`, `not_a_work_tree` (2) | the code | allow | false | no |
-| `git_unavailable`, `internal` (1) | the code | allow | false | no |
+| Outcome (`run` exit) | `code` | `decision` | `verified` | Counted | `attempt` |
+|---|---|---|---|---|---|
+| `pass` (0) | `pass` | allow | true | no; the counter is reset | null |
+| `fail`, `step_failed` (12) | `step_failed` | block | false | yes | number |
+| `fail`, `interrupted` or `deadline` (12), a step was started | the reason | block | false | yes | number |
+| `fail`, `interrupted` or `deadline` (12), record written, no step started | the reason | allow | false | no | null |
+| `interrupted` error envelope (12), signal or deadline, no record | `interrupted` or `deadline` | allow | false | no | null |
+| any other `fail` reason (12) | the reason | block if a step was started, else allow | false | as the rule says | number or null |
+| `not_declared`: `no_declaration`, `not_enabled`, `no_steps` (10) | the reason | allow | false | no | null |
+| `not_declared`, `no_changes` (22) | `no_changes` | allow | false | no; `reason` says the call lacked `--base` or `--scope all` | null |
+| `not_declared`, `tier_missing` (23), steps ran, `--partial block` (the default) | `tier_missing` | block | false | yes | number |
+| `not_declared`, `tier_missing` (23), `--partial allow`, or no step ran | `tier_missing` | allow | false | no | null |
+| refused `busy` after `--wait`, `stale_step`, `untrusted_tree` (20) | the reason | allow | false | no | null |
+| `invalid_config`, `invalid_declaration`, `bad_base`, `not_a_work_tree` (2); a **late usage error** of `run` found after the command line was accepted (a `--scope` naming an undeclared package, an `--output` that cannot be removed) (2) | the error code (`usage` for the late ones) | allow | false | no | null |
+| `git_unavailable`, `internal` (1), and any other error | the error code, else `internal` | allow | false | no | null |
 
-"Nothing to run" (`no_declaration`, `not_enabled`, `no_steps`) must not trap a caller, so it is
-`allow`, and what makes it safe is `verified: false`. `no_changes` and an exit 2 or 1 allow for
-the same reason: the caller can still decide, from `code`, to fall back to its own check.
-`interrupted` is a failed attempt like a failed step: a signal means the check did not finish.
+An `interrupted` or `deadline` outcome with no step started is not counted because nothing was
+checked: blocking would only repeat the wait. `fail` with `deadline` after a step started is a
+failed attempt like a failed step. "Nothing to run" (`no_declaration`, `not_enabled`,
+`no_steps`), `no_changes` and every error is `allow`, so that nothing the worker cannot fix traps
+it; what makes that safe is `verified: false`. A declaration that is invalid under
+`working_tree` is `allow` too: the worker cannot always fix it (a user-config declaration is not
+in the tree), and the `code` names it.
 
-**The counter.** A counted non-pass is one that `block`s or would have blocked: rows marked "yes"
-above. The counter is a small file under `counters/` in the [state directory](#records-and-logs),
-never in the working tree, keyed by the SHA-256 of the real path of the working tree, the tier
-and the [declaration digest](#declaration-digest) (so a changed declaration, a changed wrapper or
-`drop_env`, or a moved tree starts again at zero, and two trees never share a count). A key
-exists only for a declared run: `decide` loads the declaration as [`last`](#last) does (the
-same loader, the same `--base` and policy, nothing run) before the run to get the digest, so
-even an outcome that has no record has a key. It holds a number of counted non-passes and the time of the last
-update; nothing a repository chose.
+**`allow` is advisory.** `decide` is built for a cooperative worker and accidents, as the rest of
+`verifyctl` ([Concepts](#concepts)). A worker that sets out to avoid a block can: hold the
+counter lock or the tree lock (`busy`), break the declaration so that it is invalid, plant a
+FIFO as a `.gitignore` (an `internal` error), edit the counter file or the user config if it can
+write them, or simply not call `verifyctl`. All of those end as `allow` with `verified: false` or
+as no call. **Nothing downstream may treat `allow` as verified**: only `verified: true` is a pass,
+and a caller that needs more than accident protection confines the session
+([Tainted trees](#tainted-trees-and-the-step-wrapper)).
 
-- `attempt` is the count before this run, plus one. With cap `C` (default 3, `--max-attempts N`
-  or the `max_attempts` config key, 1 to 20): attempts 1 to `C` of a counted non-pass `block`;
-  attempt `C + 1` is `allow` with `exhausted: true` and `verified: false`, and `reason` says to
-  report it to a human. The check is still run and recorded. After exhaustion the counter stays
-  at the cap, so every further counted non-pass is `exhausted` too: a caller never loops forever,
-  and only a pass, a changed digest, `--reset` or `prune` brings blocking back.
-- A **pass** resets the counter (deletes the file). `--reset` does the same before the run, so a
-  new task in a reused tree starts at attempt 1. A different digest is a different counter.
-- `--no-count` runs and answers as usual, reads the counter for `attempt` and `exhausted`, and
-  writes nothing: it neither counts nor resets.
-- The update is a read-modify-write under an exclusive `flock` on a lock file next to the counter,
-  held only for the update and never while the run executes, and the file is replaced atomically
-  (temporary file, sync, rename), mode 0600. Two callers on one tree cannot lose an update. The
-  run's own [tree lock](#locking) already serialises two runs of one tree; a caller that finds
-  the tree `busy` is not counted.
-- If the counter cannot be read or written (state directory unusable, lock not obtained within 5
-  seconds), `decide` never blocks without being able to count: the outcome becomes `allow`,
-  `verified: false`, `code` `counter_unavailable`, unless the run passed (then `allow`, `verified:
-  true`, and the failed reset is a warning on stderr).
-- [`prune`](#prune) removes counters that were not updated within the retention period.
+**The counter.** A small file under `counters/` in the [state directory](#records-and-logs),
+never in the working tree. There is **one file per working tree and tier**:
+`counters/<key>.json`, where `<key>` is the first 32 lowercase hex digits of the SHA-256 of the
+real path of the tree, a NUL and the tier. It is JSON, at most 4 KiB, with `v` (1), `tier`,
+`tree_dev` and `tree_ino` (the device and inode of the tree root), `digest` (the [declaration
+digest](#declaration-digest) of the last counted run), `count`, `total` and `updated` (a UTC
+time). Nothing in it comes from the repository.
+
+- **Count and total.** `count` is the number of counted non-passes since the last pass, `--reset`
+  or change of digest; `total` is the number since the last pass or `--reset`, **whatever the
+  digest**. A run whose digest differs from the stored one starts `count` at zero, so a changed
+  declaration gets a fresh sequence, but keeps `total`. A different `tree_dev` or `tree_ino` (a
+  worktree recreated at the same path) is a fresh file: both start at zero.
+- **Limits.** With cap `C` (default 3, `--max-attempts N` or the `max_attempts` config key, 1 to
+  20): `attempt` is `count` plus one; a counted non-pass with `count < C` and `total < 3 * C`
+  **blocks** and is written (`count` and `total` each plus one); otherwise it is `allow` with
+  `exhausted: true`, `verified: false`, a `reason` that says to report it to a human, and nothing
+  is rewritten. The check is still run and recorded. The fixed ceiling of `3 * C` on `total` is
+  what makes a loop impossible even when the tree controls the digest (a worker that edits the
+  declaration every attempt). Only a pass, `--reset`, `prune` or a fresh tree brings blocking
+  back.
+- **Pass and reset.** A pass deletes the file. `--reset` deletes it before the run, so a new task
+  in a reused tree starts at attempt 1; a `--reset` that cannot delete is a warning on stderr and
+  makes the counter unusable for this call (below). `--no-count` runs and answers as usual,
+  **reads** the counter for `attempt` and `exhausted`, and writes and deletes nothing.
+- **Update.** One read-modify-write, **once, after the last step and before the tree lock is
+  released**, under one exclusive `flock` on the `counters/` directory (the same lock for every
+  counter, held only for the update and for `prune`'s removal, never while a step runs). The
+  file is replaced atomically (temporary file, sync, rename), mode 0600. The file is opened as the
+  [lock file](#locking) is: without following a symlink, it must be a regular file of this user
+  with one link. A directory that is not usable, a file that fails those checks, is not valid JSON
+  of that shape or has out-of-range values (a negative number, a count above 1000000, a `tier`
+  that is not this one), or a lock not obtained within 5 seconds (or the time left of the
+  deadline) makes the counter **unusable**.
+- **Unusable counter.** `decide` never blocks without being able to count: the outcome becomes
+  `allow`, `verified: false`, `code` `counter_unavailable`, with `result`, `run_id`, `summary` and
+  the other fields still filled from the run, unless the run passed (then `allow`, `verified:
+  true`, and a deletion that failed is a warning on stderr).
+- [`prune`](#prune) removes counters whose `updated` is older than its age limit (and a file that
+  is not a valid counter and older than it by modification time); the end-of-run prune never
+  touches counters.
+- Tests of the update, including two concurrent callers not losing a count, are tests of the
+  counter module, not of the command line.
 
 **Signals and the deadline** are those of `run`: `decide` stops the step, writes the record and
-`--output`, counts the attempt as the table says and still prints its document, with exit 0.
+`--output`, counts as the table says and still prints its document, with exit 0.
 
 ### show-run
 
@@ -669,37 +751,50 @@ update; nothing a repository chose.
 > first interface was; the implementing pull request removes this note.
 
 ```text
-verifyctl show-run RUN_ID [--json] [--log STEP] [--bytes N]
+verifyctl show-run RUN_ID [--json] [--log STEP [--bytes N]]
 ```
 
 Prints what an earlier run stored, by run id, so that a caller killed by its own timeout (and
 that lost stdout) or another agent can read it, also for a working tree that was removed since.
 The record directory stays private; this command is the supported way to read it.
 
+- **Finding the run id.** A caller keeps the `run_id` of `decide` or `run` from `--output`. One
+  that was killed before it could read it takes the newest `run` line of the repository and tier
+  in `log.jsonl` of the [state directory](#records-and-logs) (a public file, written for every
+  recorded run, holding `run_id`, `repo`, `tier`, `result` and `commit`); it is not signed, like
+  the rest of the state. `last --json` finds only clean passes.
 - `RUN_ID` must match the run id form (`<yyyymmddThhmmssZ>-<6 characters of a-z2-7>`); anything
   else is a usage error (exit 2) before any file is touched, so a path cannot be injected. The
-  id is looked up as `runs/*/<RUN_ID>/record.json` across all repo keys, needing no working tree
-  and no repo id, as `last --repo`. The config is still read, for `mask_env` and
-  `log_max_bytes`.
-- **Without `--log`:** the stored record, with the schema of [`run`](#run-result) (also an
-  `incomplete` one: `reason` `incomplete`, `finished` null, which a still-running run also
-  shows). With `--json` the document is exactly the record (and exit 0); without it, a short
-  human summary.
-- **With `--log STEP`:** a bounded tail of one step's stored log. `STEP` is the step's 1-based
-  position in `steps` (all digits, as in the log file name `<nnn>-<step>.log`), or else a step
-  name, which must match exactly one step of the record that has a log (else a usage error that
-  lists the positions). The file is found by that position in the run directory, never by the
-  `log` path in the record. `--bytes N` (64 to 8192, default 1500) bounds the tail as for the
-  [failure summary](#failure-summary): the log's end, cut at a line start where possible, cleaned
-  and masked again, with the same fixed header line. With `--json` the document is
-  [`schemas/cli/show-run-log.json`](../schemas/cli/show-run-log.json); without it, the header
-  line and then the tail as plain text. A step with no log file is `not_found`.
+  id is looked up as `runs/<repo key>/<RUN_ID>/record.json` in each repo key directory, needing
+  no working tree and no repo id, as `last --repo`; the first match counts. A `runs/<repo key>`
+  that is not usable (a symlink, another owner, group- or world-writable) is skipped with a
+  warning on stderr, so one unusable directory does not fail every lookup. `show-run` reads no
+  config.
+- **The record.** A run directory that is a symlink, owned by another user or group- or
+  world-writable is `internal` (exit 1), as is a record that is damaged or whose own `run_id`
+  differs from `RUN_ID`. A record of a newer `schema_version` than this `verifyctl` understands
+  is `not_found`, with a message that says so, as `prune` keeps what it does not understand. Without `--log` the output is the record, with the
+  schema of [`run`](#run-result) (also an `incomplete` one: `reason` `incomplete`, `finished`
+  null, which a still-running run also shows). With `--json` the document is **re-serialised from
+  the validated record**, not copied from the file; without it, a short human summary.
+- **`--log STEP`.** A bounded tail of one step's stored log. `--bytes N` (64 to 8192, default
+  1500) is allowed only with `--log` (else a usage error). `STEP` is **all digits**: the 1-based
+  position in `steps` (a position outside the record's steps is a usage error); **otherwise** a
+  step name, which must match exactly one step (no match, or more than one, is a usage error
+  that lists the positions). A step whose name is all digits is therefore reached only by its
+  position. The log is opened as `<nnn>-<name>.log` in the run directory, where `<nnn>` is the
+  position as three digits and `<name>` the step name validated against the name grammar: never
+  through the `log` path of the record, without following a symlink, and it must be a regular
+  file of this user with one link. A step with no log file (`log` null, the step never ran, the
+  file was pruned) is `not_found`. The tail is the end of the stored log, cut at a line start
+  where possible, **re-cleaned** (as [Step logs](#step-logs), step 2) and re-masked with the
+  built-in secret patterns (the `mask_env` values were masked when the log was written; this
+  command reads no config), with the same fixed header line as the summary and the window and
+  cut rules of the [failure summary](#failure-summary). With `--json` the document is
+  `cli/show-run-log` (a schema that comes with the implementation); without it, the header line
+  and then the tail as plain text.
 - **Unknown id:** exit 10 with the error envelope `code` `not_found`, as `last` does for no
-  pass; so are a pruned run, a step with no stored log and a record that exists but is of a
-  newer `schema_version` than this `verifyctl` understands (message says so). A record that is
-  damaged, or a run directory that is a symlink, is owned by another user or is group- or
-  world-writable, is `internal` (exit 1), as the state directory rules say. An id that is found
-  under more than one repo key is `internal`.
+  pass; so is a pruned run.
 - Exit codes: 0, 1, 2, 10. The tail and `name` are `x-untrusted`.
 
 ### prune
@@ -732,9 +827,10 @@ directory with no `record.json` (the process died before the first write) is del
 in its run id is older than both `--older-than` and one day, and is listed with `repo` null.
 Anything in the state directory that is not named like a repo key, a run id or (under
 `counters/`) a counter key is left alone. `prune` also deletes counters of [`decide`](#decide)
-whose last update is older than `--older-than`, taking the counter's lock without blocking and
-skipping a counter that is locked; the result then has an optional `counters_removed` count (#55).
-A counter never protects a run and a run never protects a counter. A
+whose last update is older than `--older-than`, under the lock of the `counters/` directory,
+taken without blocking (a locked directory means no counter is removed); the result then has an
+optional `counters_removed` count (#55). The end-of-run prune never touches counters. A counter
+never protects a run and a run never protects a counter. A
 symlink inside a run directory is removed, never followed. `prune` creates no directory, and
 `--dry-run` writes nothing. Each `prune` that is not a dry run appends one line to `log.jsonl`; the
 prune at the end of a run appends one only when it removed something, and never changes the run's
@@ -1020,7 +1116,7 @@ file. New untracked files do not count. It does not change `result`. If the stat
 ### Why a step did not pass
 
 `steps[].status` and `steps[].cause` are the whole machine-readable account; the exit code of
-the run is 12 for all of them (`reason` `step_failed`, or `interrupted`).
+the run is 12 for all of them (`reason` `step_failed`, `interrupted` or `deadline`).
 
 | `status` | `cause` | `exit_code`, `signal` | Meaning | The caller should |
 |---|---|---|---|---|
@@ -1029,7 +1125,7 @@ the run is 12 for all of them (`reason` `step_failed`, or `interrupted`).
 | `error` | `not_started` | null, null | the command or its `dir` could not be used; nothing ran | fix the declaration or the environment |
 | `error` | `not_stopped` | the exit, or null if it was lost | the check passed or its status was lost, but processes of the step could not be stopped | stop them; the next run is refused `stale_step` until they are gone |
 | `fail`, `timeout`, `interrupted` | `not_stopped` | as above | as the status says, and processes are left too | as the status says, and stop them |
-| `interrupted` | null | the signal | `verifyctl` was signalled during the step | run again |
+| `interrupted` | null | the signal | `verifyctl` was signalled, or its deadline expired, during the step | run again |
 | `not_run` | null | null, null | an earlier step left processes behind or the run was interrupted | see the step that did |
 | `pass` | null | 0, null | | |
 
@@ -1197,8 +1293,7 @@ runs/<repo key>/<run id>/record.json    the run result
 runs/<repo key>/<run id>/changed-files
 runs/<repo key>/<run id>/<nnn>-<step>.log
 locks/<tree key>.lock
-counters/<counter key>.json             decide's retry count (#55)
-counters/<counter key>.lock
+counters/<counter key>.json             decide's retry count, one per tree and tier (#55)
 log.jsonl
 ```
 
@@ -1214,7 +1309,8 @@ Every write goes to a temporary file in the same directory, is synced and rename
 never half written.
 A run that starts no step writes no record. A step log that cannot be written is a warning on standard error: the step keeps its
 status and its `log` is null. A signal before the first step, after the record was written,
-ends the record as `fail`, `interrupted` with every step `not_run`.
+ends the record as `fail`, `interrupted` with every step `not_run` (`deadline` for a
+[deadline](#deadline)).
 
 `record.json` has the shape of the [`run` result](#run-result). The record directory is private;
 callers use the JSON output or `--output`.
@@ -1340,31 +1436,43 @@ would run.
 pass ([Why a step did not pass](#why-a-step-did-not-pass)). A record written by an earlier
 version has no `cause`.
 
-`declaration` also has two optional fields (#57, #58; absent in older records): `read_from`
-(`working_tree` or `base` for a committed declaration, null otherwise) and `wrapped` (true when a
-[step wrapper](#step-wrapper) was applied to the steps, false when none was).
+`declaration` also has two fields (#57, #58): `read_from` (`working_tree` or `base` for a committed
+declaration, null otherwise) and `wrapped` (true when a [step wrapper](#step-wrapper) was applied
+to the steps, false when none was). A version that has them always prints them; they are absent
+only in records written by an older version.
 
 ### Changed files in the result
 
 > **Planned, not yet implemented (issue #59).** Specified ahead of the code, as the
 > first interface was; the implementing pull request removes this note.
 
-A run result (also a record and a dry run) has two optional fields next to `changed_count`, so that
-a caller can record what a check covered and notice a pass on an empty or unrelated change:
+A run result (also a record and a dry run) has three fields next to `changed_count`, so that
+a caller can record what a check covered and notice a pass on an empty or unrelated change.
+They are always present in the output of a version that has them and absent only in records
+written by an older one:
 
-- `changed_files`: the first 200 of the [changed files](#changed-files), in the byte order of the
-  changed-file list, as paths relative to the tree root (a trailing `/` for a nested repository
-  entry, as in the list). `null` exactly when `changed_count` is `null`; `[]` when it is 0.
-  Marked `x-untrusted`: names are chosen by whoever wrote the tree.
-- `changed_files_truncated`: true when `changed_count` is above 200.
+- `changed_files`: the [changed files](#changed-files), in the byte order of the changed-file
+  list, as paths relative to the tree root (a trailing `/` for a nested repository entry, as in
+  the list), **at most 200 paths and at most 16384 bytes of path text in all**. `null` exactly
+  when `changed_count` is `null`; `[]` when it is 0. Marked `x-untrusted`: names are chosen by
+  whoever wrote the tree.
+- `changed_files_truncated`: true when a path of the list is not in `changed_files` (the count
+  or the byte limit stopped the list).
 - `changed_files_altered`: how many of the listed paths are not shown as they are on disk.
 
-**Encoding.** The JSON is ASCII, the list file is exact bytes. A path is shown as UTF-8 text
-after the cleaning of [Step logs](#step-logs), step 2: each byte of invalid UTF-8, each control
-character (so a newline or a tab in a name), and each bidirectional or invisible character
-becomes `U+FFFD`. Paths that are altered are counted in `changed_files_altered`; two altered
-paths can look equal. A caller that needs exact bytes reads `VERIFYCTL_CHANGED_FILES` from
-inside a step (the list is not otherwise readable: the record directory is private).
+**Path text.** The JSON is ASCII, the list file is exact bytes, so a path is shown by a rule of
+its own, not the cleaning of step logs (which removes whole escape sequences): the path is read
+as UTF-8 and every unit is kept as it is **except** that each byte of invalid UTF-8, each C0 or
+C1 control character, DEL (so a newline, a tab or an escape character), and each bidirectional
+or invisible character (as in [Step logs](#step-logs), step 2) becomes one `U+FFFD`, one for one,
+so the rest of what looked like a sequence stays visible as plain text. A path longer than 512
+bytes is cut at a character boundary at 512 bytes. A path that was changed in either way counts
+in `changed_files_altered`; two altered paths can look equal. Exact bytes are available only to
+a step, through `VERIFYCTL_CHANGED_FILES`.
+
+**Reading it back.** A run that started no step writes no record, so there is then no list to
+read back; a caller that needs `changed_files` after it lost stdout reads it with
+[`show-run RUN_ID --json`](#show-run). `decide` does not carry the list.
 
 ### Time bound
 
@@ -1419,7 +1527,8 @@ release and is called out in the release notes: it is not a breaking change.
 document; a new `reason` of `fail`, because the caller acts the same on every such value (not a
 pass; read the message); a new exit code that belongs to a new
 command or a new optional flag; a new value of a field that documents itself as open (the
-`x-untrusted` texts); a new schema file; a looser validation; a new key in the declaration or the
+`x-untrusted` texts); a new schema file; a new `code` of the `decide` document (the fields `decision` and `verified`
+of it are closed: a new value of either is breaking); a looser validation; a new key in the declaration or the
 config, which is additive for the tool but is rejected by an older `verifyctl` (`extra=forbid`),
 so a file that uses it needs the newer tool. A pass never gets a new `reason`, and no existing
 outcome changes its exit code.
@@ -1434,7 +1543,10 @@ pass) can be added, one they act on separately cannot.
   higher than the one the caller was written for.
 - Take `result: pass` with exit code 0 as the only pass. Treat any `result`, `code`, `reason`,
   `status` or exit code not listed in the interface as not a pass, and read its message.
-- Read the exit code first, then the document; a document is not needed to know failure.
+- Read the exit code first, then the document; a document is not needed to know failure. The one
+  exception is `decide`, whose answer is its document (exit 0 for every outcome): a caller reads
+  `verified`, and takes a non-zero exit or an empty stdout from it as no decision and not
+  verified.
 
 **The shipped schemas stay strict.** They keep `additionalProperties: false`. They describe the
 exact shape of the version they ship with, and verifyctl's own tests prove its output matches
@@ -1517,7 +1629,7 @@ repos:
   github.com/example/shop:
     enabled: true              # the committed .verifyctl.yaml may run
     declaration_policy: base_only             # read it at the merge base (#57)
-    step_wrapper: [/usr/local/bin/confine, --]   # prefix of every step (#58)
+    step_wrapper: [/usr/local/bin/confine, --no-network, --]   # prefix of every step (#58)
   local/notes:
     clone: ~/src/notes         # required for local/ ids, only allowed there
     declaration:
@@ -1583,14 +1695,16 @@ such a caller can rely on, using only what is specified here:
 1. Run [`decide`](#decide) with `--tier lite`, `--base <the commit the task started from>`,
    `--deadline <the hook's time limit minus the stop time, see Deadline>`, and read the document.
    Block only on `decision: block`. Treat every `allow` with `verified: false` as unverified and
-   record it so.
-2. Read what a check covered from `changed_files`, and the commit and declaration it was about
-   from `commit` and `declaration_digest`. The fields a hook needs are covered by
+   record it so, and a non-zero exit or empty stdout as no decision. Pin the
+   `declaration_digest` you expect when the tree may be tainted.
+2. Read what a check covered with [`show-run RUN_ID --json`](#show-run) (`changed_files`), and
+   the commit and declaration it was about from `commit`, `base`, `merge_base` and
+   `declaration_digest`. The fields a hook needs are covered by
    [Schema evolution](#schema-evolution): `commit`, `base`, `dirty`, `tier`, `result`, `reason`,
    `declaration.digest`, `run_id`, `changed_count`, `changed_files` of a result, and `decision`,
    `verified`, `code`, `attempt`, `cap` and `exhausted` of a decision. They are never removed,
    renamed or retyped in a 1.x release; a new optional field may appear.
-3. A caller killed by its own timeout reads the stored result with [`show-run`](#show-run).
+3. A caller killed by its own timeout reads the stored result with `show-run`.
 4. A hook that checks a [tainted](#tainted-trees-and-the-step-wrapper) tree uses a step wrapper.
 
 **Linked worktrees.** What follows is read from the rules above; the implementing pull request

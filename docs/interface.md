@@ -460,10 +460,13 @@ names a blob or a tree and a ref that is empty, garbled or unreadable.
 
 In a repository with the reftable ref backend the `HEAD` file is a fixed stub
 (`ref: refs/heads/.invalid`) and git is as silent about an unreadable table as about an unborn
-branch. There `HEAD` is unborn only if `symbolic-ref --quiet HEAD` exits 0 and prints a plain
-`refs/` path; otherwise (a garbled, truncated, empty or missing table) it is `internal`, as on the
-files backend. Damage to only some of several tables that leaves `HEAD` readable cannot be seen
-from the outside; a `rev-parse` of a damaged branch is reported as git reports it.
+branch. There `HEAD` is unborn only if `symbolic-ref --quiet HEAD` exits 0 and prints a legal
+ref name under `refs/`; otherwise (a garbled, truncated, empty or missing table, or damage inside
+one table that makes git print a garbled name) it is `internal`, as on the files backend. Damage
+that leaves `HEAD` readable, or that turns the name into a different valid name, cannot be seen
+from the outside; a `rev-parse` of a damaged branch is reported as git reports it. A files-backend
+repository whose `HEAD` file is `ref: refs/heads/.invalid` is `internal` too (it was an unborn
+branch before), because that name is the reftable stub.
 
 A shallow clone (`<common dir>/shallow` exists) has its history cut for these commands, so only
 a base that resolves to `HEAD` works there; any other is `bad_base` with a message that says

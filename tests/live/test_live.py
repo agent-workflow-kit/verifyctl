@@ -201,7 +201,10 @@ BACKENDS = [
 
 
 def snapshot(git_dir: Path) -> dict[str, tuple[bytes, int] | None]:
-    """Every file under ``git_dir`` with its bytes and mtime, and every directory (``None``)."""
+    """Every file under ``git_dir`` with its bytes and mtime, and every directory (``None``).
+
+    Persistent files only: a file git creates and removes within one command is not seen.
+    """
     found: dict[str, tuple[bytes, int] | None] = {}
     for path in sorted(git_dir.rglob("*")):
         name = str(path.relative_to(git_dir))
@@ -213,7 +216,8 @@ def stat_dirty_repo(path: Path, backend: str) -> tuple[Path, str]:
     """A repository with a commit, stat-dirty files (a refresh would rewrite the index), a
     staged, an unstaged and an untracked change."""
     path.mkdir()
-    git(path, "init", "-q", "-b", "main", f"--ref-format={backend}")
+    init = ["init", "-q", "-b", "main"]
+    git(path, *init, *(["--ref-format=reftable"] if backend == "reftable" else []))
     for name in ("one", "two", "three", "edit"):
         (path / name).write_text("content\n")
     first = commit_all(path, "first")
@@ -235,12 +239,12 @@ def test_the_hardened_git_commands_write_no_index_or_refs(tmp_path: Path, backen
     (repo / ".verifyctl.yaml").write_text("version: 1\nlite:\n  - {run: ['true']}\n")
     git_dir = repo / ".git"
     # Control: a plain `git status` does write here (it refreshes the index), so an equal
-    # snapshot below says something. Done on a copy of the stat state, then undone.
+    # snapshot below says something. Then make the files stat-dirty again.
     before_control = snapshot(git_dir)
     SubprocessGateway().run(
         ("git", "status", "--porcelain"), env=os.environ, cwd=str(repo), timeout=60
     )
-    assert snapshot(git_dir) != before_control, "control: plain git status writes nothing"
+    assert snapshot(git_dir) != before_control, "control: plain git status should have written"
     for name in ("one", "two", "three"):
         os.utime(repo / name, (2, 2))  # stat-dirty again
     before = snapshot(git_dir)

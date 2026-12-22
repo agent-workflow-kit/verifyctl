@@ -68,6 +68,30 @@ _HEAD_LIMIT = 64 * 1024  # bytes
 _REFTABLE_HEAD = b"refs/heads/.invalid"
 
 
+_REF_NAME_FORBIDDEN = re.compile(rb"[\x00-\x20\x7f ~^:?*\[\\]")
+
+
+def _is_ref_name(name: bytes) -> bool:
+    """Whether ``name`` is a legal git ref name under ``refs/`` (``git check-ref-format``).
+
+    A damaged reftable can make git print a garbled name and exit 0, so the name is checked.
+    """
+    try:
+        name.decode("utf-8")
+    except UnicodeDecodeError:
+        return False
+    parts = name.split(b"/")
+    return (
+        parts[0] == b"refs"
+        and len(parts) > 1
+        and not _REF_NAME_FORBIDDEN.search(name)
+        and b".." not in name
+        and b"@{" not in name
+        and not name.endswith(b".")
+        and all(p and not p.startswith(b".") and not p.endswith(b".lock") for p in parts)
+    )
+
+
 def _internal(message: str) -> VerifyctlError:
     return VerifyctlError(ErrorCode.INTERNAL, message)
 
@@ -468,9 +492,7 @@ class RepoGit:
         table as about an unborn branch, so git must still name the branch ``HEAD`` points at."""
         done = self._read("symbolic-ref", "--quiet", "HEAD")
         target = done.stdout.removesuffix(b"\n")
-        parts = target.split(b"/")
-        plain = parts[0] == b"refs" and not {b"", b".", b".."} & set(parts)
-        if done.returncode != 0 or not plain or target == _REFTABLE_HEAD or b"\0" in target:
+        if done.returncode != 0 or target == _REFTABLE_HEAD or not _is_ref_name(target):
             raise _internal("HEAD cannot be resolved, and the ref table cannot name its branch")
 
     def merge_base(self, base: str, head: str) -> str | None:

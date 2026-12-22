@@ -14,7 +14,7 @@ prerequisite is missing is skipped with the reason (`-rs`).
 | Nothing a repository names runs (hooks, `core.hooksPath`, fsmonitor, textconv, external diff, filters, pager, ssh and so on) and the index is untouched, through `validate`, `show-declaration`, `run`, `run --dry-run` and `last` | `test_nothing_the_repository_names_runs` |
 | The same with git 2.54+ config-based hooks (`hook.<name>.event` and `.command`) | `test_nothing_runs_for_config_based_hooks` (needs git 2.54) |
 | A reftable repository: unborn it passes with a null `commit`; with a commit it passes | `test_a_reftable_repository_works` (needs git 2.45) |
-| The hardened git commands write no index and no refs: the whole `.git` (every file's bytes and mtime, every directory) is equal before and after every command `hardgit.py` can run and after `validate` and `run`, on the files and the reftable backend, with stat-dirty files; control: a plain `git status` does change it | `test_the_hardened_git_commands_write_no_index_or_refs` |
+| The hardened git commands write no index and no refs: no persistent file in `.git` changes (every file's bytes and mtime, every directory are equal before and after every command `hardgit.py` can run and after `validate` and `run`, on the files and the reftable backend, with stat-dirty files; a file git creates and removes within one command is not seen); control: a plain `git status` does change it | `test_the_hardened_git_commands_write_no_index_or_refs` |
 | A deliberately broken ref gives the same `internal` error on the files and the reftable backend (a garbled loose ref; garbled tables) | `test_a_broken_ref_is_reported_the_same_on_every_ref_backend` |
 | A hung step, its children, a child that ignores SIGTERM (and its sleep) are gone after the timeout; a child that handles SIGTERM was sent it (and was then gone) | `test_a_hung_step_and_its_children_are_gone_after_the_timeout` |
 | A step process in another process group of the same session is gone after the timeout | `test_a_step_process_in_another_process_group_is_gone_after_the_timeout` |
@@ -35,10 +35,10 @@ prerequisite is missing is skipped with the reason (`-rs`).
 | 2026-12-21 | Linux 5.15 (x86_64) | 2.56.1 (scratch build from source, not a release package; git 2.54.0 itself not tested) | 3.12.8 | `test_nothing_runs_for_config_based_hooks` and `test_a_reftable_repository_works` passed (reviewers' run) |
 | 2026-12-21 | Linux 5.15 (x86_64) | 2.34.1 | 3.12.8 | 10 passed, 2 skipped (git 2.54 hooks, reftable), after merging main |
 | 2026-12-21 | Linux 5.15 (x86_64) | 2.34.1 | 3.13.6 | 10 passed, 2 skipped (git 2.54 hooks, reftable), after merging main |
-| 2026-12-22 | Linux 5.15 (x86_64) | 2.56.1 (system package, `/usr/bin/git`) | 3.12.8 | `make verify` 2119 passed, 1 skipped; `make live` 12 passed, 0 skipped (config-hooks and reftable tests ran); before any change |
-| 2026-12-22 | Linux 5.15 (x86_64) | 2.56.1 (system package) | 3.13.6 | `make verify` 2124 passed, 1 skipped; `make live` 16 passed, 0 skipped, with the reftable fix (D30) and the two new live tests |
-| 2026-12-22 | Linux 5.15 (x86_64) | 2.56.1 (system package) | 3.13.6 | `make verify` 2124 passed, 1 skipped; `make live` 16 passed, 0 skipped, final (killed-`verifyctl` test now asserts the `stale_step` refusal) |
-| 2026-12-22 | Linux 5.15 (x86_64) | 2.56.1 (system package) | 3.12.8 | `make verify` 2124 passed, 1 skipped; `make live` 16 passed, 0 skipped, final |
+| 2026-12-21 | Linux 5.15 (x86_64) | 2.56.1 (system package, `/usr/bin/git`) | 3.12.8 | `make verify` 2119 passed, 1 skipped; `make live` 12 passed, 0 skipped (config-hooks and reftable tests ran); before any change |
+| 2026-12-21 | Linux 5.15 (x86_64) | 2.56.1 (system package) | 3.13.6 | `make verify` 2124 passed, 1 skipped; `make live` 16 passed, 0 skipped, with the reftable fix (D30) and the two new live tests |
+| 2026-12-21 | Linux 5.15 (x86_64) | 2.56.1 (system package) | 3.13.6 | `make verify` 2153 passed, 1 skipped; `make live` 16 passed, 0 skipped, final, after review round 1 (killed-`verifyctl` test now asserts the `stale_step` refusal) |
+| 2026-12-21 | Linux 5.15 (x86_64) | 2.56.1 (system package) | 3.12.8 | `make verify` 2124 passed, 1 skipped; `make live` 16 passed, 0 skipped, final |
 
 ### Findings of the git 2.56.1 run
 

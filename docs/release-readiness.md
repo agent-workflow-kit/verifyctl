@@ -133,8 +133,8 @@ in a test file of this change.
 
 ## 3. What stays open
 
-- #17 stays a human gate: `make live` on a released git 2.54 or newer. Git 2.54 config hooks and
-  reftable are unverified on a release build.
+- Issue #17 is done on Linux: the checklist was run on git 2.56.1 (system package). macOS and
+  WSL are tracked in #18.
 - #18: macOS and WSL. On macOS the `stale_step` check is not implemented (an entry is always
   discarded), so it never fires there.
 - The released version is recorded on #20 by the release job's coordinator after the merge; this

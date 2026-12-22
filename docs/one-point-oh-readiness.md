@@ -156,6 +156,9 @@ scenario (d2); its run is 52 calls, 0 discrepancies.
 **G2.** The `busy` and `stale_step` envelopes carry only free text (`x-untrusted`), no run id or
 session. The README exit-20 row grouped three different cases; it now says to read `error.reason`.
 
+*Resolved in #50:* both envelopes carry `error.details.holder` (`run_id`, `session_id`, `alive`;
+design D33).
+
 **G3.** Exit 12 is `fail`, or the error envelope `interrupted` (no result). The README did not
 mention the envelope; it now does.
 
@@ -165,9 +168,15 @@ command reads a record or log by run id. Deferred decision.
 **G5.** `step_failed` covers `fail`, `timeout`, `error` and a step that could not be stopped. The
 README now says to read `steps[].status`.
 
+*Resolved in #50:* a step has `cause` (`not_started`, `not_stopped` or null); with `status` it is
+the whole account (design D34, interface.md, Why a step did not pass).
+
 **G6.** "Nothing to report" differs per command: `last` exits 10 with a `not_found` envelope,
 `show-declaration` exits 10 with a result whose source is none, `run` gives a `not_declared`
 result. All are documented; a caller must handle each form.
+
+*Resolved in #50 as a decision not to align:* one table in interface.md, No-result outcomes
+(design D36).
 
 **G7.** The schemas have `additionalProperties: false` and no policy says whether a 1.x release
 may add fields. Any new field would break a strict caller. A policy is needed before the freeze.
@@ -175,6 +184,8 @@ may add fields. Any new field would break a strict caller. A policy is needed be
 **G8.** "Set the caller timeout above the step timeouts" is not a number the caller can read: the
 bound is the sum of the step timeouts, plus the lock wait, plus `kill_grace` per stopped step. The
 README now spells that out; there is still no machine-readable total.
+
+*Resolved in #50:* `run --dry-run` has `time_bound` with `total_s` (design D35).
 
 Notes that are not gaps, for whoever writes the first real caller:
 

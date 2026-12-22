@@ -295,13 +295,29 @@ declaration (do not write `last --repo X && skip`); it is the caller's job to tr
 | Exit | Meaning | The caller should |
 |---|---|---|
 | 0 | `pass` | go on |
-| 12 | `fail`: a step failed, timed out, could not start, or the run was interrupted (`reason` `step_failed` covers all of the first three: read `steps[].status`: `fail`, `timeout`, `error`) | fix and run again |
+| 12 | `fail`: a step failed, timed out, could not start, or the run was interrupted (`reason` `step_failed` covers all of the first three: read `steps[].status` (`fail`, `timeout`, `error`) and `steps[].cause`, below) | fix and run again |
 | 10 | `not_declared`: `no_declaration`, `not_enabled` or `no_steps` (for `last`: no clean pass) | not a pass; verified nothing. Fall back to its own instructions |
 | 22 | `not_declared`, `no_changes` | not a pass; the call was wrong: fix `--base` or use `--scope all` |
 | 23 | `not_declared`, `tier_missing` | not a pass; the steps that ran passed, but the packages in `missing` were not verified: report them |
-| 20 | refused: `busy` (after waiting `lock_wait`, 60s by default; `--wait 0` refuses at once), `stale_step` or `untrusted_tree`. Read `error.reason`: the three differ | `busy`: try again later. `stale_step` (an earlier step of the tree still runs): stop it first. `untrusted_tree`: stop, do not retry |
+| 20 | refused: `busy` (after waiting `lock_wait`, 60s by default; `--wait 0` refuses at once), `stale_step` or `untrusted_tree`. Read `error.reason`: the three differ | `busy`: try again later; `error.details.holder` names the run. `stale_step` (an earlier step of the tree still runs): stop the process group in `error.details.holder.session_id` first. `untrusted_tree`: stop, do not retry |
 | 2 | usage error: invalid config or declaration, bad base, not a working tree | fix the call |
 | 1 | internal error (including git missing or older than 2.34) | report it |
+
+**Why a step did not pass.** `steps[].status` is `fail` (the check failed), `timeout`,
+`interrupted`, `not_run` (an earlier step ended the run) or `error`. For `error`, and for any
+status when processes of the step could not be stopped, `steps[].cause` says what happened:
+`not_started` (the command or its `dir` could not be used: nothing ran) or `not_stopped`
+(processes are left: stop them, the next run is refused `stale_step` until they are gone);
+otherwise it is null. See [`docs/interface.md`](docs/interface.md#why-a-step-did-not-pass).
+
+**Who holds the tree.** The `busy` and `stale_step` envelopes carry
+`error.details.holder`: `{"run_id", "session_id", "alive"}`. `run_id` and `session_id` are null
+for a `busy` holder that has no step running yet; `alive` is always true.
+
+**Outcomes without a result.** `run` reports "nothing to verify" as a result with a `reason`
+(exit 10, 22 or 23), `show-declaration` as a result with `source` `none` (exit 10), and `last` as
+an error envelope `not_found` (exit 10). The table of all of them is in
+[`docs/interface.md`](docs/interface.md#no-result-outcomes); the exit code is always read first.
 
 **Errors without a result.** A command that has no result prints an error envelope instead,
 `{"schema_version": 1, "error": {"code": ..., "message": ...}}` (see [`docs/interface.md`](docs/interface.md#errors)).
@@ -310,9 +326,11 @@ for `refused` (exit 20). Exit 12 is therefore either a result (`fail`) or the en
 `code` `interrupted`, when the run was interrupted before its first step started (for instance
 SIGTERM while waiting for the lock). `message` is free text: show it, do not parse it.
 
-**Timeouts and stopping.** Set the caller's timeout above the most a run can take: the sum of
-the timeouts of its steps, plus the lock wait (`--wait` or `lock_wait`), plus `kill_grace` for
-each step that has to be stopped. `verifyctl` prints no such total. Stop `verifyctl` with SIGTERM,
+**Timeouts and stopping.** Set the caller's timeout above the most a run can take. Ask for it
+with the same flags and `--dry-run`: `time_bound.total_s` is the sum of the timeouts of the steps
+that would run (`steps_s`), `kill_grace` plus 5 seconds for each of them (`stop_s`) and the lock wait
+in force (`lock_wait_s`), in seconds. It leaves out the git calls that find the changes (add a
+margin). Stop `verifyctl` with SIGTERM,
 never SIGKILL: it then stops the running step and records `interrupted` (exit 12), once the first
 step has started. A second signal sends SIGKILL at once. SIGKILL of `verifyctl` leaves the current
 step running and writes no `--output` file.

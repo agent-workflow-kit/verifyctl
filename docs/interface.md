@@ -275,8 +275,9 @@ writes the result, or on an error exit the [error envelope](#errors). A run kill
 leaves no file. A command line that cannot be parsed leaves `FILE` alone. Put `FILE` outside the working
 tree: inside it, it makes the tree dirty and, as a file in no package, selects every package.
 
-**Calling `run`.** Set the caller's own timeout above the step timeouts, and stop `verifyctl`
-with SIGTERM, never SIGKILL ([Locking](#locking)).
+**Calling `run`.** Set the caller's own timeout above `time_bound.total_s` of the same call with
+`--dry-run` ([Time bound](#time-bound)), and stop `verifyctl` with SIGTERM, never SIGKILL
+([Locking](#locking)).
 
 ### validate
 
@@ -664,6 +665,49 @@ and of every package, was selected and run, and every package declares the tier.
 differs from the start, or a tree that started clean has a staged or unstaged change to a tracked
 file. New untracked files do not count. It does not change `result`. If the state after the last step cannot be read, it is true.
 
+### Why a step did not pass
+
+`steps[].status` and `steps[].cause` are the whole machine-readable account; the exit code of
+the run is 12 for all of them (`reason` `step_failed`, or `interrupted`).
+
+| `status` | `cause` | `exit_code`, `signal` | Meaning | The caller should |
+|---|---|---|---|---|
+| `fail` | null | the exit code, or the signal that ended it | the check ran and failed | read the log, fix, run again |
+| `timeout` | null | what the step ended with after SIGTERM or SIGKILL | it outlasted its `timeout` | raise the timeout or fix the check |
+| `error` | `not_started` | null, null | the command or its `dir` could not be used; nothing ran | fix the declaration or the environment |
+| `error` | `not_stopped` | the exit, or null if it was lost | the check passed or its status was lost, but processes of the step could not be stopped | stop them; the next run is refused `stale_step` until they are gone |
+| `fail`, `timeout`, `interrupted` | `not_stopped` | as above | as the status says, and processes are left too | as the status says, and stop them |
+| `interrupted` | null | the signal | `verifyctl` was signalled during the step | run again |
+| `not_run` | null | null, null | an earlier step left processes behind or the run was interrupted | see the step that did |
+| `pass` | null | 0, null | | |
+
+A step that is `error` with `cause` null does not occur. The `message` text of the cause is in
+the warning on stderr, not in the result.
+
+### No-result outcomes
+
+The ways a command reports that it has nothing to give, in one table. The shapes differ by
+command and are not aligned (design D36): read the exit code first, then the field named.
+
+| Command | Situation | Exit | Shape | Read |
+|---|---|---|---|---|
+| `run` | nothing declared, repo not enabled | 10 | result, `not_declared` | `reason` `no_declaration`, `not_enabled` |
+| `run` | the tier declares no step | 10 | result, `not_declared` | `reason` `no_steps` |
+| `run` | no changed file | 22 | result, `not_declared` | `reason` `no_changes` |
+| `run` | a selected package lacks the tier | 23 | result, `not_declared` | `reason` `tier_missing`, `missing` |
+| `run` | tree held by another run | 20 | error envelope | `error.reason` `busy`, `error.details.holder` |
+| `run` | a step of an earlier run still runs | 20 | error envelope | `error.reason` `stale_step`, `error.details.holder` |
+| `run` | interrupted before the first step | 12 | error envelope | `error.code` `interrupted` |
+| `run` | a step failed or was interrupted | 12 | result, `fail` | `reason`, `steps[]` |
+| `run --dry-run` | any of the above that is a result | as the real run | result with `dry_run: true` | `result` null if steps would run |
+| `show-declaration` | nothing declared | 10 | result, `source` `none` | `reason` `no_declaration`, `not_enabled` |
+| `validate` | nothing declared | 0 | result | `source` `none`; nothing to check is not a failure |
+| `last` | no clean pass | 10 | error envelope | `error.code` `not_found` |
+| `prune` | nothing to remove | 0 | result | counts |
+
+A result has no `error` key and an envelope has nothing else but `schema_version` and `error`;
+that is how a caller tells them apart. Every exit other than 0 is not a pass.
+
 ## Exit codes
 
 | Code | Meaning |
@@ -691,6 +735,23 @@ stdout ([`schemas/cli/error.json`](../schemas/cli/error.json)):
 ```
 
 The envelope carries `schema_version` first, like every result.
+
+**Details.** `busy` and `stale_step` also carry `error.details`, the machine-readable account of
+who holds the tree (nothing else has `details`):
+
+```json
+{"schema_version": 1, "error": {"code": "refused", "reason": "stale_step",
+ "message": "a step of run 20261221T140000Z-k3m7qa (session 4242) is still running in this tree",
+ "details": {"holder": {"run_id": "20261221T140000Z-k3m7qa", "session_id": 4242, "alive": true}}}}
+```
+
+`holder.run_id` is the run that holds the lock or left the step, `session_id` the session (and
+process group) id of its step, `alive` is always true: a holder is reported only when it is
+there. With `busy`, `run_id` and `session_id` are null while the holder has no step running (it is
+still starting, or between two steps); a caller then waits and tries again. With `stale_step` both
+are set, and the caller stops that process group (`kill -TERM -- -<session_id>`) or waits for it.
+The values are made by `verifyctl`, never text from the repository. The run id is that of the
+holder's record in `runs/` if it got that far.
 
 A command that cannot write its output (a closed pipe or stdout, a full disk), or is interrupted
 while writing it, exits 1. A character that stdout or stderr cannot encode is printed as `?`;
@@ -728,7 +789,7 @@ invalid declaration runs nothing and writes no record.
   cannot leave a background process behind through `verifyctl`.
 - **Not stopped:** if a process of the step is still there after SIGKILL, or the step's first
   process was reaped by something else, a step that would be `pass` is `error`; `fail`, `timeout`
-  and `interrupted` stay as they are.
+  and `interrupted` stay as they are. Its `cause` is `not_stopped`.
 - **Output after exit:** `verifyctl` waits at most `kill_grace` plus 5 seconds for the pipe to
   close, then stops reading.
 - **Signals:** SIGINT, SIGTERM or SIGHUP stops the current step as for a timeout, skips the
@@ -898,7 +959,8 @@ hold text chosen by a repository.
   "steps": [
     {"package": "core", "name": "step-1", "argv": ["uv", "run", "ruff", "check"],
      "status": "fail", "exit_code": 1, "signal": null, "duration_s": 0.4,
-     "log": "/home/u/.local/state/verifyctl/runs/.../001-step-1.log", "truncated": false}
+     "log": "/home/u/.local/state/verifyctl/runs/.../001-step-1.log", "truncated": false,
+     "cause": null}
   ]
 }
 ```
@@ -912,8 +974,31 @@ Nulls: `commit` and `base` are null when the repository has no commit. For `no_d
 `changed_count` and `scope`. `steps` is empty for `no_changes` and `no_steps`.
 
 A dry run has `dry_run: true`, the would-be `result` and `reason` when it would be
-`not_declared` (else `result: null`), the same selection fields and `steps` with `package`,
-`name`, `argv`, `dir` and `timeout_s`. A `tier_missing` dry run lists the steps that would run.
+`not_declared` (else `result: null`), the same selection fields, `time_bound` and `steps` with
+`package`, `name`, `argv`, `dir` and `timeout_s`. A `tier_missing` dry run lists the steps that
+would run.
+
+`steps[].cause` is `not_started`, `not_stopped` or null; with `status` it says why a step did not
+pass ([Why a step did not pass](#why-a-step-did-not-pass)). A record written by an earlier
+version has no `cause`.
+
+### Time bound
+
+A dry run says how long the real run can take, so that a caller can set its own time limit:
+
+```json
+"time_bound": {"steps_s": 600, "stop_s": 45, "lock_wait_s": 60, "total_s": 705}
+```
+
+All are seconds. `steps_s` is the sum of the timeouts of the steps that would run, `stop_s` is
+`kill_grace` plus 5 seconds for each of them (SIGTERM, the grace, then SIGKILL and the wait for the
+output to close: Step execution), `lock_wait_s` the wait in force (`--wait` or `lock_wait`; 0 when
+nothing is declared, because that run takes no lock) and `total_s` their sum. It is the worst
+case, every step running to its timeout, and holds for a run that is not interrupted. It does not
+include the git calls that find the working tree and its changes, which are each limited to 60
+or 300 seconds and usually take well under a second: the caller adds a margin. The same plan
+(same tree, same flags) gives the same bound; the real run's selection can differ if the tree
+changes in between.
 
 ## Schema evolution
 
@@ -993,7 +1078,7 @@ the `schema` command is this tool's.
 
 One run at a time per working tree: an exclusive `flock` on `locks/<tree key>.lock`, which the
 kernel releases when the holder dies. A second `run` waits up to `--wait` or `lock_wait`, then
-exits 20 with `reason: busy`. Runs in different trees, including worktrees of one repo, do not
+exits 20 with `reason: busy` and `error.details.holder` ([Errors](#errors)). Runs in different trees, including worktrees of one repo, do not
 block each other. A step process does not inherit the lock. Every `run` that is declared and not a
 dry run takes the lock, also one that selects no step, so it can wait or be `busy` and creates
 `locks/<tree key>.lock`. `prune` and the end-of-run prune probe the lock with a shared,
@@ -1018,7 +1103,8 @@ is **verifiably still the same**: the same boot, and either a live process with 
 start time, or, with that process gone, a live process in that session that started no earlier.
 On Linux, where the start time could not be read when the entry was written (`null`), any live
 process in that session counts. An entry whose run id is not a run id is discarded.
-If so, the run exits 20 with `reason: stale_step`, naming the earlier run and the session id.
+If so, the run exits 20 with `reason: stale_step`, naming the earlier run and the session id,
+also in `error.details.holder` ([Errors](#errors)).
 `verifyctl` never signals that group; the caller stops it or waits for it to end. A live process
 with that id but another start time is a reused id, not the step. Otherwise the
 entry is discarded. On Linux the check reads `/proc`; on macOS it matches the process group and

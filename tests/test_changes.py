@@ -570,6 +570,38 @@ def test_a_broken_packed_head_is_internal(repo: Path) -> None:
     internal(repo)
 
 
+def reftable_repo(path: Path) -> Path:
+    path.mkdir()
+    done = SubprocessGateway().run(
+        ("git", "init", "-q", "-b", "main", "--ref-format=reftable"),
+        env=os.environ,
+        cwd=str(path),
+        timeout=60,
+    )
+    if done.returncode != 0:
+        pytest.skip("this git has no reftable support (2.45 or later)")
+    return path
+
+
+def test_an_unborn_reftable_branch_has_no_commit(tmp_path: Path) -> None:
+    assert_unborn(reftable_repo(tmp_path / "unborn"))
+
+
+@pytest.mark.parametrize("damage", ["garbage", "truncated", "empty", "missing"])
+def test_a_broken_reftable_is_internal(tmp_path: Path, damage: str) -> None:
+    """git is silent about an unreadable table, and its ``HEAD`` file never names the branch."""
+    repo = reftable_repo(tmp_path / "repo")
+    write(repo, "f")
+    commit_all(repo)
+    for table in (repo / ".git" / "reftable").glob("*.ref"):
+        if damage == "missing":
+            table.unlink()
+        else:
+            data = {"garbage": b"not a table", "truncated": table.read_bytes()[:40], "empty": b""}
+            table.write_bytes(data[damage])
+    internal(repo)
+
+
 @pytest.mark.skipif(os.geteuid() == 0, reason="root reads anything")
 @pytest.mark.parametrize("name", ["refs/heads", "refs/heads/main"])
 def test_an_unreadable_head_ref_is_internal(repo: Path, name: str) -> None:

@@ -27,7 +27,7 @@ import pytest
 
 from tests.git_util import commit_all, git, make_repo
 from tests.proc_util import HAS_PROC, Tracker, alive, proc_stat
-from tests.test_hardgit import Markers, hostile_repo, index_of
+from tests.test_hardgit import Markers, everything, hostile_repo, index_of
 from verifyctl.gateway import ChildSpec, SubprocessGateway
 
 pytestmark = pytest.mark.live
@@ -189,6 +189,95 @@ def test_a_reftable_repository_works(tmp_path: Path) -> None:
     (repo / "change").write_text("x\n")
     done = verifyctl(repo, "run", "--tier", "lite")
     assert done["result"] == "pass"
+
+
+BACKENDS = [
+    "files",
+    pytest.param(
+        "reftable",
+        marks=pytest.mark.skipif(git_version() < (2, 45), reason="needs git 2.45 or later"),
+    ),
+]
+
+
+def snapshot(git_dir: Path) -> dict[str, tuple[bytes, int] | None]:
+    """Every file under ``git_dir`` with its bytes and mtime, and every directory (``None``)."""
+    found: dict[str, tuple[bytes, int] | None] = {}
+    for path in sorted(git_dir.rglob("*")):
+        name = str(path.relative_to(git_dir))
+        found[name] = None if path.is_dir() else (path.read_bytes(), path.stat().st_mtime_ns)
+    return found
+
+
+def stat_dirty_repo(path: Path, backend: str) -> tuple[Path, str]:
+    """A repository with a commit, stat-dirty files (a refresh would rewrite the index), a
+    staged, an unstaged and an untracked change."""
+    path.mkdir()
+    git(path, "init", "-q", "-b", "main", f"--ref-format={backend}")
+    for name in ("one", "two", "three", "edit"):
+        (path / name).write_text("content\n")
+    first = commit_all(path, "first")
+    (path / "later").write_text("x")
+    commit_all(path, "later")
+    for name in ("one", "two", "three"):
+        os.utime(path / name, (1, 1))  # same content, new stat: git would refresh the index
+    (path / "edit").write_text("changed\n")
+    (path / "staged").write_text("s\n")
+    git(path, "add", "staged")
+    (path / "new").write_text("new\n")
+    return path, first
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_the_hardened_git_commands_write_no_index_or_refs(tmp_path: Path, backend: str) -> None:
+    repo, first = stat_dirty_repo(tmp_path / "repo", backend)
+    configure(repo)
+    (repo / ".verifyctl.yaml").write_text("version: 1\nlite:\n  - {run: ['true']}\n")
+    git_dir = repo / ".git"
+    # Control: a plain `git status` does write here (it refreshes the index), so an equal
+    # snapshot below says something. Done on a copy of the stat state, then undone.
+    before_control = snapshot(git_dir)
+    SubprocessGateway().run(
+        ("git", "status", "--porcelain"), env=os.environ, cwd=str(repo), timeout=60
+    )
+    assert snapshot(git_dir) != before_control, "control: plain git status writes nothing"
+    for name in ("one", "two", "three"):
+        os.utime(repo / name, (2, 2))  # stat-dirty again
+    before = snapshot(git_dir)
+    everything(repo, first)  # every command the module can run (tests/test_hardgit.py)
+    assert snapshot(git_dir) == before
+    for argv, code in (
+        (("validate",), 0),
+        (("run", "--tier", "lite", "--base", first), 0),
+        (("run", "--tier", "lite", "--base", first, "--dry-run"), 0),
+    ):
+        verifyctl(repo, *argv, code=code)
+    assert snapshot(git_dir) == before
+
+
+def break_ref_storage(repo: Path, backend: str) -> None:
+    """Make the ref of the checked-out branch unreadable, as a crash or a bad disk would."""
+    if backend == "files":
+        (repo / ".git" / "refs" / "heads" / "main").write_text("zzz")
+        return
+    tables = sorted((repo / ".git" / "reftable").glob("*.ref"))
+    assert tables
+    for table in tables:
+        table.write_bytes(b"garbage, not a reftable")
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_a_broken_ref_is_reported_the_same_on_every_ref_backend(
+    tmp_path: Path, backend: str
+) -> None:
+    repo, _ = stat_dirty_repo(tmp_path / "repo", backend)
+    configure(repo)
+    (repo / ".verifyctl.yaml").write_text("version: 1\nlite:\n  - {run: ['true']}\n")
+    git(repo, "rm", "-rqf", ".")  # an empty index: git is silent about the broken ref
+    break_ref_storage(repo, backend)
+    document = verifyctl(repo, "run", "--tier", "lite", code=None)
+    assert document["_exit"] != 0, document
+    assert document["error"]["code"] == "internal", document
 
 
 # --- real hung steps ---

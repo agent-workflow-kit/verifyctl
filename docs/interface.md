@@ -423,6 +423,7 @@ git config --file <git dir>/config --get core.worktree
 git config --list -z
 git rev-parse --git-common-dir
 git rev-parse --verify --quiet --end-of-options "<REF>^{commit}"
+git symbolic-ref --quiet HEAD
 git merge-base <base> <head>
 git merge-base --is-ancestor <commit> <head>
 git ls-tree -r -z --full-tree <commit>
@@ -441,7 +442,8 @@ to find the main checkout when the common dir is not named `.git`.
 repository. It must name the common dir found above, else the error is `internal`.
 
 `cat-file` never gets `--filters` or `--textconv`. When nothing is declared, only `version`,
-`config` and `rev-parse` (of the common dir and of `HEAD`) run.
+`config` and `rev-parse` (of the common dir and of `HEAD`) run; `symbolic-ref` runs only for an
+unborn `HEAD` of a reftable repository.
 
 ## Changed files
 
@@ -455,6 +457,13 @@ on standard error means there is none; any other failure is an `internal` error.
 error, and `HEAD` names a `refs/` path that has neither a loose file (in the common dir or the
 git dir) nor a `packed-refs` entry. Any other failure is `internal`, including a `HEAD` that
 names a blob or a tree and a ref that is empty, garbled or unreadable.
+
+In a repository with the reftable ref backend the `HEAD` file is a fixed stub
+(`ref: refs/heads/.invalid`) and git is as silent about an unreadable table as about an unborn
+branch. There `HEAD` is unborn only if `symbolic-ref --quiet HEAD` exits 0 and prints a plain
+`refs/` path; otherwise (a garbled, truncated, empty or missing table) it is `internal`, as on the
+files backend. Damage to only some of several tables that leaves `HEAD` readable cannot be seen
+from the outside; a `rev-parse` of a damaged branch is reported as git reports it.
 
 A shallow clone (`<common dir>/shallow` exists) has its history cut for these commands, so only
 a base that resolves to `HEAD` works there; any other is `bad_base` with a message that says

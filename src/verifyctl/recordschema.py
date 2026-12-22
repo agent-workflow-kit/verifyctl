@@ -49,6 +49,8 @@ class _Declaration(_Model):
     digest: Digest | None = None
     # Absent in records written before it existed.
     read_from: Literal["working_tree", "base"] | None = None
+    # Absent in records written before it existed.
+    wrapped: bool | None = None
 
 
 class _Step(_Model):

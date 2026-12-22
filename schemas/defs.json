@@ -83,10 +83,16 @@
         },
         "read_from": {
           "description": "Which file ran: base under declaration_policy base_only, working_tree for a committed file otherwise; null for a user-config declaration or nothing declared; absent only in records written before it existed (interface.md, Declaration policy).",
-          "enum": [
-            "working_tree",
-            "base",
-            null
+          "anyOf": [
+            {
+              "enum": [
+                "working_tree",
+                "base"
+              ]
+            },
+            {
+              "type": "null"
+            }
           ]
         },
         "digest": {

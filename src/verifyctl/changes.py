@@ -176,10 +176,22 @@ def worktree_state(repo: RepoGit, head: str | None) -> WorktreeState:
     return _worktree_state(repo, {} if head is None else _tree_entries(repo, head))
 
 
-def detect(repo: RepoGit, tree: WorkTree, base_ref: str = "HEAD") -> Changes:
-    """The union of committed (merge base to ``HEAD``), staged, unstaged and untracked paths."""
-    head = repo.head()
-    base = resolve_base(repo, tree, base_ref, head)
+def detect(
+    repo: RepoGit,
+    tree: WorkTree,
+    base_ref: str = "HEAD",
+    resolved: tuple[str | None, Base | None] | None = None,
+) -> Changes:
+    """The union of committed (merge base to ``HEAD``), staged, unstaged and untracked paths.
+
+    ``resolved`` is ``(head, base)`` as the caller already resolved them (the commit a
+    ``base_only`` declaration was read from); it is then not resolved again.
+    """
+    if resolved is None:
+        head = repo.head()
+        base = resolve_base(repo, tree, base_ref, head)
+    else:
+        head, base = resolved
     head_entries = {} if head is None else _tree_entries(repo, head)
     state = _worktree_state(repo, head_entries)
     committed: set[bytes] = set()

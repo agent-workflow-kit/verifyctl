@@ -322,3 +322,26 @@ def test_last_uses_the_declaration_at_head(repo: Path, capsys: pytest.CaptureFix
     found = other(capsys, "last", "--tier", "lite")
     assert found["run_id"] == document["run_id"]
     assert found["declaration"]["digest"] == document["declaration"]["digest"]
+
+
+def test_the_changed_files_use_the_base_the_declaration_was_read_from(
+    repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """``--base`` is resolved once: a ref that moves in between cannot split the two."""
+    from verifyctl import changes
+
+    first = git(repo, "rev-parse", "HEAD").decode().strip()
+    (repo / "other.txt").write_text("x", encoding="utf-8")
+    commit_all(repo, "second")
+    git(repo, "tag", "moving", first)
+    calls: list[str] = []
+    real = changes.resolve_base
+
+    def counting(*args: Any, **kwargs: Any) -> Any:
+        calls.append(args[2])
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(changes, "resolve_base", counting)
+    document = run(capsys, "--base", "moving")
+    assert calls == ["moving"]
+    assert document["base"]["commit"] == first

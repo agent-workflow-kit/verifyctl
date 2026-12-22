@@ -205,6 +205,7 @@ kill_grace: 10s
 lock_wait: 60s                          # how long `run` waits for the tree lock (`--wait`)
 log_max_bytes: 5242880
 retention: 30d                          # how long `prune` keeps records
+max_attempts: 3                         # `decide`: failed attempts that block, 1 to 20
 mask_env: [GH_TOKEN, GITHUB_TOKEN]      # values masked in logs
 drop_env: []                            # variables removed from each step's environment
 repos:

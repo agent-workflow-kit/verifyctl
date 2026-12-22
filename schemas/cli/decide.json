@@ -1,0 +1,237 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "verifyctl/cli/decide.json",
+  "title": "verifyctl decide",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "decision",
+    "verified",
+    "code",
+    "reason",
+    "result",
+    "run_id",
+    "tier",
+    "commit",
+    "base",
+    "merge_base",
+    "declaration_digest",
+    "coverage",
+    "dirty",
+    "changed_during_run",
+    "attempt",
+    "cap",
+    "exhausted",
+    "counted",
+    "summary"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": 1
+    },
+    "decision": {
+      "enum": [
+        "allow",
+        "block"
+      ]
+    },
+    "verified": {
+      "type": "boolean",
+      "description": "true only for a pass of this run (any scope; not a clean pass). Every allow with verified false was not verified."
+    },
+    "code": {
+      "type": "string",
+      "pattern": "^[a-z_]{1,32}$",
+      "description": "One word for what happened; an open set (a new one is additive): pass, step_failed, interrupted, deadline, no_declaration, not_enabled, no_steps, no_changes, tier_missing, busy, stale_step, untrusted_tree, usage, invalid_config, invalid_declaration, bad_base, not_a_work_tree, not_found, git_unavailable, internal, counter_unavailable. A caller treats an unknown value as not verified."
+    },
+    "reason": {
+      "type": "string",
+      "maxLength": 240,
+      "pattern": "^[ -~]*$",
+      "description": "ASCII text made only of fixed words and numbers verifyctl produced; never repository text."
+    },
+    "result": {
+      "anyOf": [
+        {
+          "enum": [
+            "pass",
+            "fail",
+            "not_declared"
+          ]
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "run_id": {
+      "anyOf": [
+        {
+          "$ref": "../defs.json#/$defs/run_id"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "tier": {
+      "$ref": "../defs.json#/$defs/tier"
+    },
+    "commit": {
+      "anyOf": [
+        {
+          "$ref": "../defs.json#/$defs/sha"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "base": {
+      "anyOf": [
+        {
+          "$ref": "../defs.json#/$defs/sha"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "merge_base": {
+      "anyOf": [
+        {
+          "$ref": "../defs.json#/$defs/sha"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "declaration_digest": {
+      "anyOf": [
+        {
+          "type": "string",
+          "pattern": "^sha256:[0-9a-f]{64}$"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "coverage": {
+      "anyOf": [
+        {
+          "enum": [
+            "all",
+            "partial"
+          ]
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "dirty": {
+      "anyOf": [
+        {
+          "type": "boolean"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "changed_during_run": {
+      "anyOf": [
+        {
+          "type": "boolean"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "attempt": {
+      "anyOf": [
+        {
+          "type": "integer",
+          "minimum": 1
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "cap": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 20
+    },
+    "exhausted": {
+      "type": "boolean"
+    },
+    "counted": {
+      "type": "boolean"
+    },
+    "summary": {
+      "anyOf": [
+        {
+          "$ref": "../defs.json#/$defs/summary"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "verified": {
+            "const": true
+          }
+        },
+        "required": [
+          "verified"
+        ]
+      },
+      "then": {
+        "properties": {
+          "decision": {
+            "const": "allow"
+          },
+          "result": {
+            "const": "pass"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "decision": {
+            "const": "block"
+          }
+        },
+        "required": [
+          "decision"
+        ]
+      },
+      "then": {
+        "properties": {
+          "verified": {
+            "const": false
+          },
+          "exhausted": {
+            "const": false
+          },
+          "attempt": {
+            "type": "integer"
+          }
+        }
+      }
+    }
+  ]
+}

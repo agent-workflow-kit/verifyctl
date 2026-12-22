@@ -18,6 +18,8 @@ lock_wait: 60s
 log_max_bytes: 5242880
 # How long records and logs are kept. Above zero.
 retention: 30d
+# `decide`: how many counted failed attempts block before it lets the worker go. 1 to 20.
+max_attempts: 3
 # Absolute path of git; null uses the first one on PATH.
 git_bin: null
 # The values of these variables are masked in step logs. Setting this replaces the list.

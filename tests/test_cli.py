@@ -402,12 +402,62 @@ def test_help_wins_next_to_invalid_values(
     assert seen == []
 
 
-@pytest.mark.parametrize("command", [c for c in COMMANDS])
-def test_help_of_every_command_next_to_a_missing_required_value(
-    command: str, capsys: pytest.CaptureFixture[str]
-) -> None:
+@pytest.mark.parametrize("command", COMMANDS)
+def test_plain_help_of_every_command(command: str, capsys: pytest.CaptureFixture[str]) -> None:
     assert cli.main([command, "--help"]) == 0
     assert capsys.readouterr().out.startswith(f"usage: verifyctl {command}")
+
+
+# The value of --config/--tree is skipped: a command name there is not the command asked about.
+HELP_AFTER_GLOBAL_VALUES = [
+    ("validate", "--config run validate --config --help"),
+    ("prune", "--tree last prune --older-than --help"),
+    ("last", "--config run --config validate last --tier x --help"),
+    ("run", "--tree validate --config last run --tier x --help"),
+]
+
+
+@pytest.mark.parametrize(("command", "argv"), HELP_AFTER_GLOBAL_VALUES)
+def test_help_skips_the_values_of_config_and_tree(
+    command: str,
+    argv: str,
+    seen: list[argparse.Namespace],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    assert cli.main(shlex.split(argv)) == 0
+    assert capsys.readouterr().out.startswith(f"usage: verifyctl {command}")
+    assert seen == []
+
+
+def _files_under(root: Path) -> dict[str, bytes | None]:
+    return {
+        str(path.relative_to(root)): path.read_bytes() if path.is_file() else None
+        for path in sorted(root.rglob("*"))
+    }
+
+
+def test_help_next_to_invalid_values_writes_nothing(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    seen: list[argparse.Namespace],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    cwd = tmp_path / "cwd"
+    cwd.mkdir()
+    output = tmp_path / "out" / "result.json"
+    output.parent.mkdir()
+    output.write_text("previous result")
+    monkeypatch.chdir(cwd)
+    home = Path(os.environ["HOME"])
+    before = (_files_under(tmp_path), _files_under(home))
+
+    line = ["run", "--tier", "x", "--output", str(output), "--wait", "zz", "--help"]
+    assert cli.main(line) == 0
+
+    assert capsys.readouterr().out.startswith("usage: verifyctl run")
+    assert output.read_text() == "previous result"
+    assert (_files_under(tmp_path), _files_under(home)) == before
+    assert seen == []
 
 
 @pytest.mark.parametrize(

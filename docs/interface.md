@@ -6,6 +6,9 @@ directory describes the same JSON shapes. Reasons for the choices are in
 [`design.md`](design.md). Issues and other repos link to the headings here, so a heading is a
 stable anchor and is not renamed.
 
+**Status: stable (1.0).** The interface is frozen; changes follow
+[Schema evolution](#schema-evolution).
+
 ## Concepts
 
 `verifyctl` runs the checks a repository declares and reports the result.
@@ -1004,10 +1007,9 @@ changes in between.
 
 ## Schema evolution
 
-The policy for changes to everything a caller reads, from 1.0 on. It follows the design guide
-(section 13: semver, a breaking change after 1.0 is a `!` commit and a registry update) and adds
-what that section leaves open. Before 1.0 any of this may change, as a `feat` whose title names
-the break.
+The policy for changes to everything a caller reads, in force since 1.0.0. It follows the design
+guide (section 13: semver, a breaking change after 1.0 is a `!` commit and a registry update) and
+adds what that section leaves open. Before 1.0 any of this could change.
 
 **Versions.** A JSON document of the interface carries its own `schema_version` (an integer,
 `1` today) as the first key: every `--json` result and error envelope, and `record.json`. It
@@ -1184,7 +1186,7 @@ The `VERIFYCTL_*` variables that [steps receive](#step-environment) are outputs,
 
 ## Hooks, audit and TUI
 
-0.x has no hooks, no `audit.jsonl` (no external action), no `--actor` or `--decision-id`, no
+1.0 has no hooks, no `audit.jsonl` (no external action), no `--actor` or `--decision-id`, no
 scheduled command and no TUI. See [`design.md`](design.md#deviations-from-the-design-guide).
 
 ## Platform notes

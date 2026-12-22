@@ -72,7 +72,7 @@ answer they can act on without reading the output.
 | §4.3 concurrency | The per-tree lock is a kernel `flock`, not a lease in `state.db`, and a caller that cannot get it exits 20 (`busy`) after a bounded wait instead of 0 "already running". | The kernel releases the lock when the holder dies. `run` is not a periodic command, and a caller must not read "someone else is running" as a result for its own change. |
 | §5 repo ids | A repo with no usable remote is `local/<name>` with a `clone` path; a `local/` entry also wins over the remote id. `run`, `validate` and `show-declaration` take no `--repo`. | D12, D13. |
 | §6 audit | No `audit.jsonl`, `--actor`, `--decision-id` or `export`. | `verifyctl` takes no external action. |
-| §8 hooks | No hooks in 0.x. | No consumer. Pre-run and post-run hooks are a 1.x idea; adding them is additive. |
+| §8 hooks | No hooks in 1.0. | No consumer. Pre-run and post-run hooks are a 1.x idea; adding them is additive. |
 
 A file in the repository choosing the commands to run is not in this table: the shared rule that
 repo files never choose commands is being changed for `verifyctl` and `wtctl` together, under

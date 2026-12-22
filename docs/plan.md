@@ -71,8 +71,8 @@ to land with the code):
 | 8 | #72 | hooks, `hook_failed`, `hooks_s` | after #69 (`repo_defaults`); uses the runner and the lock entry; touches `run`, `decide`, `show-run` |
 | 9 | #76 | parallel packages | last: the largest; after #72 (the lock entry and runner already handle a second kind of process) and #79 (`max_parallel`) |
 
-Issues #69, #72 and #76 are the ones that touch behaviour of a run and need a live check; #73,
-#74, #75 and #77 are small and independent of each other. #78 and #79 share config code and the
+Issues #69, #72 and #76 are the ones that touch behaviour of a run and need a live check;
+issues #73, #74, #75 and #77 are small and independent of each other. #78 and #79 share config code and the
 precedence rules, so they are not run in parallel; #69, #72 and #79 all add keys to the config
 schema.
 

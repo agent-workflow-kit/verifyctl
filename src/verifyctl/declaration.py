@@ -118,6 +118,23 @@ def _check_dirs(declared: Declaration, root: str, where: str) -> None:
                     )
 
 
+def _check_wrapped(declared: Declaration, config: Config, repo_id: str | None, where: str) -> None:
+    """With a step wrapper, a ``run[0]`` that starts with ``-`` could be read as the wrapper's
+    own option (interface.md, Step wrapper)."""
+    if not config.repo(repo_id).step_wrapper:
+        return
+    lists = [("", declared)]
+    lists += [(f"packages.{name}.", package) for name, package in declared.packages.items()]
+    for prefix, owner in lists:
+        for tier, steps in (("lite", owner.lite), ("full", owner.full)):
+            for index, step in enumerate(steps or ()):
+                if step.run[0].startswith("-"):
+                    raise _invalid(
+                        f"{where}{prefix}{tier}.{index}.run: the command must not start with "
+                        "'-' when a step_wrapper is set"
+                    )
+
+
 def read_committed(root: str) -> tuple[Declaration, dict[str, Any]]:
     """Parse and check the committed file, enabled or not. ``run`` goes through ``load``."""
     file = os.path.join(root, FILE_NAME)
@@ -194,8 +211,10 @@ def load(
             found = _read_base(repo, base_commit, root)
             if found is None:
                 return Loaded(Source.NONE, NotDeclared.NO_DECLARATION)
+            _check_wrapped(found[0], config, repo_id, f"{FILE_NAME} at the base commit: ")
             return Loaded(decision.source, None, found[0], found[1], "base")
         declared, parsed = read_committed(root)
+        _check_wrapped(declared, config, repo_id, f"{os.path.join(root, FILE_NAME)}: ")
         return Loaded(decision.source, None, declared, parsed, "working_tree")
     if decision.source is Source.NONE:
         return Loaded(decision.source, decision.reason)
@@ -205,6 +224,7 @@ def load(
     declared = parse_declaration(mapping)  # config loading has checked the shape
     where = f"{config.declaration_file(repo_id)}: repos.{repo_id}.declaration."
     _check_dirs(declared, root, where)
+    _check_wrapped(declared, config, repo_id, where)
     return Loaded(decision.source, None, declared)
 
 
@@ -244,7 +264,7 @@ def digest(loaded: Loaded, config: Config, repo_id: str | None) -> str | None:
     declared = loaded.declaration
     if declared is None:
         return None
-    form = {
+    form: dict[str, Any] = {
         "version": _DIGEST_VERSION,
         "source": loaded.source.value,
         "drop_env": sorted(set(config.drop_env)),
@@ -260,6 +280,9 @@ def digest(loaded: Loaded, config: Config, repo_id: str | None) -> str | None:
             for name, package in declared.packages.items()
         },
     }
+    wrapper = config.repo(repo_id).step_wrapper
+    if wrapper:  # only when set: a setup without one keeps its digests
+        form["step_wrapper"] = list(wrapper)
     text = json.dumps(form, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
     return DIGEST_PREFIX + hashlib.sha256(text.encode("ascii")).hexdigest()
 

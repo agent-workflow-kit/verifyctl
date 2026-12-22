@@ -119,6 +119,18 @@ def _git_bin(value: str) -> str:
     return value
 
 
+def _wrapper_entry(value: str) -> str:
+    if "\0" in value:
+        raise ValueError("must not hold NUL")
+    return value
+
+
+def _wrapper(value: list[str]) -> list[str]:
+    if not value[0].startswith("/"):
+        raise ValueError("the first entry must be an absolute path")
+    return value
+
+
 Positive = Annotated[float, BeforeValidator(_positive)]
 Encodable = AfterValidator(_encodable)
 EnvName = Annotated[str, AfterValidator(_env_name), Encodable]
@@ -155,6 +167,15 @@ class RepoEntry(_Model):
     declaration: Annotated[dict[str, Any], AfterValidator(_declaration)] | None = None
     # ~/ expanded, not resolved
     clone: Annotated[str, Encodable, AfterValidator(_clone)] | None = None
+    # User config only (interface.md, Step wrapper): the argv put in front of every step.
+    step_wrapper: (
+        Annotated[
+            list[Annotated[str, AfterValidator(_wrapper_entry), Encodable]],
+            Field(min_length=1, max_length=64),
+            AfterValidator(_wrapper),
+        ]
+        | None
+    ) = None
     step_timeout: StepTimeoutOverride = Field(default_factory=StepTimeoutOverride)
 
 

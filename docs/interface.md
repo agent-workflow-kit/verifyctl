@@ -51,9 +51,6 @@ caller's full environment and permissions. `verifyctl` is not a sandbox.
 
 ### Tainted trees and the step wrapper
 
-> **Planned, not yet implemented (issue #58).** Specified ahead of the code, as the
-> first interface was; the implementing pull request removes this note.
-
 **Tainted.** A working tree is **tainted** when anything that can write to it may have been
 influenced by text the user did not write and review: a session or process that read third-party
 or downloaded content (web pages, vendored or generated files, issue and pull request text,
@@ -1454,7 +1451,7 @@ pass ([Why a step did not pass](#why-a-step-did-not-pass)). A record written by 
 version has no `cause`.
 
 `declaration` also has `read_from` (`working_tree` or `base` for a committed declaration, null
-otherwise; [Declaration policy](#declaration-policy)) and, planned (#58), `wrapped` (true when a
+otherwise; [Declaration policy](#declaration-policy)) and `wrapped` (true when a
 [step wrapper](#step-wrapper) was applied to the steps, false when none was). A version that has
 them always prints them; they are absent only in records written by an older version.
 
@@ -1646,7 +1643,7 @@ repos:
   github.com/example/shop:
     enabled: true              # the committed .verifyctl.yaml may run
     declaration_policy: base_only             # read it at the --base commit
-    step_wrapper: [/usr/local/bin/confine, --no-network, --]   # prefix of every step (#58)
+    step_wrapper: [/usr/local/bin/confine, --no-network, --]   # prefix of every step
   local/notes:
     clone: ~/src/notes         # required for local/ ids, only allowed there
     declaration:

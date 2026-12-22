@@ -38,6 +38,8 @@ repos: {}
 #     enabled: true
 #     step_timeout:
 #       full: 45m
+#     # Put in front of every step; absolute first entry, last entry ends the wrapper's options.
+#     # step_wrapper: [/usr/local/bin/confine, --no-network, --]
 #   github.com/example/legacy:
 #     declaration:
 #       version: 1

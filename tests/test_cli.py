@@ -16,6 +16,7 @@ from verifyctl.gateway import ChildSpec, SubprocessGateway
 
 COMMANDS = {
     "run": ["run", "--tier", "lite"],
+    "decide": ["decide", "--tier", "lite"],
     "validate": ["validate"],
     "show-declaration": ["show-declaration"],
     "last": ["last", "--tier", "full"],
@@ -54,7 +55,7 @@ def error_of(out: str) -> dict[str, str]:
 
 # --- no unimplemented path looks like a pass ---
 
-IMPLEMENTED = {"run", "validate", "show-declaration", "prune", "last", "schema"}
+IMPLEMENTED = {"run", "decide", "validate", "show-declaration", "prune", "last", "schema"}
 
 
 @pytest.mark.parametrize("name", [n for n in COMMANDS if n not in IMPLEMENTED])

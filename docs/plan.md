@@ -36,7 +36,7 @@ D45); every issue is a `feat` and additive. Dependencies decide the order:
 | Order | Issue | Delivers | Depends on |
 |---|---|---|---|
 | 1 | #56 | `run --summary`: the bounded failure summary and the shared log-tail cleaning | none |
-| 2 | #55 | `decide`: decision document, retry counter, `prune` knows `counters/` | #56 (summary); `--deadline` is added by #60 |
+| 2 | #55 (done) | `decide`: decision document, retry counter, `prune` knows `counters/` | #56 (summary); `--deadline` is added by #60 |
 | 3 | #57 | `declaration_policy: base_only` | none; touches `config` and `declaration` |
 | 4 | #58 | tainted definition, `step_wrapper`, digest key | after #57 (same config and digest code) |
 | 5 | #59 | `changed_files` in the result | none |

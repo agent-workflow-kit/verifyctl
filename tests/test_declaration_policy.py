@@ -171,6 +171,19 @@ def test_a_committed_edit_after_the_base_is_not_run(
     assert document["declaration"]["differs_from_base"] is True
 
 
+def test_decide_runs_the_declaration_at_the_base_and_reports_the_base(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    base = git(repo, "rev-parse", "HEAD").decode().strip()
+    strict = run(capsys)["declaration"]["digest"]
+    (repo / FILE).write_text(WEAK, encoding="utf-8")  # an edit the session made
+    decision = other(capsys, "decide", "--tier", "lite", "--scope", "all")
+    assert decision["base"] == base
+    assert decision["merge_base"] == base
+    assert decision["decision"] == "allow"
+    assert decision["declaration_digest"] == strict  # the committed file ran, not the edit
+
+
 # --- absent or unreadable at the base ---
 
 

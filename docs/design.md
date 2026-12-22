@@ -159,8 +159,8 @@ changes the schema, the model and the golden tests together:
 | #59 | `cli/run.json`, `cli/run-dry-run.json` | `changed_files` (array of at most 200 `x-untrusted` strings, or null), `changed_files_truncated` (boolean), `changed_files_altered` (integer); optional in the schema for the same reason |
 | #60 | `defs.json` `reason` | add `deadline`; `log.json` follows, as it refers to the same definition |
 | #58, #57 (landed), #55 | `config.json` | per repo `step_wrapper` (array of 1 to 64 strings, the first matching `^/`) and `declaration_policy` (`working_tree`, `base_only`); top level `max_attempts` (integer 1 to 20) |
-| #55 | `cli/decide.json` (new) | the decision document of interface.md; `code` an open string with the documented list; `verified: true` implies `decision` `allow` and `result` `pass`; `block` implies `verified` false and `exhausted` false |
-| #55 | `cli/prune.json` | optional `counters_removed` (integer) |
+| #55 (done) | `cli/decide.json` (new) | the decision document of interface.md; `code` an open string with the documented list; `verified: true` implies `decision` `allow` and `result` `pass`; `block` implies `verified` false and `exhausted` false |
+| #55 (done) | `cli/prune.json` | optional `counters_removed` (integer) |
 | #64 | `cli/show-run-log.json` (new) | the `--log --json` document; the record itself has the `cli/run` schema |
 
 ## Spikes

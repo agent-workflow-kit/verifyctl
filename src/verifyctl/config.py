@@ -168,6 +168,7 @@ class Config(_Model):
         int, BeforeValidator(_byte_count), Field(ge=1024, le=MAX_LOG_BYTES)
     ] = 5 * 1024 * 1024
     retention: Annotated[float, BeforeValidator(_retention)] = 30 * 86400.0
+    max_attempts: Annotated[int, Field(ge=1, le=20)] = 3
     git_bin: Annotated[str, AfterValidator(_git_bin), Encodable] | None = None
     mask_env: list[EnvName] = Field(
         default_factory=lambda: [

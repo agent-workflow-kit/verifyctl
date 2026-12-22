@@ -46,6 +46,10 @@
     "kept": {
       "type": "integer",
       "minimum": 0
+    },
+    "counters_removed": {
+      "type": "integer",
+      "minimum": 0
     }
   }
 }

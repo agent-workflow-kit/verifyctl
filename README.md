@@ -171,6 +171,7 @@ and is reported (`tier_missing`).
 | `decide` | the flags of `run` except `--dry-run`, plus `--max-attempts N` (1 to 20), `--partial allow\|block`, `--summary BYTES` (default 1500), `--no-count`, `--reset`; always prints one decision document and exits 0 for every started run |
 | `last` | `--tier lite\|full` (required), `--any-branch`, `--repo ID` |
 | `prune` | `--older-than DURATION`, `--dry-run` |
+| `show-run` | `RUN_ID` (required), `--log STEP`, `--bytes N` (with `--log`) |
 | `schema` | `--list`, or a `NAME` (such as `cli/run`): the JSON Schemas of the installed version |
 
 [`docs/interface.md`](docs/interface.md) is the full reference.
@@ -377,8 +378,12 @@ A late usage error (a typo in `--output`, `--tree` or `--scope`) is `allow` with
 and `code` `usage` on every call and the check never runs: validate the flags once at install time
 and treat repeated `usage` as a broken hook. `--no-count` answers without touching the counter and
 `--reset` starts a new task at attempt 1.
-Planned: `--deadline` (#60) and `show-run RUN_ID` (#64). See
-[`docs/interface.md`](docs/interface.md#decide).
+A hook that was killed before it read the result finds the run id in `--output`, or in the newest
+`run` line of `log.jsonl` in the state directory, and reads the stored result with
+`verifyctl show-run RUN_ID [--json]`; `show-run RUN_ID --log STEP [--bytes N]` prints a bounded,
+cleaned and masked tail of one step's log. It needs no working tree. Planned: `--deadline` (#60).
+See [`docs/interface.md`](docs/interface.md#decide) and
+[`show-run`](docs/interface.md#show-run).
 
 `verifyctl` needs only a working tree and a base ref. It does not depend on worktrees, on any
 other tool or on a harness, so the same calls work anywhere.

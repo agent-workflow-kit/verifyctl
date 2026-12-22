@@ -768,9 +768,6 @@ time). Nothing in it comes from the repository.
 
 ### show-run
 
-> **Planned, not yet implemented (issue #64).** Specified ahead of the code, as the
-> first interface was; the implementing pull request removes this note.
-
 ```text
 verifyctl show-run RUN_ID [--json] [--log STEP [--bytes N]]
 ```
@@ -789,15 +786,20 @@ The record directory stays private; this command is the supported way to read it
   id is looked up as `runs/<repo key>/<RUN_ID>/record.json` in each repo key directory, needing
   no working tree and no repo id, as `last --repo`; the first match counts. A `runs/<repo key>`
   that is not usable (a symlink, another owner, group- or world-writable) is skipped with a
-  warning on stderr, so one unusable directory does not fail every lookup. `show-run` reads no
-  config.
+  warning on stderr, so one unusable directory does not fail every lookup; the warning is also
+  given when no key has the run (`not_found`). A run directory that is not usable (below) under an
+  earlier key is `internal` even if a good copy exists under a later key. `show-run` reads no
+  config: a global `--config` is still validated like for any command (a missing file is a usage
+  error), but its content is never read.
 - **The record.** A run directory that is a symlink, owned by another user or group- or
   world-writable is `internal` (exit 1), as is a record that is damaged or whose own `run_id`
-  differs from `RUN_ID`. A record of a newer `schema_version` than this `verifyctl` understands
+  differs from `RUN_ID`, or that is not a regular file of this user with one link (as the log). A record of a newer `schema_version` than this `verifyctl` understands
   is `not_found`, with a message that says so, as `prune` keeps what it does not understand. Without `--log` the output is the record, with the
   schema of [`run`](#run-result) (also an `incomplete` one: `reason` `incomplete`, `finished`
   null, which a still-running run also shows). With `--json` the document is **re-serialised from
-  the validated record**, not copied from the file; without it, a short human summary.
+  the validated record**, not copied from the file (a field the file lacks is printed with its
+  default, except `declaration.wrapped`, which is omitted when the record lacks it); without it,
+  a short human summary.
 - **`--log STEP`.** A bounded tail of one step's stored log. `--bytes N` (64 to 8192, default
   1500) is allowed only with `--log` (else a usage error). `STEP` is **all digits**: the 1-based
   position in `steps` (a position outside the record's steps is a usage error); **otherwise** a
@@ -812,7 +814,8 @@ The record directory stays private; this command is the supported way to read it
   built-in secret patterns (the `mask_env` values were masked when the log was written; this
   command reads no config), with the same fixed header line as the summary and the window and
   cut rules of the [failure summary](#failure-summary). With `--json` the document is
-  `cli/show-run-log` (a schema that comes with the implementation); without it, the header line
+  [`schemas/cli/show-run-log.json`](../schemas/cli/show-run-log.json) (`schema_version`, `run_id`,
+  `position`, `name`, `header`, `tail`, `bytes`; `name` and `tail` `x-untrusted`); without it, the header line
   and then the tail as plain text.
 - **Unknown id:** exit 10 with the error envelope `code` `not_found`, as `last` does for no
   pass; so is a pruned run.

@@ -288,6 +288,14 @@ _NON_BLANK = re.compile(rb"\S")
 _DROPPED_PREFIX = b"[verifyctl: earlier output dropped;"
 
 
+def strip_dropped(data: bytes) -> bytes:
+    """``data`` of a stored log without its first line when that is the line that says earlier
+    output was dropped (it is not output of the step)."""
+    if data.startswith(_DROPPED_PREFIX) and b"\n" in data:
+        return data[data.find(b"\n") + 1 :]
+    return data
+
+
 def cut_tail(data: bytes, limit: int) -> bytes:
     """The last ``limit`` bytes of ``data`` or fewer: from a line start when one leaves some
     text, else from a character boundary. ``data`` is UTF-8."""

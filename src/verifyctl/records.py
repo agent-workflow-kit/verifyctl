@@ -565,6 +565,167 @@ def find_last(
     return None
 
 
+# --- show-run ---
+
+# What ``show-run --log`` reads of a stored log: its end. A log is at most ``log_max_bytes``
+# (user config) long when written, which this command does not read.
+MAX_LOG_READ = 16 * 1024 * 1024
+_NEWEST_VERSION = 1
+
+
+@dataclass(frozen=True)
+class StoredRun:
+    """A run found by id: its validated record and its run directory, open as ``fd`` until
+    ``close`` (or the end of a ``with`` block)."""
+
+    record: Record
+    fd: int
+    path: str  # of the run directory, for messages
+
+    def close(self) -> None:
+        os.close(self.fd)
+
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(
+        self,
+        kind: type[BaseException] | None,
+        value: BaseException | None,
+        traceback: TracebackType | None,
+    ) -> None:
+        self.close()
+
+
+def _stored_record(run_fd: int, run_id: str, path: str) -> Record | None:
+    """The record of the run directory; ``None`` if there is none. ``not_found`` for one of a
+    newer version, ``internal`` for one that is damaged or of another run."""
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
+    try:
+        fd = os.open(RECORD, flags, dir_fd=run_fd)
+    except FileNotFoundError:
+        return None
+    except OSError as error:
+        raise _internal(f"cannot read {path}/{RECORD}: {error.strerror}") from None
+    try:
+        with os.fdopen(fd, "rb") as file:
+            info = os.fstat(file.fileno())
+            if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_nlink != 1:
+                raise _internal(f"cannot read {path}/{RECORD}: not a plain file of this user")
+            data = file.read(MAX_RECORD_BYTES + 1)
+    except OSError as error:
+        raise _internal(f"cannot read {path}/{RECORD}: {error.strerror}") from None
+    if len(data) <= MAX_RECORD_BYTES:
+        try:
+            document = json.loads(data)
+        except (ValueError, RecursionError):
+            document = None
+        version = document.get("schema_version") if isinstance(document, dict) else None
+        if type(version) is int and version > _NEWEST_VERSION:
+            raise VerifyctlError(
+                ErrorCode.NOT_FOUND,
+                f"run {run_id} was recorded by a newer verifyctl (schema_version {version});"
+                " upgrade to read it",
+            )
+        record = parse_record(data)
+        if record is not None and record["run_id"] == run_id:
+            return record
+    raise _internal(f"the record {path}/{RECORD} is damaged or not of run {run_id}")
+
+
+def find_run(
+    root: str | os.PathLike[str], run_id: str, warn: Callable[[str], None]
+) -> StoredRun | None:
+    """The run ``run_id`` (a valid run id), looked up as ``runs/<key>/<run_id>`` in every repo key
+    directory in key order; the first with a record wins. Creates and changes nothing. ``None``
+    if there is none. A repo key directory that is not usable is skipped with a ``warn``; a run
+    directory that is not usable, and a record that is damaged, are ``internal``. The caller
+    closes the result."""
+    root_path = os.fspath(root).rstrip("/")
+    path = root_path
+    try:
+        root_fd = open_existing_dir(path, path, None, tighten=False)
+        if root_fd is None:
+            return None
+        try:
+            path = f"{root_path}/runs"
+            runs_fd = open_existing_dir(path, "runs", root_fd, tighten=False)
+        finally:
+            os.close(root_fd)
+        if runs_fd is None:
+            return None
+        try:
+            for key in sorted(k for k in os.listdir(runs_fd) if _KEY.fullmatch(k)):
+                path = f"{root_path}/runs/{key}"
+                found = _find_in_key(runs_fd, key, path, run_id, warn)
+                if found is not None:
+                    return found
+        finally:
+            os.close(runs_fd)
+    except OSError as error:
+        raise _internal(f"cannot read {path}: {error.strerror}") from None
+    return None
+
+
+def _find_in_key(
+    runs_fd: int, key: str, path: str, run_id: str, warn: Callable[[str], None]
+) -> StoredRun | None:
+    try:
+        repo_fd = open_existing_dir(path, key, runs_fd, tighten=False)
+    except VerifyctlError as error:
+        warn(f"skipped {path}: {error.message}")
+        return None
+    if repo_fd is None:
+        return None
+    try:
+        run_path = f"{path}/{run_id}"
+        run_fd = open_existing_dir(run_path, run_id, repo_fd, tighten=False)
+    finally:
+        os.close(repo_fd)
+    if run_fd is None:
+        return None
+    try:
+        record = _stored_record(run_fd, run_id, run_path)
+    except BaseException:
+        os.close(run_fd)
+        raise
+    if record is None:
+        os.close(run_fd)
+        return None
+    return StoredRun(record, run_fd, run_path)
+
+
+def read_stored_log(run: StoredRun, name: str) -> bytes | None:
+    """The end (at most ``MAX_LOG_READ`` bytes) of the file ``name`` of the run directory; ``None``
+    if there is none. It is opened relative to the directory without following a link, and must
+    be a regular file of this user with one link, else ``internal``."""
+    path = run.path
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
+    try:
+        fd = os.open(name, flags, dir_fd=run.fd)
+    except FileNotFoundError:
+        return None
+    except OSError as error:
+        raise _internal(f"cannot read {path}/{name}: {error.strerror}") from None
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_nlink != 1:
+            raise _internal(f"cannot read {path}/{name}: not a plain file of this user")
+        start = max(info.st_size - MAX_LOG_READ, 0)
+        want = info.st_size - start
+        data = bytearray()
+        while len(data) < want:
+            chunk = os.pread(fd, min(1024 * 1024, want - len(data)), start + len(data))
+            if not chunk:
+                break
+            data += chunk
+        return bytes(data)
+    except OSError as error:
+        raise _internal(f"cannot read {path}/{name}: {error.strerror}") from None
+    finally:
+        os.close(fd)
+
+
 def prune(
     root: str | os.PathLike[str],
     older_than_s: float,

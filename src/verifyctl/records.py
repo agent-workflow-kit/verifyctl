@@ -547,8 +547,8 @@ def prune(
     running: Running | None = None,
 ) -> Pruned:
     """Delete the runs that started more than ``older_than_s`` ago, of one repo or of all,
-    keeping the newest clean pass of each repo, tier and declaration digest. Creates nothing and
-    logs nothing."""
+    keeping, per repo and tier, the newest clean pass and the newest of each of the
+    ``KEPT_DECLARATIONS`` newest declarations. Creates nothing and logs nothing."""
     root = os.fspath(root).rstrip("/")
     if running is None:
         running = lock.running_check(root)

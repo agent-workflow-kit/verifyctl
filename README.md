@@ -348,6 +348,23 @@ verifyctl run --tier full --base <ref> --output /path/outside/the/tree/result.js
 **Safety.** Never run it on third-party or tainted trees: the declared checks run repository
 code. The checks protect against accidents, not against an agent that cheats.
 
+**Tainted trees.** A working tree is tainted when anything that can write to it may have been
+influenced by text you did not write and review: a model-driven worker that read third-party or
+downloaded content, another person's branch, unreviewed generated files. `verifyctl` cannot tell
+and trusts you to say. Do not run it on a tainted tree unless every step runs inside a step
+wrapper you trust to confine it (`step_wrapper` in your user config, never in the repository);
+see [`docs/interface.md`](docs/interface.md#tainted-trees-and-the-step-wrapper) (planned, #58).
+The worker session itself must not be able to write your config, the state directory or the
+wrapper, or it chooses what runs. Also keep the declaration out of the tree's reach (a user-config declaration, or
+`declaration_policy: base_only`, #57).
+
+**Calling from a hook (planned, #55 to #60, #64).** A caller that stops a worker on a failed check
+can run `verifyctl decide --tier lite --base <start commit> --deadline <limit>`, which always
+exits 0 and prints one document: `decision` (`allow` or `block`), `verified`, a short safe
+`reason`, a bounded failure `summary` and a retry count that gives up after three failed
+attempts. Exit 0 is not a pass there; only `verified: true` is. `show-run RUN_ID` reads a stored
+result later. See [`docs/interface.md`](docs/interface.md#decide).
+
 `verifyctl` needs only a working tree and a base ref. It does not depend on worktrees, on any
 other tool or on a harness, so the same calls work anywhere.
 

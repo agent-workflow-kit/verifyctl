@@ -27,6 +27,28 @@ with repo-declared commands.
 
 Tracking issues: #22 (follow-ups in other tools) and #23 (1.x ideas).
 
+## Post-1.0: hook support
+
+For a caller that runs `verifyctl` from a hook of an agent harness (a Stop-type hook, say). The
+design is in [`interface.md`](interface.md) (sections marked Planned) and `design.md` (D37 to
+D45); every issue is a `feat` and additive. Dependencies decide the order:
+
+| Order | Issue | Delivers | Depends on |
+|---|---|---|---|
+| 1 | #56 | `run --summary`: the bounded failure summary and the shared log-tail cleaning | none |
+| 2 | #55 | `decide`: decision document, retry counter, `prune` knows `counters/` | #56 (summary); `--deadline` is added by #60 |
+| 3 | #57 | `declaration_policy: base_only` | none; touches `config` and `declaration` |
+| 4 | #58 | tainted definition, `step_wrapper`, digest key | after #57 (same config and digest code) |
+| 5 | #59 | `changed_files` in the result | none |
+| 6 | #64 | `show-run` | #56 (log-tail helper) |
+| 7 | #60 | `--deadline`, reason `deadline`, the hooks and worktree section | #55 for `decide`; verifies against a real second worktree |
+| 8 | #61, #62, #63 | docs and examples only: a suggest-a-declaration guide (no detecting command), a cookbook, a feed for a policy tool; they live in `docs/hooks.md` and `examples/hooks/` | the code above |
+
+Issues #55 to #58 form the first release group, then #59, #64, #60 and the docs; #57 and #58 share the
+config and digest code, so they are not run in parallel. Each pull request removes the Planned
+note of its sections and changes the schemas listed in `design.md` (Schema changes to land with
+the code), so `make verify` stays green.
+
 ## Compatibility policy after 1.0
 
 Decided in #49, specified in [`interface.md`](interface.md#schema-evolution): removing, renaming
@@ -81,6 +103,6 @@ The interface is **frozen at 1.0 (status stable)**. What was and was not verifie
 | next 0.x | stage 3 | safe concurrent use and `last` |
 | first usable 0.x | stage 4; the number is recorded on #20 and in the interface registry | workers and leads |
 | 1.0.0 | #21: a `feat!` commit with `major_on_zero = true` (done) | a stable interface |
-| 1.x | only when needed (#23): pre- and post-run hooks, result labels, a browse view, `validate --probe`, parallel steps or packages, globs in package paths | |
+| 1.x | hook support (#55 to #60, #64; see above), then only when needed (#23): pre- and post-run hooks, result labels, a browse view, `validate --probe`, parallel steps or packages, globs in package paths | |
 
 Version numbers follow from the pull request titles, so the table names content and not numbers.

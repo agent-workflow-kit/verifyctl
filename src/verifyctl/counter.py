@@ -35,6 +35,8 @@ LOCK_WAIT_S = 5.0
 CEILING_FACTOR = 3  # `total` may not pass this many times the cap
 _POLL = 0.02
 _FILE_NAME = re.compile(r"[0-9a-f]{32}\.json")
+# What ``records._replace`` leaves if it is killed between create and replace.
+_TEMPORARY_NAME = re.compile(r"\.verifyctl-[0-9a-f]{16}\.tmp")
 _DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 _TIME = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ")
 _KEYS = {"v", "tier", "tree_dev", "tree_ino", "digest", "count", "total", "updated"}
@@ -81,6 +83,7 @@ class Verdict:
 
     attempt: int
     exhausted: bool
+    limit: str | None = None  # when exhausted: ``"count"`` (the per-digest cap) or ``"total"``
 
 
 def judge(stored: Stored | None, digest: str, cap: int) -> Verdict:
@@ -89,8 +92,11 @@ def judge(stored: Stored | None, digest: str, cap: int) -> Verdict:
     count = total = 0
     if stored is not None:
         count, total = (stored.count if stored.digest == digest else 0), stored.total
-    exhausted = count >= cap or total >= CEILING_FACTOR * cap
-    return Verdict(count + 1, exhausted)
+    if count >= cap:
+        return Verdict(count + 1, True, "count")
+    if total >= CEILING_FACTOR * cap:
+        return Verdict(count + 1, True, "total")
+    return Verdict(count + 1, False)
 
 
 def _unusable(why: str) -> Unusable:
@@ -287,7 +293,9 @@ def prune(state: str, older_than: timedelta, now: datetime, *, dry_run: bool = F
     """Remove the counters whose ``updated`` is older than ``older_than`` (a file that is not a
     valid counter, by its modification time), under the lock of ``counters/``, taken without
     blocking. The number removed (or that would be); ``None`` if there is no ``counters/``
-    directory or it is locked or not usable. Names that are not counter keys are left alone."""
+    directory or it is locked or not usable. Names that are not counter keys are left alone, but
+    a stale ``.verifyctl-<hex>.tmp`` (by its modification time) is removed too; it is not a
+    counter and is not counted."""
     try:
         root = open_existing_dir(state, state, None, tighten=False)
         if root is None:
@@ -314,9 +322,23 @@ def prune(state: str, older_than: timedelta, now: datetime, *, dry_run: bool = F
                     except OSError:
                         continue
                 removed += 1
+            elif not dry_run and _TEMPORARY_NAME.fullmatch(name):
+                if _stale_temporary(fd, name, older_than, now):
+                    with contextlib.suppress(OSError):
+                        os.unlink(name, dir_fd=fd)
         return removed
     finally:
         os.close(fd)
+
+
+def _stale_temporary(dir_fd: int, name: str, older_than: timedelta, now: datetime) -> bool:
+    try:
+        info = os.lstat(name, dir_fd=dir_fd)
+    except OSError:
+        return False
+    if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid():
+        return False
+    return now - datetime.fromtimestamp(info.st_mtime, tz=now.tzinfo) > older_than
 
 
 def _expired(dir_fd: int, name: str, older_than: timedelta, now: datetime) -> bool:

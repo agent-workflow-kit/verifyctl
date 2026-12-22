@@ -12,6 +12,7 @@ from __future__ import annotations
 import argparse
 import os
 import re
+import sys
 from dataclasses import dataclass
 from enum import Enum
 from typing import Any
@@ -22,7 +23,7 @@ from verifyctl.counter import Counters, TreeId, Unusable
 from verifyctl.errors import ErrorCode, ExitCode, VerifyctlError
 from verifyctl.gateway import SubprocessGateway, SystemClock
 from verifyctl.hardgit import HardGit
-from verifyctl.output import SCHEMA_VERSION
+from verifyctl.output import SCHEMA_VERSION, printable
 from verifyctl.statedir import state_root
 
 DEFAULT_CAP = 3
@@ -150,11 +151,13 @@ def _block_text(row: Row, attempt: int, cap: int) -> str:
     return f"{row.phrase}; attempt {attempt} of {cap}; fix it and finish again"
 
 
-def _exhausted_text(row: Row, attempt: int, cap: int) -> str:
-    return (
-        f"{row.phrase}; attempt {attempt} is past the limit of {cap} "
-        f"({counter.CEILING_FACTOR * cap} in all); not verified; report this to a human"
-    )
+def _exhausted_text(row: Row, verdict: counter.Verdict, cap: int) -> str:
+    if verdict.limit == "total":
+        limit = f"failed {counter.CEILING_FACTOR * cap} times in all, past the limit of "
+        limit += f"{counter.CEILING_FACTOR} x {cap}"
+    else:
+        limit = f"attempt {verdict.attempt} is past the limit of {cap}"
+    return f"{row.phrase}; {limit}; not verified; report this to a human"
 
 
 def decision_for(
@@ -169,7 +172,7 @@ def decision_for(
     if verdict is None:
         return Decision("allow", False, code, row.phrase)
     if verdict.exhausted:
-        text = _exhausted_text(row, verdict.attempt, cap)
+        text = _exhausted_text(row, verdict, cap)
         return Decision("allow", False, code, text, verdict.attempt, True, False)
     text = _block_text(row, verdict.attempt, cap)
     return Decision("block", False, code, text, verdict.attempt, False, wrote)
@@ -297,7 +300,19 @@ def _failed(
     made = decision_for(facts, cap, args.partial, None, wrote=False)
     if isinstance(error, VerifyctlError):
         warnings = [*warnings, f"{error.code.value}: {error.message}"]
+    elif isinstance(error, Exception):
+        # Its text can hold a secret: the type only, and with --verbose the frames.
+        warnings = [*warnings, f"unexpected {type(error).__name__}"]
+        if args.verbose:
+            _show_traceback(error)
     return _outcome(_document(args, cap, made, None), warnings)
+
+
+def _show_traceback(error: BaseException) -> None:
+    from verifyctl import cli  # here: ``cli`` imports this module
+
+    for line in cli._traceback_without_messages(error).splitlines():  # noqa: SLF001
+        cli._write(sys.stderr, printable(line) + "\n")  # noqa: SLF001
 
 
 def _count(

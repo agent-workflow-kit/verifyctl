@@ -311,7 +311,13 @@ def build_parser() -> argparse.ArgumentParser:
         return commands.add_parser(name, help=help_text, description=help_text, parents=[after])
 
     def tier(sub: argparse.ArgumentParser) -> None:
-        sub.add_argument("--tier", action=_Once, choices=("lite", "full"), required=True)
+        sub.add_argument(
+            "--tier",
+            action=_Once,
+            choices=("lite", "full"),
+            required=True,
+            help="the set of steps: lite or full",
+        )
 
     run = command("run", "run a tier")
     tier(run)
@@ -338,10 +344,21 @@ def build_parser() -> argparse.ArgumentParser:
     _value(decide_parser, "--output", metavar="FILE", help="also write the document to FILE")
     _value(decide_parser, "--summary", metavar="BYTES", help="bound of the failure summary")
     _value(decide_parser, "--max-attempts", metavar="N", help="counted failures that block")
-    decide_parser.add_argument("--partial", action=_Once, choices=("allow", "block"))
+    decide_parser.add_argument(
+        "--partial",
+        action=_Once,
+        choices=("allow", "block"),
+        help="block (default) or allow a tier that a selected package does not declare",
+    )
     counting = decide_parser.add_argument_group("the counter")
-    counting.add_argument("--no-count", action="store_true", help="read the counter, change none")
-    counting.add_argument("--reset", action="store_true", help="clear the counter first")
+    counting.add_argument(
+        "--no-count",
+        action="store_true",
+        help="read the counter, change none (not with --reset)",
+    )
+    counting.add_argument(
+        "--reset", action="store_true", help="clear the counter first (not with --no-count)"
+    )
 
     command("validate", "check config and declaration")
     command("show-declaration", "print the effective declaration and its source")

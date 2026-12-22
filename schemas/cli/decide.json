@@ -43,7 +43,7 @@
     "code": {
       "type": "string",
       "pattern": "^[a-z_]{1,32}$",
-      "description": "One word for what happened; an open set (a new one is additive): pass, step_failed, interrupted, deadline, no_declaration, not_enabled, no_steps, no_changes, tier_missing, busy, stale_step, untrusted_tree, usage, invalid_config, invalid_declaration, bad_base, not_a_work_tree, not_found, git_unavailable, internal, counter_unavailable. A caller treats an unknown value as not verified."
+      "description": "One word for what happened; an open set (a new one is additive): pass, step_failed, interrupted, deadline, no_declaration, not_enabled, no_steps, no_changes, tier_missing, busy, stale_step, untrusted_tree, usage, invalid_config, invalid_declaration, bad_base, not_a_work_tree, git_unavailable, internal, counter_unavailable. A caller treats an unknown value as not verified."
     },
     "reason": {
       "type": "string",

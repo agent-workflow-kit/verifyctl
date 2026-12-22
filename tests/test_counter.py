@@ -163,11 +163,14 @@ def test_peek_reads_and_writes_nothing(tmp_path: Path, state: Path) -> None:
 def test_judge_is_the_whole_rule() -> None:
     stored = counter.Stored(D1, 2, 2)
     assert counter.judge(stored, D1, 3) == counter.Verdict(3, False)
-    assert counter.judge(stored, D1, 2) == counter.Verdict(3, True)  # a lowered cap
+    assert counter.judge(stored, D1, 2) == counter.Verdict(3, True, "count")  # a lowered cap
     assert counter.judge(stored, D2, 2) == counter.Verdict(
         1, False
     )  # count restarts; total 2 is below 6
-    assert counter.judge(counter.Stored(D1, 1, 6), D2, 2) == counter.Verdict(1, True)  # ceiling
+    # the ceiling, with a low count
+    assert counter.judge(counter.Stored(D1, 1, 6), D2, 2) == counter.Verdict(1, True, "total")
+    # both limits: the per-digest cap is named
+    assert counter.judge(counter.Stored(D1, 2, 6), D1, 2) == counter.Verdict(3, True, "count")
     assert counter.judge(None, D1, 1) == counter.Verdict(1, False)
 
 
@@ -398,6 +401,28 @@ def test_prune_removes_old_counters_only(tmp_path: Path, state: Path) -> None:
     assert counter.prune(str(state), older, NOW + timedelta(days=1)) == 1
     assert not file_of(state, old).exists() and file_of(state, new).exists()
     assert stray.exists()
+
+
+def test_prune_removes_stale_temporary_files_without_counting_them(
+    tmp_path: Path, state: Path
+) -> None:
+    _, path = seeded(tmp_path, state)
+    directory = path.parent
+    old_tmp = directory / f".verifyctl-{'a' * 16}.tmp"
+    young_tmp = directory / f".verifyctl-{'b' * 16}.tmp"
+    other = directory / ".verifyctl-notes.tmp"
+    for f in (old_tmp, young_tmp, other):
+        f.write_text("x")
+    old = (NOW - timedelta(days=90)).timestamp()
+    young = (NOW - timedelta(days=1)).timestamp()
+    os.utime(old_tmp, (old, old))
+    os.utime(other, (old, old))
+    os.utime(young_tmp, (young, young))
+    os.utime(path, (young, young))
+    assert counter.prune(str(state), timedelta(days=30), NOW, dry_run=True) == 0
+    assert old_tmp.exists()
+    assert counter.prune(str(state), timedelta(days=30), NOW) == 0  # not counters
+    assert not old_tmp.exists() and young_tmp.exists() and other.exists() and path.exists()
 
 
 def test_prune_removes_an_invalid_counter_by_its_modification_time(

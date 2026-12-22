@@ -659,9 +659,9 @@ document for a caller that cares.
 | `run_id`, `commit`, `base`, `merge_base`, `declaration_digest`, `coverage`, `dirty`, `changed_during_run`, `tier` | as in the run result (`base` and `merge_base` are the commits of the result's `base` object), null when there is none; filled whenever the run got that far, also with `counter_unavailable` |
 | `attempt` | 1 plus the counted non-passes before this run in the current sequence; null where the table says so |
 | `cap` | the cap in force (`--max-attempts`, else `max_attempts`, else 3; 3 when the config is invalid) |
-| `exhausted` | true when this was a counted non-pass but a limit of the counter had already been reached |
+| `exhausted` | true when this was a counted non-pass but a limit of the counter had already been reached. `reason` names which: "attempt N is past the limit of CAP" for the per-digest cap, "failed M times in all, past the limit of 3 x CAP" for the ceiling on all counted failures |
 | `counted` | true when this run was written to the counter; false for an exhausted run (nothing is rewritten, not the time either), for `--no-count` and for everything the table does not count |
-| `summary` | the [failure summary](#failure-summary) for a `block` or an exhausted `allow` of a `fail`; else null |
+| `summary` | the [failure summary](#failure-summary) for any `fail` that has one (a `block`, an exhausted `allow`, a `counter_unavailable`); else null |
 
 **Mapping.** A run is **counted** only when at least one step was started (a step with a status
 other than `not_run`); that single rule decides every row. One row per outcome of the run, with
@@ -740,7 +740,9 @@ time). Nothing in it comes from the repository.
   true`, and a deletion that failed is a warning on stderr).
 - [`prune`](#prune) removes counters whose `updated` is older than its age limit (and a file that
   is not a valid counter and older than it by modification time); the end-of-run prune never
-  touches counters.
+  touches counters. It also removes a stale `.verifyctl-<hex>.tmp` file (left by a kill between
+  create and replace) older than the age limit, under the same lock; those files are not
+  counters and are not counted in `counters_removed`, and `--dry-run` leaves them.
 - Tests of the update, including two concurrent callers not losing a count, are tests of the
   counter module, not of the command line.
 
@@ -1708,6 +1710,11 @@ such a caller can rely on, using only what is specified here:
    renamed or retyped in a 1.x release; a new optional field may appear.
 3. A caller killed by its own timeout reads the stored result with `show-run`.
 4. A hook that checks a [tainted](#tainted-trees-and-the-step-wrapper) tree uses a step wrapper.
+
+**Validate the flags once.** A late usage error (a typo in `--output`, `--tree` or `--scope`) is
+`allow`, `verified: false`, `code` `usage` on every call, and the check never runs. Try the
+command once when the hook is installed, and treat repeated `allow` with `code` `usage` (or any
+`verified: false` that never changes) as a broken hook, not as a pass.
 
 **Linked worktrees.** What follows is read from the rules above; the implementing pull request
 checks each line against a real second worktree and records any defect as a separate issue.

@@ -14,6 +14,7 @@ from tests.run_util import ID, configure, project, state_root, touch
 from verifyctl import cli, counter, decide, lock, run
 from verifyctl.counter import Verdict
 from verifyctl.decide import Count, Facts
+from verifyctl.errors import ExitCode
 
 FAIL = "version: 1\nlite:\n  - {name: t, run: [sh, -c, 'echo boom; test -f ok.txt']}\n"
 TWO = (
@@ -115,7 +116,7 @@ def test_a_pass_is_allowed_even_when_a_verdict_is_at_hand() -> None:
 
 def test_an_exhausted_run_is_an_allow_that_is_not_verified_and_says_to_report() -> None:
     facts = Facts("fail", "step_failed", True)
-    made = decide.decision_for(facts, 3, "block", Verdict(4, True), wrote=True)
+    made = decide.decision_for(facts, 3, "block", Verdict(4, True, "count"), wrote=True)
     assert (made.decision, made.verified, made.exhausted, made.counted) == (
         "allow",
         False,
@@ -123,6 +124,19 @@ def test_an_exhausted_run_is_an_allow_that_is_not_verified_and_says_to_report() 
         False,
     )
     assert made.attempt == 4 and "report this to a human" in made.reason
+
+
+def test_the_exhausted_reason_names_the_limit_that_was_hit() -> None:
+    facts = Facts("fail", "step_failed", True)
+    by_count = decide.decision_for(facts, 3, "block", Verdict(4, True, "count"), wrote=True)
+    assert "attempt 4 is past the limit of 3" in by_count.reason
+    assert "in all" not in by_count.reason
+    by_total = decide.decision_for(facts, 3, "block", Verdict(1, True, "total"), wrote=True)
+    assert "failed 9 times in all, past the limit of 3 x 3" in by_total.reason
+    assert "attempt 1 is past" not in by_total.reason
+    for made in (by_count, by_total):
+        assert "report this to a human" in made.reason and made.exhausted
+        assert made.reason.isascii() and len(made.reason.encode()) <= 240
 
 
 def test_a_no_count_block_is_not_counted() -> None:
@@ -597,6 +611,41 @@ def test_an_unexpected_error_of_the_run_is_an_internal_allow(
     document, err = decide_cmd(capsys, "--tier", "lite")
     assert (document["code"], document["decision"]) == ("internal", "allow")
     assert "secret text" not in json.dumps(document)
+    assert "unexpected RuntimeError" in err
+    assert "secret text" not in err and "Traceback" not in err
+
+
+def test_an_unexpected_error_of_the_run_shows_its_frames_with_verbose(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    failing(tmp_path, monkeypatch)
+
+    def broken(_: Any) -> Any:
+        raise RuntimeError("secret" + "-text")
+
+    monkeypatch.setattr(run, "execute", broken)
+    document, err = decide_cmd(capsys, "--verbose", "--tier", "lite")
+    assert document["code"] == "internal"
+    assert "unexpected RuntimeError" in err and "Traceback" in err and "broken" in err
+    assert "secret-text" not in err
+
+
+def test_a_failure_of_the_counter_still_releases_the_tree_lock(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = failing(tmp_path, monkeypatch)
+
+    def broken(self: Any, digest: str, cap: int, *a: Any, **k: Any) -> Any:
+        raise RuntimeError("counting failed")
+
+    monkeypatch.setattr(counter.Counters, "count", broken)
+    capsys.readouterr()
+    exit_code = cli.main(["decide", "--tier", "lite"])
+    captured = capsys.readouterr()
+    assert exit_code == int(ExitCode.INTERNAL), captured.err
+    assert "unexpected RuntimeError" in captured.err
+    with lock.acquire(str(state_root()), str(repo), 0, lambda: False):
+        pass  # not busy: the lock was released
 
 
 def test_a_signal_style_fail_with_no_step_started_is_allow_and_not_counted(

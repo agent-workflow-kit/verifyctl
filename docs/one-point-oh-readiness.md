@@ -151,7 +151,7 @@ invalidates `last` (the README now gives that as advice to callers).
 
 *Resolved in #48:* every record holds `declaration.digest`, and `last` in a tree skips passes
 recorded under another declaration (interface.md, Declaration digest). The example caller gained
-scenario (d2); its run is 52 calls, 0 discrepancies.
+scenario (d2); its run is 52 calls, 0 discrepancies. #50 added the holder check on `busy`, a step that cannot start (`cause`) and the sizing of timeouts from `time_bound`: 55 calls, 0 discrepancies.
 
 **G2.** The `busy` and `stale_step` envelopes carry only free text (`x-untrusted`), no run id or
 session. The README exit-20 row grouped three different cases; it now says to read `error.reason`.

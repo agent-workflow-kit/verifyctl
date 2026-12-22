@@ -74,6 +74,15 @@ repos:
     enabled: true
   github.com/example/monorepo:
     enabled: true
+  github.com/example/broken:
+    enabled: true
+"""
+
+BROKEN_DECLARATION = """\
+version: 1
+lite:
+  - name: no-such-tool
+    run: [./no-such-tool]
 """
 
 UNENABLED = "repos: {}\n"
@@ -306,6 +315,20 @@ def verdict(code: int, command: str) -> str:
     return table.get(code, "unknown exit code: treat as failure")
 
 
+def time_bound(c: Caller, args: list[str], cwd: Path, label: str) -> float:
+    """What a caller does to size its own timeout: ask a dry run of the same call for
+    `time_bound`, read `total_s`, add its own margin for the git calls it leaves out."""
+    dry = c.run(label, [*args, "--dry-run"], cwd, expect=0, output=False)
+    bound = dry.get("time_bound") if dry else None
+    if not isinstance(bound, dict):
+        c.discrepancy(f"{label}: the dry run has no time_bound")
+        return 120.0
+    total = bound["total_s"]
+    if abs(total - (bound["steps_s"] + bound["stop_s"] + bound["lock_wait_s"])) > 1e-6:
+        c.discrepancy(f"{label}: time_bound total_s is not the sum of its parts: {bound}")
+    return float(total) + 60.0  # the margin: git calls are limited to 60 s or 300 s each
+
+
 # git ------------------------------------------------------------------------------------------
 
 
@@ -405,9 +428,9 @@ def scenario_single(c: Caller, repo: Path) -> None:
     c.run(
         "single clean default base", ["run", "--tier", "lite"], repo, expect=22, reason="no_changes"
     )
-    doc = c.run(
-        "single clean scope all", ["run", "--tier", "lite", "--scope", "all"], repo, expect=0
-    )
+    args = ["run", "--tier", "lite", "--scope", "all"]
+    limit = time_bound(c, args, repo, "single time bound")  # G8: the caller's own timeout
+    doc = c.run("single clean scope all", args, repo, expect=0, timeout=limit)
     if doc and doc["scope"]["coverage"] != "all":
         c.discrepancy(f"single clean scope all: coverage {doc['scope']['coverage']}, not all")
     c.run("single bad base", ["run", "--tier", "lite", "--base", "nope"], repo, expect=2)
@@ -452,12 +475,18 @@ def scenario_workers(c: Caller, repo: Path) -> dict[str, Path]:
     )
     if not wait_for_file(holder_pid):  # the holder's step has started: the lock is held
         c.discrepancy("w1 holder: its step did not start within 10 s")
-    c.run("w1 busy", args, tree, expect=20, reason="busy", env={"CALLER_SLEEP": "0"})
+    busy = c.run("w1 busy", args, tree, expect=20, reason="busy", env={"CALLER_SLEEP": "0"})
     wait_args = ["run", "--tier", "lite", "--base", base, "--wait", "30s"]
     t1 = time.monotonic()
     c.run("w1 waits", wait_args, tree, expect=0, env={"CALLER_SLEEP": "0"})
     print(f"  the waiting run was held for {time.monotonic() - t1:.1f} s")
-    c.finish("w1 holder", args, first, first_out, expect=0)
+    held = c.finish("w1 holder", args, first, first_out, expect=0)
+    # G2: the refusal names the run that holds the tree, without parsing the message.
+    holder = busy["error"].get("details", {}).get("holder") if busy else None
+    if holder is None or not held:
+        c.discrepancy("w1 busy: no error.details.holder")
+    elif holder["run_id"] != held["run_id"] or holder["alive"] is not True:
+        c.discrepancy(f"w1 busy: holder {holder} is not the holding run {held['run_id']}")
     return workers
 
 
@@ -562,6 +591,10 @@ def scenario_hang(c: Caller, repo: Path) -> None:
         "CALLER_PIDFILE": str(pidfile),
         "CALLER_CHILDFILE": str(childfile),
     }
+    bound_args = ["run", "--tier", "lite", "--scope", "all", "--wait", "0"]
+    bound = time_bound(c, bound_args, repo, "hang time bound") - 60.0
+    if bound <= 3:  # the caller timeout below must be lower than what the run may take
+        c.discrepancy(f"hang: time_bound {bound} s is not above the caller timeout of 3 s")
     proc, out = c.start(args, repo, "hang", hang_env)
     try:
         proc.wait(timeout=3)  # the caller's timeout, far below the step timeout of 5 m
@@ -585,6 +618,18 @@ def scenario_hang(c: Caller, repo: Path) -> None:
         else:
             print(f"  {what} (pid {pid}) is gone")
     c.run("after hang", args, repo, expect=0, env={"CALLER_SLEEP": "0"})
+
+
+def scenario_cause(c: Caller) -> None:
+    print("\n== (h) a step that cannot start: status and cause")
+    repo = new_repo(c.work / "repos", "broken", "https://github.com/example/broken.git")
+    commit_file(repo, ".verifyctl.yaml", BROKEN_DECLARATION, "declare a missing tool")
+    doc = c.run(
+        "broken", ["run", "--tier", "lite", "--scope", "all"], repo, expect=12, reason="step_failed"
+    )
+    # G5: nothing ran (not_started), as against a check that failed (fail) or could not be stopped.
+    if doc and [(s["status"], s["cause"]) for s in doc["steps"]] != [("error", "not_started")]:
+        c.discrepancy(f"broken: expected one error step with cause not_started: {doc['steps']}")
 
 
 def scenario_monorepo(c: Caller, mono: Path) -> None:
@@ -618,6 +663,8 @@ def scenario_monorepo(c: Caller, mono: Path) -> None:
     )
     if doc and not any(s["package"] == "api" and s["status"] == "fail" for s in doc["steps"]):
         c.discrepancy("mono fail: no step of api with status fail")
+    if doc and any(s["cause"] is not None for s in doc["steps"]):
+        c.discrepancy("mono fail: a plain failure has no cause")
     doc = c.run(
         "mono timeout",
         ["run", "--tier", "lite", "--scope", "web"],
@@ -668,6 +715,7 @@ def run_all(c: Caller, monorepo: Path) -> None:
     scenario_lead(c, single, base)
     scenario_declaration(c, single)
     scenario_hang(c, single)
+    scenario_cause(c)
     scenario_monorepo(c, make_monorepo(c, monorepo))
     scenario_prune(c, single)
 

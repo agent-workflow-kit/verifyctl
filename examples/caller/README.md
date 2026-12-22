@@ -28,13 +28,16 @@ What it does, each step checked against the documented exit code and `reason`:
    `tier_missing` (23), step failure and timeout (12), bad base and unknown package (2), `last`.
 3. Three workers in linked worktrees of one repository, each with a commit, run `lite` at the
    same time (different trees do not wait for each other); two runs in one tree give 20 `busy`
-   with `--wait 0` and wait with `--wait 30s`.
+   with `--wait 0` and wait with `--wait 30s`. The `busy` envelope names the holding run in `error.details.holder`.
 4. A worker breaks a check (12), reads the step log from the result, fixes it and passes.
 5. The lead merges the branches, runs `full --scope all`, and uses `last --tier full` to decide
    whether another full run is needed (`commit` equals `HEAD` and a clean tree: skip).
-6. A hung step: the caller's own timeout, then SIGTERM to the `verifyctl` it started; expects 12
+6. A step that cannot start: status `error`, `cause` `not_started`. Callers size their own timeout
+   from `time_bound.total_s` of a `--dry-run` of the same call (done for a normal run and before the
+   hung step below).
+7. A hung step: the caller's own timeout, then SIGTERM to the `verifyctl` it started; expects 12
    `interrupted`, the step `interrupted` by signal 15, and the step's `sh` and its `sleep` child gone.
-7. `prune` after many runs: the dry run and the real run agree, the newest clean pass is kept.
+8. `prune` after many runs: the dry run and the real run agree, the newest clean pass is kept.
 
 It prints one line per call and ends with the discrepancies it found (none expected), and exits 1
 if there were any. The expected exit codes and reasons are hard-coded in the script from the

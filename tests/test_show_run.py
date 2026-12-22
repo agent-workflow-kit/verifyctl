@@ -138,6 +138,8 @@ def test_json_is_the_record_in_the_run_schema(
     document, out, _ = run_show(capsys, "--json", path.name)
     schema_util.assert_valid("cli/run", document)
     stored = json.loads((path / "record.json").read_text())
+    # A field that the model defaults is printed even if the (older) file lacks it.
+    stored["declaration"].setdefault("read_from", None)
     assert document == stored
     assert out.count("\n") == 1
 

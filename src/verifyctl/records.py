@@ -177,6 +177,16 @@ def _suffix() -> str:
     return "".join(secrets.choice(_ALPHABET) for _ in range(6))
 
 
+def _after(suffix: str) -> str | None:
+    """The suffix that follows ``suffix`` in id order; ``None`` after the last one."""
+    order = "".join(sorted(_ALPHABET))  # the digits sort before the letters
+    for i in range(len(suffix) - 1, -1, -1):
+        if suffix[i] != order[-1]:
+            step = order[order.index(suffix[i]) + 1]
+            return suffix[:i] + step + order[0] * (len(suffix) - i - 1)
+    return None
+
+
 def new_run_id(now: datetime) -> str:
     """A run id for a run that is not recorded (it starts no step)."""
     return f"{now.astimezone(UTC).strftime(_ID_TIME)}-{_suffix()}"
@@ -193,7 +203,8 @@ def create_run(
 
     The id of a run sorts after every id of the repo made in the same second: ids break the
     tie between runs that started in one second (``find_last``, ``prune``), and a random suffix
-    alone would put a later run before an earlier one half of the time."""
+    alone would put a later run before an earlier one half of the time. A suffix that is not
+    larger is replaced by the one after the largest."""
     key = state_key(repo)
     stamp = now.astimezone(UTC).strftime(_ID_TIME)
     parent = open_state_dir(root, "runs", key)
@@ -206,7 +217,12 @@ def create_run(
         for _ in range(_ID_ATTEMPTS):
             run_id = f"{stamp}-{suffix()}"
             if run_id <= latest:
-                continue
+                # Not drawn again: the later the run in a busy second, the less likely a
+                # random suffix is larger, and the ids are only an order.
+                following = _after(latest[len(stamp) + 1 :])
+                if following is None:
+                    break
+                run_id = f"{stamp}-{following}"
             path = os.path.join(os.fspath(root), "runs", key, run_id)
             try:
                 fd = make_new_dir(parent, run_id, path)

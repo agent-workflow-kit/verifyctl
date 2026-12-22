@@ -278,25 +278,36 @@ verifyctl last --tier full --json
 ```
 
 Exit 10 means there is none: run `full`. Otherwise skip the run only if its `commit` equals
-`git rev-parse HEAD` and `git status --porcelain` prints nothing; otherwise run `full`.
+`git rev-parse HEAD` and `git status --porcelain` prints nothing; otherwise run `full`. `last`
+does not look at the declaration: if the declaration was edited after that pass, run `full`
+instead of trusting it.
 
 **Reading the exit code.** Only 0 is a pass. Read `reason` as well as the code (`--json`).
 
 | Exit | Meaning | The caller should |
 |---|---|---|
 | 0 | `pass` | go on |
-| 12 | `fail`: a step failed, timed out, could not start, or the run was interrupted | fix and run again |
+| 12 | `fail`: a step failed, timed out, could not start, or the run was interrupted (`reason` `step_failed` covers all of the first three: read `steps[].status`: `fail`, `timeout`, `error`) | fix and run again |
 | 10 | `not_declared`: `no_declaration`, `not_enabled` or `no_steps` (for `last`: no clean pass) | not a pass; verified nothing. Fall back to its own instructions |
 | 22 | `not_declared`, `no_changes` | not a pass; the call was wrong: fix `--base` or use `--scope all` |
 | 23 | `not_declared`, `tier_missing` | not a pass; the steps that ran passed, but the packages in `missing` were not verified: report them |
-| 20 | refused: `busy` (after waiting `lock_wait`, 60s by default; `--wait 0` refuses at once), `stale_step` or `untrusted_tree` | try again later, or stop |
+| 20 | refused: `busy` (after waiting `lock_wait`, 60s by default; `--wait 0` refuses at once), `stale_step` or `untrusted_tree`. Read `error.reason`: the three differ | `busy`: try again later. `stale_step` (an earlier step of the tree still runs): stop it first. `untrusted_tree`: stop, do not retry |
 | 2 | usage error: invalid config or declaration, bad base, not a working tree | fix the call |
 | 1 | internal error (including git missing or older than 2.34) | report it |
 
-**Timeouts and stopping.** Set the caller's timeout above the step timeouts, and stop
-`verifyctl` with SIGTERM, never SIGKILL: it then stops the running step and records
-`interrupted` (exit 12), once the first step has started. A second signal sends SIGKILL at once. SIGKILL of `verifyctl` leaves
-the current step running and writes no `--output` file.
+**Errors without a result.** A command that has no result prints an error envelope instead,
+`{"error": {"code": ..., "message": ...}}` (see [`docs/interface.md`](docs/interface.md#errors)).
+Tell it from a result by the `error` key, then read `error.code`; `error.reason` is present only
+for `refused` (exit 20). Exit 12 is therefore either a result (`fail`) or the envelope with
+`code` `interrupted`, when the run was interrupted before its first step started (for instance
+SIGTERM while waiting for the lock). `message` is free text: show it, do not parse it.
+
+**Timeouts and stopping.** Set the caller's timeout above the most a run can take: the sum of
+the timeouts of its steps, plus the lock wait (`--wait` or `lock_wait`), plus `kill_grace` for
+each step that has to be stopped. `verifyctl` prints no such total. Stop `verifyctl` with SIGTERM,
+never SIGKILL: it then stops the running step and records `interrupted` (exit 12), once the first
+step has started. A second signal sends SIGKILL at once. SIGKILL of `verifyctl` leaves the current
+step running and writes no `--output` file.
 
 **Keeping the result.** `--json` prints the result on stdout. `--output FILE` also writes it to
 a file, which should be outside the working tree: a file inside it makes the tree dirty and
@@ -360,7 +371,8 @@ state.
 
 - [`docs/interface.md`](docs/interface.md): the normative command line, files and JSON.
 - [`docs/design.md`](docs/design.md): decisions; [`docs/plan.md`](docs/plan.md): order of work.
-- [`schemas/`](schemas/) and [`examples/`](examples/).
+- [`schemas/`](schemas/) and [`examples/`](examples/), including a small
+  [example caller](examples/caller/) (a lead and workers) that uses only the command line.
 - awkit [architecture](https://github.com/agent-workflow-kit/awkit-docs/blob/main/architecture.md)
   and [design guide](https://github.com/agent-workflow-kit/awkit-docs/blob/main/design-guide.md).
 

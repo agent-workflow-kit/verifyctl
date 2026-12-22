@@ -21,7 +21,7 @@ from verifyctl.declschema import Declaration, Step
 from verifyctl.gateway import SubprocessGateway
 from verifyctl.hardgit import HardGit, filter_names
 from verifyctl.logs import MIN_SECRET
-from verifyctl.output import printable, well_formed
+from verifyctl.output import SCHEMA_VERSION, printable, well_formed
 from verifyctl.yamlio import YamlError, read_regular
 
 _TIERS = ("lite", "full")
@@ -207,7 +207,7 @@ def validate(config_flag: str | None, tree_flag: str | None) -> Report:
     else:
         repo_id, source, warnings = _check_tree(config, start)
     payload = {
-        "schema_version": 1,
+        "schema_version": SCHEMA_VERSION,
         "valid": True,
         "repo": repo_id,
         "source": source.value,
@@ -297,7 +297,7 @@ def show_declaration(config_flag: str | None, tree_flag: str | None) -> Report:
         timeouts = {tier: config.step_timeout_s(repo_id, tier) for tier in _TIERS}
         document = _document(loaded.declaration, timeouts)
     payload = {
-        "schema_version": 1,
+        "schema_version": SCHEMA_VERSION,
         "repo": repo_id,
         "tree": well_formed(found.root),
         "source": loaded.source.value,

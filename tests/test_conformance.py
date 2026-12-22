@@ -4,6 +4,7 @@ that interface, schemas and behaviour agree (issue #20)."""
 
 from __future__ import annotations
 
+import argparse
 import json
 import re
 from pathlib import Path
@@ -160,3 +161,17 @@ def test_the_caller_table_covers_every_exit_code_and_reason_of_the_interface() -
         ):
             assert f"`{reason}`" in caller[code], (code, reason)
     assert "2.34" in caller[1]
+
+
+def test_every_command_is_in_the_readme_and_interface_command_tables() -> None:
+    parser = cli.build_parser()
+    action = next(a for a in parser._actions if isinstance(a, argparse._SubParsersAction))
+    commands = set(action.choices)
+    assert commands == set(cli.HANDLERS)
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    readme_table = readme[readme.index("\n## Commands\n") :].split("\n\n[`docs/")[0]
+    interface = (ROOT / "docs" / "interface.md").read_text(encoding="utf-8")
+    interface_table = interface[interface.index("\n## Commands\n") :].split("\n### ")[0]
+    for command in commands:
+        assert f"| `{command}` |" in readme_table, command
+        assert f"| [`{command}`](#{command}) |" in interface_table, command

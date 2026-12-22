@@ -8,6 +8,9 @@ import unicodedata
 from collections.abc import Mapping
 from typing import Any
 
+# The ``schema_version`` of every JSON document verifyctl prints or stores (interface.md, Versions).
+SCHEMA_VERSION = 1
+
 _SURROGATE = re.compile("[\ud800-\udfff]")
 
 

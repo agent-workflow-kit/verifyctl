@@ -1,1 +1,1 @@
-{"error":{"code":"usage","message":"--output cannot be combined with --dry-run"}}
+{"schema_version":1,"error":{"code":"usage","message":"--output cannot be combined with --dry-run"}}

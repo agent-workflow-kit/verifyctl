@@ -5,7 +5,7 @@ from __future__ import annotations
 from enum import IntEnum, StrEnum
 from typing import Any
 
-from verifyctl.output import well_formed
+from verifyctl.output import SCHEMA_VERSION, well_formed
 
 
 class ExitCode(IntEnum):
@@ -75,4 +75,4 @@ class VerifyctlError(Exception):
         if self.reason is not None:
             error["reason"] = self.reason.value
         error["message"] = well_formed(self.message)
-        return {"error": error}
+        return {"schema_version": SCHEMA_VERSION, "error": error}

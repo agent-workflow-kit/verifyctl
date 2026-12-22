@@ -31,6 +31,7 @@ it on Python 3.12 and 3.13; `uv sync --python 3.12` switches the local environme
 | `runner` | one step: environment, timeout, signals, session |
 | `declaration`, `declschema` | opt-in and loading of `.verifyctl.yaml`, its shape |
 | `describe` | `validate` and `show-declaration` |
+| `schemadoc` | `schema`: the JSON Schemas shipped in the package |
 | `statedir`, `logs` | private state directories, one step's cleaned and masked log |
 | `records`, `recordschema` | run directories, `record.json`, `log.jsonl`, `prune`, clean-pass lookup (`last`), `--output` |
 | `run` | the `run` command: composes the modules above |

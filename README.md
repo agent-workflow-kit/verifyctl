@@ -108,7 +108,8 @@ verifyctl prune --dry-run
 ```
 
 `run` prints one line per step and the path of its log. Add `--json` to any command for machine
-output (schemas are in [`schemas/cli/`](schemas/cli/)).
+output (schemas are in [`schemas/cli/`](schemas/cli/); `verifyctl schema --list` and
+`verifyctl schema NAME` print the ones of the version you have installed).
 
 ## Declarations
 
@@ -167,6 +168,7 @@ and is reported (`tier_missing`).
 | `show-declaration` | none |
 | `last` | `--tier lite\|full` (required), `--any-branch`, `--repo ID` |
 | `prune` | `--older-than DURATION`, `--dry-run` |
+| `schema` | `--list`, or a `NAME` (such as `cli/run`): the JSON Schemas of the installed version |
 
 [`docs/interface.md`](docs/interface.md) is the full reference.
 
@@ -296,7 +298,7 @@ instead of trusting it.
 | 1 | internal error (including git missing or older than 2.34) | report it |
 
 **Errors without a result.** A command that has no result prints an error envelope instead,
-`{"error": {"code": ..., "message": ...}}` (see [`docs/interface.md`](docs/interface.md#errors)).
+`{"schema_version": 1, "error": {"code": ..., "message": ...}}` (see [`docs/interface.md`](docs/interface.md#errors)).
 Tell it from a result by the `error` key, then read `error.code`; `error.reason` is present only
 for `refused` (exit 20). Exit 12 is therefore either a result (`fail`) or the envelope with
 `code` `interrupted`, when the run was interrupted before its first step started (for instance
@@ -366,6 +368,15 @@ in [`docs/interface.md`](docs/interface.md#step-environment)), plus `VERIFYCTL_R
 and `VERIFYCTL_CHANGED_FILES`. Any secret in the caller's environment is visible to every step.
 `verifyctl` itself reads `XDG_CONFIG_HOME`, `XDG_STATE_HOME` and `HOME` to find its config and
 state.
+
+## Schemas and compatibility
+
+The schemas are strict (`additionalProperties: false`) and describe the exact output of the
+version they ship with. Validate with `verifyctl schema NAME` of the version you run, not a copy
+from another version. A caller must ignore fields it does not know, read `schema_version`, and
+treat a `result`, `reason` or exit code it does not know as not a pass. After 1.0 new fields,
+commands and flags arrive in minor versions; what is breaking and what is additive is in
+[`docs/interface.md`](docs/interface.md#schema-evolution).
 
 ## Documentation
 

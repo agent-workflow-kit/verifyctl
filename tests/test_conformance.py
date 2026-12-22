@@ -140,3 +140,23 @@ def test_the_monorepo_example_selects_the_dependents_of_a_change(
     assert [step["status"] for step in document["steps"]] == ["pass"] * 4
     document, _ = verify(capsys, "run", "--tier", "full", "--scope", "all", code=23)
     assert document["reason"] == "tier_missing"
+
+
+def test_the_caller_table_covers_every_exit_code_and_reason_of_the_interface() -> None:
+    interface = exit_codes(ROOT / "docs" / "interface.md")
+    text = (ROOT / "README.md").read_text(encoding="utf-8")
+    start = text.index("## Calling verifyctl from a tool")
+    end = text.find("\n## ", start + 1)
+    section = text[start : end if end != -1 else len(text)]
+    header = r"^\| Exit \| Meaning \| The caller should \|\n(?:\|.*\n)+"
+    found = re.search(header, section, re.MULTILINE)
+    assert found, "no Exit/Meaning/The caller should table in the calling convention"
+    rows = re.findall(r"^\| (\d+) \| (.*?) \| (.*) \|$", found.group(0), re.MULTILINE)
+    caller = {int(code): meaning for code, meaning, _ in rows}
+    assert set(caller) == set(interface)
+    for code, meaning in interface.items():
+        for reason in re.findall(
+            r"`(no_[a-z_]+|not_enabled|tier_missing|busy|stale_step|untrusted_tree)`", meaning
+        ):
+            assert f"`{reason}`" in caller[code], (code, reason)
+    assert "2.34" in caller[1]

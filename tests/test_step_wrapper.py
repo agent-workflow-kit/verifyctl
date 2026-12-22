@@ -19,13 +19,21 @@ import pytest
 
 from tests import schema_util
 from tests.proc_util import Tracker, needs_proc, needs_subreaper, needs_waitid
-from tests.run_util import ID, configure, project, record_dirs, verify
+from tests.run_util import ID, configure, project, record_dirs, state_root, verify
 from tests.test_runner import ANNOUNCE, GRACE, SLEEPER, Output, context, py
 from verifyctl import cli, declaration
 from verifyctl import config as config_module
 from verifyctl.errors import ErrorCode, VerifyctlError
-from verifyctl.gateway import SubprocessGateway, SystemClock
-from verifyctl.runner import Interrupts, Step, StepCause, StepRunner, StepStatus
+from verifyctl.gateway import ChildSpec, SubprocessGateway, SystemClock, boot_id
+from verifyctl.runner import (
+    Interrupts,
+    Step,
+    StepCause,
+    StepProcess,
+    StepResult,
+    StepRunner,
+    StepStatus,
+)
 
 PASSES = "version: 1\nlite: [{run: [sh, -c, 'echo ran']}]\n"
 
@@ -204,7 +212,8 @@ def test_the_digest_without_a_wrapper_is_the_one_it_always_was(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     repo = project(tmp_path, monkeypatch, PASSES)
-    # Pinned from 1.2.0: a change here means an existing record stopped matching.
+    # The digest main computes for this declaration with no wrapper (unchanged since 1.2.0):
+    # a change here means an existing record stopped matching.
     assert loaded_digest(repo, None) == (
         "sha256:8e7e309a03de2f4d734cf69c3e9f47da839efa5a8045770caae9b03b9f72993c"
     )
@@ -419,6 +428,8 @@ def step(argv: tuple[str, ...], timeout: float = 60) -> Step:
     return Step(name="s", argv=argv, timeout_s=timeout)
 
 
+@needs_proc
+@needs_waitid
 def test_the_command_runs_after_the_wrapper_and_its_status_is_the_steps(
     tree: Path, interrupts: Interrupts, output: Output
 ) -> None:
@@ -489,6 +500,8 @@ def test_a_background_process_left_by_a_wrapped_step_is_stopped(
     assert len(output.procs) == 2 and output.running() == []
 
 
+@needs_proc
+@needs_waitid
 def test_a_wrapper_that_cannot_be_executed_is_not_started(
     tree: Path, interrupts: Interrupts, output: Output
 ) -> None:
@@ -496,3 +509,54 @@ def test_a_wrapper_that_cannot_be_executed_is_not_started(
         step(("true",)), context(tree), output
     )
     assert (result.status, result.cause) == (StepStatus.ERROR, StepCause.NOT_STARTED)
+
+
+@needs_proc
+def test_a_wrapped_step_that_could_not_be_stopped_makes_the_next_run_stale_step(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The stale-step criterion is the same with a wrapper: the entry names the session of the
+    step and nothing of the wrapper (its pid is that of the session leader, as without one)."""
+    repo = project(tmp_path, monkeypatch, PASSES)
+    wrapper = script(tmp_path, "w", EXEC)
+    configure({ID: {"enabled": True, "step_wrapper": [wrapper, "--"]}})
+    (repo / "new.txt").write_text("x", encoding="utf-8")
+    started: list[Any] = []
+
+    def stuck(self: StepRunner, step: Step, context: object, **kw: Any) -> StepResult:
+        # what a wrapped step that cannot be stopped leaves: a live session whose leader
+        # ignores SIGTERM
+        child = SubprocessGateway().start(
+            ChildSpec(
+                (wrapper, "--", "sh", "-c", "trap '' TERM; sleep 60"),
+                env=os.environ,
+                cwd=str(repo),
+                new_session=True,
+            )
+        )
+        started.append(child)
+        kw["observer"].started(StepProcess(child.pid, child.start_time(), boot_id()))
+        return StepResult(
+            StepStatus.ERROR,
+            error="processes of the step could not be stopped",
+            left_behind=True,
+            cause=StepCause.NOT_STOPPED,
+        )
+
+    monkeypatch.setattr(StepRunner, "run", stuck)
+    try:
+        document, _ = verify(capsys, "run", "--tier", "lite", code=12)
+        (child,) = started
+        assert [s["cause"] for s in document["steps"]] == ["not_stopped"]
+        (file,) = (state_root() / "locks").iterdir()
+        entry = json.loads(file.read_bytes())
+        assert set(entry) == {"run_id", "session_id", "start_time", "boot_id"}
+        assert entry["session_id"] == child.pid
+        again, _ = verify(capsys, "run", "--tier", "lite", "--wait", "0", code=20)
+        assert again["error"]["reason"] == "stale_step"
+        assert again["error"]["details"]["holder"]["session_id"] == child.pid
+        assert again["error"]["details"]["holder"]["alive"] is True
+    finally:
+        for left in started:
+            left.signal_group(signal.SIGKILL)
+            left.wait(30)

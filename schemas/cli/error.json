@@ -44,20 +44,127 @@
         "message": {
           "type": "string",
           "x-untrusted": true
-        }
-      },
-      "if": {
-        "properties": {
-          "code": {
-            "const": "refused"
+        },
+        "details": {
+          "description": "Present only with the refusals busy and stale_step: the run holding the tree.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "holder"
+          ],
+          "properties": {
+            "holder": {
+              "description": "run_id and session_id (the process group id of the step, at most 4194304, the largest process id) are null while the holder has no step running or its step is not verifiably there (busy only; with stale_step both are set). alive is always true: a holder is reported only when it is there.",
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "run_id",
+                "session_id",
+                "alive"
+              ],
+              "properties": {
+                "run_id": {
+                  "anyOf": [
+                    {
+                      "$ref": "../defs.json#/$defs/run_id"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "session_id": {
+                  "anyOf": [
+                    {
+                      "type": "integer",
+                      "minimum": 2,
+                      "maximum": 4194304
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "alive": {
+                  "const": true
+                }
+              }
+            }
           }
         }
       },
-      "then": {
-        "required": [
-          "reason"
-        ]
-      }
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "code": {
+                "const": "refused"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "reason"
+            ]
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "details"
+            ]
+          },
+          "then": {
+            "properties": {
+              "code": {
+                "const": "refused"
+              },
+              "reason": {
+                "enum": [
+                  "busy",
+                  "stale_step"
+                ]
+              }
+            },
+            "required": [
+              "reason"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "reason": {
+                "const": "stale_step"
+              }
+            },
+            "required": [
+              "reason"
+            ]
+          },
+          "then": {
+            "required": [
+              "details"
+            ],
+            "properties": {
+              "details": {
+                "properties": {
+                  "holder": {
+                    "properties": {
+                      "run_id": {
+                        "type": "string"
+                      },
+                      "session_id": {
+                        "type": "integer"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      ]
     }
   }
 }

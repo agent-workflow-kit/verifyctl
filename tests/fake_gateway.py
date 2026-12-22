@@ -26,6 +26,8 @@ class FakeResult:
     running: bool = False  # True: it does not end until it is killed
     leftovers: bool = False  # True: it leaves processes behind in its session
     stopped_by: Collection[int] = (signal.SIGKILL,)  # what ends them; () for nothing
+    unkillable: bool = False  # True: the first process ignores SIGKILL (stuck, e.g. in the kernel)
+    blind: bool = False  # True: no /proc, so nothing can be said about the session
 
 
 def _pipe(data: bytes) -> IO[bytes]:
@@ -50,7 +52,8 @@ class FakeChild:
         )
         self.signals: list[int] = []
         self.lost = False
-        self.blind = False
+        self.blind = result.blind
+        self._unkillable = result.unkillable
         self._leftovers = result.leftovers
         self._stopped_by = result.stopped_by
         self.reaped = False
@@ -62,6 +65,8 @@ class FakeChild:
     def group_alive(self) -> bool:
         if not self.new_session:
             raise ValueError("child has no process group of its own")
+        if self.blind:
+            return False
         return not self.reaped and (self._code is None or self._leftovers)
 
     def poll(self) -> int | None:
@@ -84,7 +89,7 @@ class FakeChild:
             self.signals.append(sig)
             if sig in self._stopped_by:
                 self._leftovers = False
-            if sig == signal.SIGKILL and self._code is None:
+            if sig == signal.SIGKILL and self._code is None and not self._unkillable:
                 self._code = -sig
 
     def kill(self) -> None:  # like the real one, never reaps

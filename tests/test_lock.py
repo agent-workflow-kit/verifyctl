@@ -13,6 +13,7 @@ from pathlib import Path
 
 import pytest
 
+from tests import schema_util
 from tests.git_util import commit_all, git, make_repo
 from tests.proc_util import needs_proc, needs_waitid
 from tests.record_util import NOW, add_run, incomplete
@@ -62,6 +63,8 @@ def test_a_second_holder_is_busy_until_the_first_lets_go(state: str, tree: str) 
     error = refused(state, tree)
     assert (error.code, error.reason) == (ErrorCode.REFUSED, RefusalReason.BUSY)
     assert error.exit_code == 20
+    # No step is running yet, so the holder's run and session are not known; it is alive.
+    assert error.details == {"holder": {"run_id": None, "session_id": None, "alive": True}}
     first.close()
     first.close()  # twice is harmless
     lock.acquire(state, tree, 0, NEVER).close()
@@ -284,10 +287,35 @@ def test_a_step_that_is_still_there_is_refused_and_not_signalled(state: str, tre
     assert (error.code, error.reason) == (ErrorCode.REFUSED, RefusalReason.STALE_STEP)
     assert "20261221T140000Z-abcdef" in error.message and str(child.pid) in error.message
     assert child.poll() is None
+    assert error.details == {
+        "holder": {"run_id": "20261221T140000Z-abcdef", "session_id": child.pid, "alive": True}
+    }
     assert refused(state, tree).reason is RefusalReason.STALE_STEP  # still, until it ends
     child.signal_group(signal.SIGKILL)
     child.wait(30)
     lock.acquire(state, tree, 0, NEVER).close()  # a step that is gone is discarded
+
+
+@needs_proc
+def test_a_stale_step_that_ends_during_the_refusal_still_names_its_holder(
+    state: str, tree: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The liveness verdict that refuses is the one the details are built from: a step whose
+    processes exit between two checks is still refused with its run and session (D33)."""
+    child = sleeper()
+    try:
+        record(state, tree, child)
+        verdicts = iter([True, False])
+        monkeypatch.setattr(lock, "step_alive", lambda *_: next(verdicts, False))
+        error = refused(state, tree)
+    finally:
+        child.signal_group(signal.SIGKILL)
+        child.wait(30)
+    assert error.reason is RefusalReason.STALE_STEP
+    assert error.details == {
+        "holder": {"run_id": "20261221T140000Z-abcdef", "session_id": child.pid, "alive": True}
+    }
+    schema_util.assert_valid("cli/error", error.envelope())
 
 
 @needs_proc
@@ -457,3 +485,48 @@ def test_a_prune_probe_makes_a_zero_wait_run_busy_for_that_instant(state: str, t
         assert refused(state, tree).reason is RefusalReason.BUSY  # a brief, honest answer
     finally:
         os.close(fd)
+
+
+@needs_proc
+def test_busy_names_the_run_whose_step_is_running(state: str, tree: str) -> None:
+    child = sleeper()
+    process = StepProcess(child.pid, child.start_time(), boot_id())
+    with lock.acquire(state, tree, 0, NEVER) as lease:
+        lease.record_step("20261221T140000Z-abcdef", process)
+        error = refused(state, tree)
+        assert error.reason is RefusalReason.BUSY
+        assert error.details == {
+            "holder": {"run_id": "20261221T140000Z-abcdef", "session_id": child.pid, "alive": True}
+        }
+        lease.clear_step(process.session_id)
+        again = refused(state, tree)
+        assert again.details == {"holder": {"run_id": None, "session_id": None, "alive": True}}
+    child.signal_group(signal.SIGKILL)
+    child.wait(30)
+
+
+def test_busy_ignores_an_entry_that_is_not_one(state: str, tree: str) -> None:
+    with lock.acquire(state, tree, 0, NEVER):
+        lock_path(state, tree).write_bytes(b'{"run_id": "../../x"}')
+        error = refused(state, tree)
+    assert error.details == {"holder": {"run_id": None, "session_id": None, "alive": True}}
+
+
+def test_busy_does_not_name_a_run_whose_step_is_not_verifiably_there(state: str, tree: str) -> None:
+    """The entry of a dead earlier run can still be in the file between the holder's flock and
+    its truncate: it is not the holder's, so it is not reported."""
+    dead = lock.Entry("20261221T140000Z-abcdef", 4_000_000, 1, "no-such-boot")
+    with lock.acquire(state, tree, 0, NEVER):
+        lock_path(state, tree).write_bytes(dead.to_json())
+        error = refused(state, tree)
+    assert error.reason is RefusalReason.BUSY
+    assert error.details == {"holder": {"run_id": None, "session_id": None, "alive": True}}
+
+
+def test_a_session_id_beyond_the_range_of_process_ids_is_not_an_entry() -> None:
+    def entry(session: int) -> bytes:
+        return lock.Entry("20261221T140000Z-abcdef", session, 1, None).to_json()
+
+    assert lock.Entry.parse(entry(4_194_304)) is not None
+    assert lock.Entry.parse(entry(4_194_305)) is None
+    assert lock.Entry.parse(entry(10**30)) is None

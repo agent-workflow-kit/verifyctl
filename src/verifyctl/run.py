@@ -28,8 +28,11 @@ from verifyctl.hardgit import HardGit, RepoGit
 from verifyctl.logs import StepLog, log_name, secret_values
 from verifyctl.output import SCHEMA_VERSION, well_formed
 from verifyctl.runner import (
+    DRAIN_S,
+    KILL_WAIT,
     Interrupts,
     Step,
+    StepCause,
     StepContext,
     StepResult,
     StepRunner,
@@ -107,6 +110,7 @@ def _step_json(planned: PlannedStep, result: StepResult | None, log: str | None,
         "duration_s": None if result is None else result.duration_s,
         "log": log,
         "truncated": cut,
+        "cause": None if result is None or result.cause is None else result.cause.value,
     }
     return entry
 
@@ -234,6 +238,7 @@ def _dry_run(run: _Run, reason: str | None, code: ExitCode, planned: Sequence[St
     shown["dry_run"] = True
     shown["result"] = None if reason is None else "not_declared"
     shown["reason"] = reason
+    shown["time_bound"] = _time_bound(run, reason, planned)
     shown["steps"] = [
         {
             "package": step.package,
@@ -253,6 +258,18 @@ def _dry_run(run: _Run, reason: str | None, code: ExitCode, planned: Sequence[St
     lines = [text]
     lines += [f"  {s.name}" + (f" [{s.package}]" if s.package else "") for s in planned]
     return Outcome(shown, "\n".join(lines), code)
+
+
+def _time_bound(run: _Run, reason: str | None, planned: Sequence[Step]) -> dict[str, float]:
+    """interface.md, Time bound. Every step is taken to run to its timeout and then to be stopped,
+    which is the most one can take: the timeout, ``kill_grace`` for SIGTERM, ``DRAIN_S`` for its
+    output to close (the SIGKILL wait of 2 s lies inside that) and ``KILL_WAIT`` once more, for
+    releasing a group that cannot be killed. Poll overshoot and the record are not counted."""
+    steps = sum(step.timeout_s for step in planned)
+    stop = len(planned) * (run.config.kill_grace + DRAIN_S + KILL_WAIT)
+    undeclared = reason in UNDECLARED_REASON.values()  # the real run takes no lock
+    wait = 0.0 if undeclared else run.config.lock_wait if run.args.wait is None else run.args.wait
+    return {"steps_s": steps, "stop_s": stop, "lock_wait_s": wait, "total_s": steps + stop + wait}
 
 
 def _plan(run: _Run, selection: Selection) -> list[Step]:
@@ -389,7 +406,11 @@ def _run_step(
     # An earlier step can have replaced the directory: it is resolved again when the step starts.
     if declaration.resolve_dir(run.root, step.dir) is None:
         return (
-            StepResult(StepStatus.ERROR, error="dir is not a directory inside the tree"),
+            StepResult(
+                StepStatus.ERROR,
+                error="dir is not a directory inside the tree",
+                cause=StepCause.NOT_STARTED,
+            ),
             None,
             False,
         )

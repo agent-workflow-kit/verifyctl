@@ -52,7 +52,7 @@ changes", was exercised by an example caller that uses only the public interface
 [`one-point-oh-readiness.md`](one-point-oh-readiness.md) and
 [`examples/caller/`](../examples/caller/). Result: provisionally met. No call needed a change, but
 no real tool caller exists, and the record lists eight interface gaps (G1 to G8) that stay open
-until the maintainer decides on them.
+until the maintainer decides on them. #48 (G1), #49 (G7) and #50 (G2, G5, G6, G8) have since settled six of them (G3 was only documented, G4 stays deferred).
 
 What remains for 1.0, in this order:
 

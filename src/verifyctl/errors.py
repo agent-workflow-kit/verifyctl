@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from enum import IntEnum, StrEnum
 from typing import Any
 
@@ -55,15 +56,28 @@ _EXIT_CODES = {
 
 
 class VerifyctlError(Exception):
-    """A command that has no result. ``reason`` is given exactly when ``code`` is ``refused``."""
+    """A command that has no result. ``reason`` is given exactly when ``code`` is ``refused``.
 
-    def __init__(self, code: ErrorCode, message: str, reason: RefusalReason | None = None) -> None:
+    ``details`` is the machine-readable part of ``busy`` and ``stale_step`` (interface.md, Errors):
+    only values the tool made (ids and numbers), never text a repository chose."""
+
+    def __init__(
+        self,
+        code: ErrorCode,
+        message: str,
+        reason: RefusalReason | None = None,
+        *,
+        details: Mapping[str, Any] | None = None,
+    ) -> None:
         if (code is ErrorCode.REFUSED) != (reason is not None):
             raise ValueError(f"a reason goes with 'refused' and only with it, not {code!r}")
+        if details is not None and reason not in (RefusalReason.BUSY, RefusalReason.STALE_STEP):
+            raise ValueError("details go only with the refusals busy and stale_step")
         super().__init__(message)
         self.code = code
         self.message = message
         self.reason = reason
+        self.details = details
 
     @property
     def exit_code(self) -> ExitCode:
@@ -71,8 +85,10 @@ class VerifyctlError(Exception):
 
     def envelope(self) -> dict[str, Any]:
         """The document of schemas/cli/error.json."""
-        error = {"code": self.code.value}
+        error: dict[str, Any] = {"code": self.code.value}
         if self.reason is not None:
             error["reason"] = self.reason.value
         error["message"] = well_formed(self.message)
+        if self.details is not None:
+            error["details"] = dict(self.details)
         return {"schema_version": SCHEMA_VERSION, "error": error}

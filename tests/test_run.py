@@ -453,6 +453,7 @@ def test_a_step_dir_replaced_by_an_earlier_step_is_an_error_not_a_pass(
     assert statuses(document) == ["pass", "error"]
     assert not (repo / ".git" / "marker.txt").exists()
     assert document["steps"][1]["log"] is None
+    assert document["steps"][1]["cause"] == "not_started"  # D34: an error always has a cause
 
 
 def test_the_output_of_a_step_is_masked_also_when_its_variable_is_dropped(
@@ -719,6 +720,73 @@ def test_a_dry_run_exits_with_the_code_of_the_result_the_real_run_would_give(
     document, _ = verify(capsys, "run", "--tier", tier, "--dry-run", code=code)
     assert (document["result"], document["reason"]) == ("not_declared", reason)
     assert not state_root().exists()
+
+
+def test_a_step_that_cannot_start_has_its_cause_and_the_others_none(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    text = (
+        "version: 1\nlite:\n"
+        "  - {name: ok, run: ['true']}\n"
+        "  - {name: gone, run: [./no-such-tool]}\n"
+        "  - {name: bad, run: [sh, -c, 'exit 3']}\n"
+    )
+    repo = project(tmp_path, monkeypatch, text)
+    touch(repo)
+    document, _ = verify(capsys, "run", "--tier", "lite", code=12)
+    assert [(s["status"], s["cause"]) for s in document["steps"]] == [
+        ("pass", None),
+        ("error", "not_started"),
+        ("fail", None),
+    ]
+
+
+TWO_STEPS = """\
+version: 1
+lite:
+  - {name: one, run: ['true'], timeout: 90s}
+  - {name: two, run: ['true'], timeout: 30s}
+"""
+
+
+def test_a_dry_run_gives_the_bound_on_the_time_a_run_can_take(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = project(tmp_path, monkeypatch, TWO_STEPS, kill_grace="4s", lock_wait="20s")
+    touch(repo)
+    document, _ = verify(capsys, "run", "--tier", "lite", "--dry-run")
+    # Per step: its timeout, then the grace of SIGTERM, 5 s for the output to close and the 2 s
+    # that releasing an unkillable group can still wait.
+    assert document["time_bound"] == {
+        "steps_s": 120,
+        "stop_s": 2 * (4 + 5 + 2),
+        "lock_wait_s": 20,
+        "total_s": 120 + 22 + 20,
+    }
+    document, _ = verify(capsys, "run", "--tier", "lite", "--dry-run", "--wait", "0")
+    assert document["time_bound"]["lock_wait_s"] == 0
+    assert document["time_bound"]["total_s"] == 142
+
+
+def test_the_time_bound_of_a_run_that_has_no_step_is_the_lock_wait(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    project(tmp_path, monkeypatch, TWO_STEPS, lock_wait="20s")
+    document, _ = verify(capsys, "run", "--tier", "lite", "--dry-run", code=22)
+    assert document["time_bound"] == {
+        "steps_s": 0,
+        "stop_s": 0,
+        "lock_wait_s": 20,  # the real run takes the lock before it looks for changes
+        "total_s": 20,
+    }
+
+
+def test_the_time_bound_of_an_undeclared_tree_is_zero(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    project(tmp_path, monkeypatch, None)  # nothing declared: the real run takes no lock
+    document, _ = verify(capsys, "run", "--tier", "lite", "--dry-run", code=10)
+    assert document["time_bound"] == {"steps_s": 0, "stop_s": 0, "lock_wait_s": 0, "total_s": 0}
 
 
 def test_a_dry_run_with_a_missing_tier_lists_the_steps_that_would_run(

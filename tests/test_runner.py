@@ -20,6 +20,7 @@ from verifyctl.gateway import ChildSpec, Stderr, SubprocessGateway, SystemClock
 from verifyctl.runner import (
     Interrupts,
     Step,
+    StepCause,
     StepContext,
     StepProcess,
     StepResult,
@@ -180,6 +181,7 @@ def test_the_status_follows_the_exit(
 ) -> None:
     result = make_runner(interrupts).run(step(py(code)), context(tree))
     assert (result.status, result.exit_code, result.signal) == (status, exit_code, signum)
+    assert result.cause is None  # a plain exit has no cause beyond its status
     assert result.duration_s is not None and result.duration_s >= 0
 
 
@@ -240,6 +242,7 @@ def test_a_hung_step_times_out_and_its_tree_is_gone(
     observer = Observer()
     result = make_runner(interrupts).run(step(py(code), timeout=3), context(tree), output, observer)
     assert (result.status, result.signal) == (StepStatus.TIMEOUT, signal.SIGTERM)
+    assert result.cause is None
     assert len(output.procs) == 3 and output.running() == []
     assert observer.events[-1] == "stopped"
 
@@ -374,16 +377,31 @@ def test_a_step_that_cannot_be_stopped_is_not_a_pass(
     result, events, sent = run_fake(interrupts, tree, scripted)
     assert (result.status, result.exit_code) == (status, code)
     assert result.error == "processes of the step could not be stopped"
+    assert result.cause is StepCause.NOT_STOPPED  # also when the status is fail
     assert result.left_behind  # the run must not go on to another step
     assert "stopped" not in events
     # SIGKILL again for as long as something is left.
     assert sent[0] == signal.SIGTERM and sent[1:].count(signal.SIGKILL) == len(sent) - 1 > 10
 
 
+def test_a_blind_first_process_that_survives_sigkill_is_not_stopped(
+    tree: Path, interrupts: Interrupts
+) -> None:
+    """Without /proc the leftovers cannot be seen, but a first process that did not exit is
+    known not to be stopped (D34: cause is never null on an error)."""
+    scripted = FakeResult(running=True, unkillable=True, blind=True)
+    gateway = FakeGateway(lambda spec: scripted)
+    runner = StepRunner(gateway, SystemClock(), interrupts, env=dict(os.environ), kill_grace=0.05)
+    result = runner.run(step(py("pass"), timeout=0.05), context(tree))
+    assert result.status is StepStatus.TIMEOUT
+    assert result.left_behind
+    assert result.cause is StepCause.NOT_STOPPED
+
+
 def test_leftovers_that_end_on_sigterm_leave_a_pass(tree: Path, interrupts: Interrupts) -> None:
     scripted = FakeResult(leftovers=True, stopped_by=(signal.SIGTERM,))
     result, events, sent = run_fake(interrupts, tree, scripted)
-    assert (result.status, result.error) == (StepStatus.PASS, None)
+    assert (result.status, result.error, result.cause) == (StepStatus.PASS, None, None)
     assert not result.left_behind
     assert events[-1] == "stopped"
     assert sent == [signal.SIGTERM, signal.SIGKILL, signal.SIGKILL]
@@ -420,6 +438,7 @@ def test_a_lost_first_process_is_not_reported_stopped(
     observer = Reaps()
     result = make_runner(interrupts).run(step(py(code)), context(tree), output, observer)
     assert (result.status, result.exit_code, result.signal) == (StepStatus.ERROR, None, None)
+    assert result.cause is StepCause.NOT_STOPPED  # the leftovers win over the lost status
     assert "stopped" not in observer.events
     assert sent == []
     [(_, pid, _)] = output.running()
@@ -654,6 +673,7 @@ def test_a_command_that_cannot_start_is_an_error(
     result = make_runner(interrupts).run(step(argv), context(tree), observer=observer)
     assert (result.status, result.exit_code, result.signal) == (StepStatus.ERROR, None, None)
     assert result.error
+    assert result.cause is StepCause.NOT_STARTED
     assert observer.events == []
 
 
@@ -701,6 +721,7 @@ def test_a_dir_that_is_not_a_directory_in_the_tree_is_an_error(
     (tree / "file").write_text("", encoding="ascii")
     result = make_runner(interrupts).run(step(py("pass"), directory=directory), context(tree))
     assert result.status is StepStatus.ERROR
+    assert result.cause is StepCause.NOT_STARTED
 
 
 # --- environment ---

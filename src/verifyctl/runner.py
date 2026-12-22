@@ -36,7 +36,8 @@ _TICK = 0.02  # how often the exit, the timeout and signals are looked at
 _GROUP_CHECK = 0.05  # asking whether the session still runs reads all of /proc
 _AFTER_EOF = 0.005
 _CHUNK = 64 * 1024
-_KILL_WAIT = 2.0  # for processes to go after SIGKILL
+DRAIN_S = 5.0  # for the output to close, on top of kill_grace (interface.md, Output after exit)
+KILL_WAIT = 2.0  # for processes to go after SIGKILL; also the most that releasing can wait again
 _LAST_READ = 0.2  # for output still in the pipe after a second signal
 _STUCK = "processes of the step could not be stopped"
 
@@ -96,6 +97,14 @@ class StepObserver(Protocol):
         ...
 
 
+class StepCause(StrEnum):
+    """Why a step ended other than by its own exit, timeout or interruption (interface.md,
+    Step execution). Machine-readable; ``StepResult.error`` stays the human text."""
+
+    NOT_STARTED = "not_started"  # the command or its dir could not be used
+    NOT_STOPPED = "not_stopped"  # processes of the step are left; the next run is `stale_step`
+
+
 @dataclass(frozen=True)
 class StepResult:
     status: StepStatus
@@ -106,6 +115,7 @@ class StepResult:
     error: str | None = None
     # Processes of the step are known to be left, so its lock entry stays and no step follows.
     left_behind: bool = False
+    cause: StepCause | None = None
 
 
 class Interrupts:
@@ -237,7 +247,7 @@ class StepRunner:
         env: Mapping[str, str],
         kill_grace: float,
         drop_env: Iterable[str] = (),
-        drain_s: float = 5.0,  # on top of kill_grace (interface.md, Output after exit)
+        drain_s: float = DRAIN_S,
     ) -> None:
         self._gateway = gateway
         self._clock = clock
@@ -285,7 +295,9 @@ class StepRunner:
         exit_code = code if code is not None and code >= 0 else None
         signum = -code if code is not None and code < 0 else None
         # Without /proc it cannot be told whether something is left (#18).
-        error = None if gone or child.blind else _STUCK
+        # A first process that did not exit (and is not a lost status) is known to be left.
+        known_exit = code is not None or child.lost
+        error = None if gone or (child.blind and known_exit) else _STUCK
         left = error is not None
         if ended is None:
             if child.lost:
@@ -294,6 +306,7 @@ class StepRunner:
                     duration_s=duration,
                     error="the exit status was lost",
                     left_behind=left,
+                    cause=StepCause.NOT_STOPPED,  # a lost status is never known to be stopped
                 )
             if code is None:
                 ended = StepStatus.ERROR
@@ -301,11 +314,14 @@ class StepRunner:
                 ended = StepStatus.FAIL
             else:
                 ended = StepStatus.PASS if error is None else StepStatus.ERROR
-        return StepResult(ended, exit_code, signum, duration, error, left)
+        cause = StepCause.NOT_STOPPED if left else None
+        return StepResult(ended, exit_code, signum, duration, error, left, cause)
 
     def _not_started(self, began: float, reason: str) -> StepResult:
         duration = self._clock.monotonic() - began
-        return StepResult(StepStatus.ERROR, duration_s=duration, error=reason)
+        return StepResult(
+            StepStatus.ERROR, duration_s=duration, error=reason, cause=StepCause.NOT_STARTED
+        )
 
     def _start(self, step: Step, context: StepContext) -> Child:
         cwd = _step_dir(context.tree, step.dir)
@@ -366,7 +382,7 @@ class StepRunner:
             self._wait_for_group(child, output, self._kill_grace, until_signals=2)
         # Also when nothing was seen: a fork can slip past a look at /proc.
         child.signal_group(signal.SIGKILL)
-        self._wait_for_group(child, output, _KILL_WAIT, resend=signal.SIGKILL)
+        self._wait_for_group(child, output, KILL_WAIT, resend=signal.SIGKILL)
 
     def _drain(self, output: _Output, deadline: float) -> None:
         """Read until the pipe closes; something outside the session may hold it open."""
@@ -387,7 +403,7 @@ class StepRunner:
         Runs on every way out. A first process that survives SIGKILL is not waited for.
         """
         child.signal_group(signal.SIGKILL)
-        deadline = self._clock.monotonic() + _KILL_WAIT
+        deadline = self._clock.monotonic() + KILL_WAIT
         while (not child.wait_exited(0) or child.group_alive()) and (
             self._clock.monotonic() < deadline
         ):

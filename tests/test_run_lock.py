@@ -21,7 +21,7 @@ from tests.run_util import ID, project, record_dirs, state_root, touch, verify
 from verifyctl import lock
 from verifyctl.errors import ErrorCode, VerifyctlError
 from verifyctl.gateway import Child, ChildSpec, SubprocessGateway, step_alive
-from verifyctl.runner import Step, StepProcess, StepResult, StepRunner, StepStatus
+from verifyctl.runner import Step, StepCause, StepProcess, StepResult, StepRunner, StepStatus
 
 # Waits for a file the test creates, and ignores SIGTERM so that it outlives a killed verifyctl.
 HOLD = """\
@@ -100,6 +100,9 @@ def test_a_second_run_is_refused_busy_after_its_wait_and_leaves_no_record(
     assert time.monotonic() - began < 20
     assert document["error"]["code"] == "refused" and document["error"]["reason"] == "busy"
     assert record_dirs(ID) == [before]
+    holder = document["error"]["details"]["holder"]
+    assert holder["run_id"] == before.name and holder["alive"] is True
+    assert isinstance(holder["session_id"], int)
     (marks / "go").write_text("")
     assert finish(first)[0] == 0
 
@@ -261,6 +264,11 @@ def test_a_step_left_behind_by_a_killed_run_refuses_the_next_run_until_it_ends(
     document, _ = verify(capsys, "run", "--tier", "lite", "--wait", "0", code=20)
     assert document["error"]["reason"] == "stale_step"
     assert before.name in document["error"]["message"]
+    assert document["error"]["details"]["holder"] == {
+        "run_id": before.name,
+        "session_id": entry["session_id"],
+        "alive": True,
+    }
     assert str(entry["session_id"]) in document["error"]["message"]
     assert step_alive(entry["session_id"], entry["start_time"])  # never signalled
     assert record_dirs(ID) == [before]
@@ -316,13 +324,17 @@ def test_a_step_that_could_not_be_stopped_ends_the_run_and_keeps_its_entry(
         called.append(step.name)
         kw["observer"].started(StepProcess(4242, 7, "boot"))
         return StepResult(
-            StepStatus.ERROR, error="processes of the step could not be stopped", left_behind=True
+            StepStatus.ERROR,
+            error="processes of the step could not be stopped",
+            left_behind=True,
+            cause=StepCause.NOT_STOPPED,
         )
 
     monkeypatch.setattr(StepRunner, "run", stuck)
     document, _ = verify(capsys, "run", "--tier", "lite", code=12)
     assert called == ["first"]
     assert [step["status"] for step in document["steps"]] == ["error", "not_run"]
+    assert [step["cause"] for step in document["steps"]] == ["not_stopped", None]
     (file,) = (state_root() / "locks").iterdir()
     assert json.loads(file.read_bytes())["session_id"] == 4242  # kept for the next run to find
 

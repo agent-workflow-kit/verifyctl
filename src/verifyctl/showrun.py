@@ -91,6 +91,10 @@ def execute(
         # Re-serialised from the validated record, not copied from the file.
         model = RunResult.model_validate(stored.record)
         document: dict[str, Any] = model.model_dump(mode="json")
+        if "wrapped" not in model.declaration.model_fields_set:
+            # Unlike the other defaulted fields, the run schema allows no null here: the key is
+            # present only when the record carried it.
+            del document["declaration"]["wrapped"]
         if log is None:
             return Shown(document, _record_text(document), tuple(warnings))
         position = _step_position(document["steps"], log)

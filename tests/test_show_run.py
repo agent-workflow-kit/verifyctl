@@ -161,6 +161,26 @@ def test_json_is_reserialised_from_the_validated_record(
     schema_util.assert_valid("cli/run", document)
 
 
+def test_a_record_that_carries_wrapped_shows_it(
+    capsys: pytest.CaptureFixture[str], root: Path
+) -> None:
+    path = add_run(root, timedelta(hours=1))
+    stored = json.loads((path / "record.json").read_text())
+    stored["declaration"]["wrapped"] = True
+    (path / "record.json").write_text(json.dumps(stored))
+    document, _, _ = run_show(capsys, "--json", path.name)
+    assert document["declaration"]["wrapped"] is True
+    schema_util.assert_valid("cli/run", document)
+
+
+def test_a_record_without_wrapped_omits_it(capsys: pytest.CaptureFixture[str], root: Path) -> None:
+    path = add_run(root, timedelta(hours=1))
+    assert "wrapped" not in json.loads((path / "record.json").read_text())["declaration"]
+    document, _, _ = run_show(capsys, "--json", path.name)
+    assert "wrapped" not in document["declaration"]
+    schema_util.assert_valid("cli/run", document)
+
+
 def test_an_incomplete_record_is_shown(capsys: pytest.CaptureFixture[str], root: Path) -> None:
     path = add_run(root, timedelta(hours=1), **incomplete())
     document, _, _ = run_show(capsys, "--json", path.name)

@@ -797,7 +797,9 @@ The record directory stays private; this command is the supported way to read it
   is `not_found`, with a message that says so, as `prune` keeps what it does not understand. Without `--log` the output is the record, with the
   schema of [`run`](#run-result) (also an `incomplete` one: `reason` `incomplete`, `finished`
   null, which a still-running run also shows). With `--json` the document is **re-serialised from
-  the validated record**, not copied from the file; without it, a short human summary.
+  the validated record**, not copied from the file (a field the file lacks is printed with its
+  default, except `declaration.wrapped`, which is omitted when the record lacks it); without it,
+  a short human summary.
 - **`--log STEP`.** A bounded tail of one step's stored log. `--bytes N` (64 to 8192, default
   1500) is allowed only with `--log` (else a usage error). `STEP` is **all digits**: the 1-based
   position in `steps` (a position outside the record's steps is a usage error); **otherwise** a

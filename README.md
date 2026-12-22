@@ -375,7 +375,8 @@ that started and prints one document: `decision` (`allow` or `block`), `verified
 the config). Exit 0 is not a pass there; only `verified: true` is, and an `allow` is advisory.
 A late usage error (a typo in `--output`, `--tree` or `--scope`) is `allow` with `verified: false`
 and `code` `usage` on every call and the check never runs: validate the flags once at install time
-and treat repeated `usage` as a broken hook. `--no-count` answers without touching the counter and `--reset` starts a new task at attempt 1.
+and treat repeated `usage` as a broken hook. `--no-count` answers without touching the counter and
+`--reset` starts a new task at attempt 1.
 Planned: `--deadline` (#60) and `show-run RUN_ID` (#64). See
 [`docs/interface.md`](docs/interface.md#decide).
 

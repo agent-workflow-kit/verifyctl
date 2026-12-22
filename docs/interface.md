@@ -833,7 +833,9 @@ Anything in the state directory that is not named like a repo key, a run id or (
 `counters/`) a counter key is left alone. `prune` also deletes counters of [`decide`](#decide)
 whose last update is older than `--older-than`, under the lock of the `counters/` directory,
 taken without blocking (a locked directory means no counter is removed); the result then has an
-optional `counters_removed` count. The end-of-run prune never touches counters. A counter
+optional `counters_removed` count. A stale `.verifyctl-<hex>.tmp` file in `counters/` (a regular file
+of the user, older than `--older-than` by modification time) is removed too; it is not counted in
+`counters_removed`, and `--dry-run` leaves it. The end-of-run prune never touches counters. A counter
 never protects a run and a run never protects a counter. A
 symlink inside a run directory is removed, never followed. `prune` creates no directory, and
 `--dry-run` writes nothing. Each `prune` that is not a dry run appends one line to `log.jsonl`; the

@@ -1,4 +1,4 @@
-.PHONY: verify test lint fmt fmt-check typecheck mdlint
+.PHONY: verify live test lint fmt fmt-check typecheck mdlint
 
 verify: lint fmt-check typecheck test mdlint
 
@@ -19,3 +19,7 @@ typecheck:
 
 mdlint:
 	uv run pymarkdown --config .pymarkdown.json scan -r --respect-gitignore .
+
+# Real git and real processes (docs/live-checklist.md). Never part of verify or CI.
+live:
+	uv run pytest -m live tests/live -rs

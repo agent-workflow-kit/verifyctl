@@ -53,7 +53,9 @@ def jump(seconds: float = 1000.0) -> None:
     OffsetClock.offset += seconds
 
 
-def after(target: Any, name: str, action: Callable[[], None], monkeypatch: pytest.MonkeyPatch) -> None:
+def after(
+    target: Any, name: str, action: Callable[[], None], monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Call ``action`` once ``target.name`` has returned."""
     real = getattr(target, name)
 
@@ -130,9 +132,7 @@ def test_deadline_with_dry_run_is_a_usage_error(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     project(tmp_path, monkeypatch, TWO)
-    document, _ = verify(
-        capsys, "run", "--tier", "lite", "--dry-run", "--deadline", "5m", code=2
-    )
+    document, _ = verify(capsys, "run", "--tier", "lite", "--dry-run", "--deadline", "5m", code=2)
     assert document["error"]["code"] == "usage"
     assert "--deadline" in document["error"]["message"]
 
@@ -322,10 +322,10 @@ def test_the_summary_of_a_deadline_before_any_step_is_null(
     assert document["summary"] is None
 
 
-def test_the_deadline_counts_from_the_accepted_command_line(
+def test_the_deadline_counts_from_the_accepted_command_line_config_load_included(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """Work that happened before ``run.execute`` (the config, for ``decide`` the counters) counts."""
+    """The clock runs from the accepted command line: loading the config is already counted."""
     repo = project(tmp_path, monkeypatch, TWO)
     touch(repo)
     real = run.load_config
@@ -360,9 +360,7 @@ def test_a_real_signal_after_a_deadline_is_a_second_signal(
 # --- decide ---
 
 
-def decide_run(
-    capsys: pytest.CaptureFixture[str], *argv: str, code: int = 0
-) -> dict[str, Any]:
+def decide_run(capsys: pytest.CaptureFixture[str], *argv: str, code: int = 0) -> dict[str, Any]:
     capsys.readouterr()
     assert cli.main(["decide", *argv]) == code
     document = json.loads(capsys.readouterr().out)
@@ -456,7 +454,8 @@ def test_decide_bounds_the_counter_lock_wait_by_the_remaining_deadline(
     decide_run(capsys, "--tier", "lite", "--deadline", "2s")
     decide_run(capsys, "--tier", "lite")
     decide_run(capsys, "--tier", "lite", "--deadline", "60m")
-    assert 0 <= waits[0] <= 2.0 and waits[1] == counter.LOCK_WAIT_S and waits[2] == counter.LOCK_WAIT_S
+    assert 0 <= waits[0] <= 2.0
+    assert waits[1:] == [counter.LOCK_WAIT_S, counter.LOCK_WAIT_S]
 
 
 def test_decide_with_an_expired_deadline_does_not_wait_for_the_counter_lock(
@@ -491,4 +490,3 @@ def test_the_error_class_of_a_deadline_is_an_interrupted_error() -> None:
     assert error.code is errors.ErrorCode.INTERRUPTED and error.reason is None
     assert error.exit_code is errors.ExitCode.FAIL
     assert "deadline" in error.message
-

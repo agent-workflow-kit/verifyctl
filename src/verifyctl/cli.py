@@ -365,9 +365,7 @@ def build_parser() -> argparse.ArgumentParser:
     _value(decide_parser, "--wait", metavar="DURATION", help="how long to wait for the lock")
     _value(decide_parser, "--output", metavar="FILE", help="also write the document to FILE")
     _value(decide_parser, "--summary", metavar="BYTES", help="bound of the failure summary")
-    _value(
-        decide_parser, "--deadline", metavar="DURATION", help="stop the whole command after this long"
-    )
+    _value(decide_parser, "--deadline", metavar="DURATION", help="stop the command after this long")
     _value(decide_parser, "--max-attempts", metavar="N", help="counted failures that block")
     decide_parser.add_argument(
         "--partial",

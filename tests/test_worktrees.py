@@ -19,6 +19,7 @@ from verifyctl import cli, tree
 from verifyctl.gateway import ChildSpec, SubprocessGateway
 
 DECLARATION = "version: 1\nlite:\n  - {name: check, run: [sh, -c, 'echo ran > ran.txt']}\n"
+CLEAN = "version: 1\nlite:\n  - {name: check, run: ['true']}\n"
 FAILING = "version: 1\nlite:\n  - {name: check, run: [sh, -c, 'exit 1']}\n"
 
 
@@ -144,9 +145,10 @@ def test_two_worktrees_run_at_the_same_time_without_blocking_each_other(
     monkeypatch.setenv("MEET", str(meet))
     text = (
         "version: 1\nlite:\n  - name: meet\n    timeout: 60s\n"
-        "    run: [sh, -c, 'touch \"$MEET/$(basename \"$VERIFYCTL_TREE\")\"; i=0; "
-        "while [ $(ls \"$MEET\" | wc -l) -lt 2 ] && [ $i -lt 300 ]; do i=$((i+1)); sleep 0.1; done; "
-        "ls \"$MEET\" | wc -l > seen.txt']\n"
+        '    run: [sh, -c, \'touch "$MEET/$(basename "$VERIFYCTL_TREE")"; i=0; '
+        'while [ $(ls "$MEET" | wc -l) -lt 2 ] && [ $i -lt 300 ]; '
+        "do i=$((i+1)); sleep 0.1; done; "
+        'ls "$MEET" | wc -l > seen.txt\']\n'
     )
     main = make_main(tmp_path, text)
     second = tmp_path / "worktrees" / "other"
@@ -183,7 +185,9 @@ def test_two_worktrees_run_at_the_same_time_without_blocking_each_other(
 def test_a_removed_worktree_is_still_answered_by_last_show_run_and_prune(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    main = make_main(tmp_path)
+    main = make_main(
+        tmp_path, CLEAN
+    )  # a step that leaves the tree clean: only then a pass is "clean"
     second = add_worktree(main, tmp_path)
     configure({ID: {"enabled": True}})
     older = run_in(capsys, second, "run", "--tier", "lite", "--scope", "all")

@@ -149,6 +149,19 @@ def _interrupted() -> VerifyctlError:
     return VerifyctlError(ErrorCode.INTERRUPTED, "interrupted")
 
 
+def _holder(entry: Entry | None) -> dict[str, Any]:
+    """The ``details`` of a refusal (interface.md, Errors). Only a holder that is there gets
+    one, so ``alive`` is always true: it is for callers that read every refusal alike. Run and
+    session are null while the holder has no step running (the lock file then holds no entry)."""
+    return {
+        "holder": {
+            "run_id": None if entry is None else entry.run_id,
+            "session_id": None if entry is None else entry.session_id,
+            "alive": True,
+        }
+    }
+
+
 def _take(fd: int, wait_s: float, interrupted: Callable[[], bool]) -> None:
     """``flock`` in a polling loop: a signal is looked at every ``_POLL`` seconds and the wait is
     bounded. ``wait_s`` of zero tries once."""
@@ -168,6 +181,7 @@ def _take(fd: int, wait_s: float, interrupted: Callable[[], bool]) -> None:
                 ErrorCode.REFUSED,
                 "another run holds the lock of this tree",
                 RefusalReason.BUSY,
+                details=_holder(_read_entry(fd)),
             )
         time.sleep(min(_POLL, left))
 
@@ -229,6 +243,7 @@ def acquire(state: str, tree_root: str, wait_s: float, interrupted: Callable[[],
                 f"a step of run {entry.run_id} (session {entry.session_id}) is still running "
                 "in this tree",
                 RefusalReason.STALE_STEP,
+                details=_holder(entry),
             )
         with contextlib.suppress(OSError):
             os.ftruncate(fd, 0)

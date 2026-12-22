@@ -100,11 +100,14 @@ def test_which_steps_count(status: str, cause: str | None, expected: bool) -> No
 
 
 def test_the_kept_end_of_a_log_does_not_start_inside_a_character() -> None:
-    from verifyctl.summary import KEEP, keep
+    from verifyctl.logtail import WINDOW_EXTRA
+    from verifyctl.summary import MAX_BYTES, keep
 
-    body = ("\u00e9\u00e9\n" * 40000).encode()  # five bytes a line; KEEP is not a multiple
-    assert len(body) > KEEP
+    limit = MAX_BYTES + WINDOW_EXTRA
+
+    body = ("\u00e9\u00e9\n" * 40000).encode()  # five bytes a line; the limit is not a multiple
+    assert len(body) > limit
     kept = keep(body)
-    assert len(kept) <= KEEP
+    assert len(kept) <= limit
     kept.decode("utf-8")  # strict: raises on a continuation byte at the start
     assert body.endswith(kept)

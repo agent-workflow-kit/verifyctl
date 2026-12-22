@@ -80,7 +80,9 @@ What follows from it:
    not run `verifyctl` on that tree at all.
 4. Keep the declaration out of the tree's reach as well: use a
    [user-config declaration](#user-config-declaration), or [`declaration_policy:
-   base_only`](#declaration-policy) with a `--base` the tainted session could not write.
+   base_only`](#declaration-policy) with a `--base` the tainted session could not write. The
+   policy is keyed by the repo id derived from the tree's `.git/config`, which a tainted
+   session can rewrite (see [Declaration policy](#declaration-policy), limits).
 5. Treat everything `verifyctl` prints from such a run as untrusted text; use the
    [failure summary](#failure-summary) to show it to a model.
 
@@ -382,14 +384,23 @@ from. In detail:
   caller passes. A caller keeps the `declaration.digest` it expects (from a run it trusts, or
   from the user config) and compares it with the digest of the result, of `decide`'s
   `declaration_digest` and of any pass it relies on.
-- **One base.** `--base` is resolved once: the changed files are measured from the same
-  resolved commit that the declaration was read from.
+- **One base.** The value of `--base` is resolved once, before the lock: the declaration is read
+  from that commit and the changed files are measured from it. `HEAD` (the `commit` of the
+  result) and the merge base are read after the lock, so a `HEAD` that moved while the lock was
+  awaited is the one reported and checked, and the declaration stays the one at the pinned base.
 - **Selection** is unchanged: a changed root `.verifyctl.yaml` still selects every package.
 - **`last`, `validate` and `show-declaration`** load the declaration as `run` does with the
   default base (`HEAD`), so under `base_only` they read the committed file at `HEAD`. `last` does
   **not** carry the policy's protection: a pass found by `last` is a pass of the declaration at
   `HEAD`, which a tainted session can have changed. A caller that needs the protection compares
   the `declaration.digest` of the pass with the digest of its own `--base` run.
+- **The policy is keyed by the repo id.** The id comes from the tree's `.git/config`
+  (`remote.origin.url`), which a tainted session can rewrite so that the tree maps to another
+  repo id: an enabled entry of the user without `declaration_policy`, or a user-config
+  declaration of that entry. The policy is then not applied. A caller checks the `repo`,
+  `declaration.digest` and `declaration.read_from` of the result against what it expects, or
+  gives every repo enabled for the user the policy. The default `--base` is `HEAD`, which the
+  session can move: a caller passes a trusted `--base` and pins the digest.
 - **What it does not cover.** Only the declaration. A script a step calls, a `Makefile`, test
   files and everything else in the working tree still come from the working tree and can be
   changed by whoever wrote it. It is no sandbox; use a [step wrapper](#step-wrapper) and a base
@@ -535,7 +546,7 @@ config or declaration; other errors exit as in [Errors](#errors). A directory in
 inside of a git dir) has only the config checked: `repo` is null, `source` is `none` and no
 `clone` is resolved. A `.git` that is [refused](#working-tree) is an error, not skipped. Schema: [`schemas/cli/validate.json`](../schemas/cli/validate.json).
 
-Warning codes: `not_enabled`, `file_unused` (a user-config declaration wins), `no_repo_id`,
+Warning codes: `not_enabled`, `file_unused` (a user-config declaration wins, or, under `declaration_policy: base_only`, the file is absent or unreadable at `HEAD`), `no_repo_id`,
 `clone_missing`, `remote_entry_shadowed`, `path_missing`, `tier_missing`, `dependency_cycle`,
 `mask_value_short`, and `filters_blanked` (the root `.gitattributes` names a `filter=`, or the
 repository config defines a `filter.<name>`; see [Changed files](#changed-files)).

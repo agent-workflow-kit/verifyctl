@@ -127,6 +127,12 @@ def _last(args: argparse.Namespace) -> Result:
             "source": record["declaration"]["source"],
             "differs_from_base": record["declaration"]["differs_from_base"],
             "digest": records.recorded_digest(record),
+            # absent only in a record written before it existed
+            **(
+                {"read_from": record["declaration"]["read_from"]}
+                if "read_from" in record["declaration"]
+                else {}
+            ),
         },
         "declaration_checked": current is not None,
     }

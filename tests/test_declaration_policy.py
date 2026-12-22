@@ -324,24 +324,112 @@ def test_last_uses_the_declaration_at_head(repo: Path, capsys: pytest.CaptureFix
     assert found["declaration"]["digest"] == document["declaration"]["digest"]
 
 
+def test_last_prints_where_the_declaration_was_read_from(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    run(capsys)
+    found = other(capsys, "last", "--tier", "lite")
+    assert found["declaration"]["read_from"] == "base"
+    schema_util.assert_valid("cli/last", found)
+    configure({ID: {"enabled": True}})
+    run(capsys)
+    assert other(capsys, "last", "--tier", "lite")["declaration"]["read_from"] == "working_tree"
+
+
+def test_last_follows_head_not_the_working_tree(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    document = run(capsys)
+    (repo / FILE).write_text(WEAK, encoding="utf-8")  # HEAD still holds the strict file
+    assert other(capsys, "last", "--tier", "lite")["run_id"] == document["run_id"]
+    commit_all(repo, "weaken")  # now the file in HEAD is another declaration
+    capsys.readouterr()
+    assert cli.main(["--json", "last", "--tier", "lite"]) == 10
+    assert json.loads(capsys.readouterr().out)["error"]["code"] == "not_found"
+
+
 def test_the_changed_files_use_the_base_the_declaration_was_read_from(
     repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """``--base`` is resolved once: a ref that moves in between cannot split the two."""
-    from verifyctl import changes
+    """``--base`` is resolved once; HEAD moving while the lock is awaited changes only the
+    commit and the merge base, never the declaration or the base commit."""
+    from verifyctl import changes, lock
 
     first = git(repo, "rev-parse", "HEAD").decode().strip()
     (repo / "other.txt").write_text("x", encoding="utf-8")
     commit_all(repo, "second")
     git(repo, "tag", "moving", first)
-    calls: list[str] = []
+    resolved: list[str] = []
     real = changes.resolve_base
 
-    def counting(*args: Any, **kwargs: Any) -> Any:
-        calls.append(args[2])
-        return real(*args, **kwargs)
+    def counting(repo_: Any, tree_: Any, ref: str, head: Any, pinned: str | None = None) -> Any:
+        if pinned is None:
+            resolved.append(ref)  # a resolution of the value the user typed
+        return real(repo_, tree_, ref, head, pinned)
+
+    real_acquire = lock.acquire
+
+    def moving(*args: Any, **kwargs: Any) -> Any:
+        git(repo, "tag", "-f", "moving", "HEAD")  # the ref moves ...
+        (repo / "third.txt").write_text("y", encoding="utf-8")
+        commit_all(repo, "third")  # ... and so does HEAD, while waiting
+        return real_acquire(*args, **kwargs)
 
     monkeypatch.setattr(changes, "resolve_base", counting)
+    monkeypatch.setattr(lock, "acquire", moving)
     document = run(capsys, "--base", "moving")
-    assert calls == ["moving"]
-    assert document["base"]["commit"] == first
+    after = git(repo, "rev-parse", "HEAD").decode().strip()
+    assert resolved == ["moving"]
+    assert document["base"]["commit"] != after
+    assert document["commit"] == after
+    assert document["base"]["merge_base"] == document["base"]["commit"]
+    assert document["dirty"] is False
+
+
+def test_a_base_without_the_file_is_no_declaration_though_head_has_it(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    git(repo, "rm", "-q", "--cached", FILE)
+    git(repo, "commit", "-q", "-m", "untrack")
+    older = git(repo, "rev-parse", "HEAD").decode().strip()
+    (repo / FILE).write_text(BASE, encoding="utf-8")
+    commit_all(repo, "add the file")
+    (repo / "x.txt").write_text("x", encoding="utf-8")
+    commit_all(repo, "more")
+    _no_declaration(run(capsys, "--base", older, code=10))
+
+
+def test_a_base_with_the_file_runs_though_head_lacks_it(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    older = git(repo, "rev-parse", "HEAD").decode().strip()
+    git(repo, "rm", "-q", "--cached", FILE)
+    git(repo, "commit", "-q", "-m", "untrack")
+    (repo / FILE).unlink()
+    document = run(capsys, "--base", older)
+    assert names(document) == ["strict"]
+    assert document["declaration"]["read_from"] == "base"
+
+
+def test_an_unreadable_file_at_head_is_unused_with_an_accurate_reason(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (repo / FILE).write_text(BASE + "#" * (BASE_FILE_LIMIT + 1) + "\n", encoding="utf-8")
+    commit_all(repo, "oversize")
+    (repo / FILE).write_text(BASE, encoding="utf-8")  # readable in the tree, unreadable at HEAD
+    document = other(capsys, "validate")
+    messages = [w["message"] for w in document["warnings"] if w["code"] == "file_unused"]
+    assert messages
+    assert "absent or unreadable at HEAD and declaration_policy is base_only" in messages[0]
+    assert "not in HEAD" not in messages[0]
+
+
+def test_load_without_a_repository_under_base_only_is_an_error_not_an_assert() -> None:
+    from verifyctl import declaration
+    from verifyctl.errors import ErrorCode, VerifyctlError
+
+    entry = config_module.RepoEntry(enabled=True, declaration_policy="base_only")
+    config = config_module.Config(repos={ID: entry})
+    with pytest.raises(VerifyctlError) as raised:
+        declaration.load("/nonexistent", config, ID, None, None)
+    assert raised.value.code is ErrorCode.INTERNAL

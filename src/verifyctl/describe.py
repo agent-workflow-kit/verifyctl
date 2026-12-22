@@ -176,7 +176,10 @@ def _check_tree(config: Config, start: str) -> tuple[str | None, Source, Warning
         unused, _ = declaration.read_committed(found.root)
         checked.append((declaration.FILE_NAME, unused))
         if declaration.needs_base(config, repo_id):
-            code, why = "file_unused", "it is not in HEAD and declaration_policy is base_only"
+            code, why = (
+                "file_unused",
+                "it is absent or unreadable at HEAD and declaration_policy is base_only",
+            )
         elif loaded.source is Source.USER_CONFIG:
             code, why = "file_unused", "user config holds a declaration for this repository"
         else:

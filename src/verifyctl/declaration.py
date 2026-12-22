@@ -187,7 +187,10 @@ def load(
     decision = decide(root, config, repo_id)
     if decision.source is Source.COMMITTED:
         if base_only(config, repo_id):
-            assert repo is not None, "declaration_policy base_only needs the repository"
+            if repo is None:
+                raise VerifyctlError(
+                    ErrorCode.INTERNAL, "declaration_policy base_only needs the repository"
+                )
             found = _read_base(repo, base_commit, root)
             if found is None:
                 return Loaded(Source.NONE, NotDeclared.NO_DECLARATION)

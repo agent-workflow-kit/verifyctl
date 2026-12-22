@@ -537,11 +537,12 @@ def _decide_and_run(
         return _not_declared(run, why, ExitCode.NOT_FOUND, args.base)
     # Under base_only the base commit decides whether a file is declared (before the lock).
     preloaded: declaration.Loaded | None = None
-    resolved: tuple[str | None, changes.Base | None] | None = None
+    pinned_base: str | None = None
     if declaration.needs_base(config, run.repo_id):
         head = repo.head()
         pinned = changes.resolve_base(repo, found_tree, args.base, head)
-        resolved = (head, pinned)  # the changed files are measured from this very base
+        # the changed files are measured from this very base commit; HEAD is read after the lock
+        pinned_base = None if pinned is None else pinned.commit
         preloaded = declaration.load(
             run.root, config, run.repo_id, repo, None if pinned is None else pinned.commit
         )
@@ -567,7 +568,7 @@ def _decide_and_run(
     run.source = loaded.source
     run.read_from = loaded.read_from
     run.digest = declaration.digest(loaded, config, run.repo_id)  # before any step
-    found = changes.detect(repo, found_tree, args.base, resolved)
+    found = changes.detect(repo, found_tree, args.base, pinned_base)
     run.found, run.commit = found, found.head
     # Under base_only the comparison is with the file at the --base commit, not the merge base.
     anchor = None if found.base is None else found.base.merge_base

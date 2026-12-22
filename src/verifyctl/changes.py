@@ -54,15 +54,24 @@ def _bad_base(message: str) -> VerifyctlError:
     return VerifyctlError(ErrorCode.BAD_BASE, message)
 
 
-def resolve_base(repo: RepoGit, tree: WorkTree, ref: str, head: str | None) -> Base | None:
-    """``ref`` and its merge base with ``head``; ``None`` for the default with no commit."""
+def resolve_base(
+    repo: RepoGit, tree: WorkTree, ref: str, head: str | None, pinned: str | None = None
+) -> Base | None:
+    """``ref`` and its merge base with ``head``; ``None`` for the default with no commit.
+
+    ``pinned`` is the commit ``ref`` was resolved to earlier: it is used as is, so only the
+    merge base is measured against the (possibly newer) ``head``.
+    """
     if head is None:
         if ref != "HEAD":
             raise _bad_base(f"the repository has no commit; --base {ref!r} cannot be used")
         return None
     if not ref or "\0" in ref:
         raise _bad_base(f"not a commit: {ref!r}")
-    commit = head if ref == "HEAD" else repo.resolve_commit(ref)
+    if pinned is not None:
+        commit = pinned
+    else:
+        commit = head if ref == "HEAD" else repo.resolve_commit(ref)
     if commit is None:
         raise _bad_base(f"not a commit: {ref!r}")
     if commit == head:
@@ -180,18 +189,16 @@ def detect(
     repo: RepoGit,
     tree: WorkTree,
     base_ref: str = "HEAD",
-    resolved: tuple[str | None, Base | None] | None = None,
+    pinned: str | None = None,
 ) -> Changes:
     """The union of committed (merge base to ``HEAD``), staged, unstaged and untracked paths.
 
-    ``resolved`` is ``(head, base)`` as the caller already resolved them (the commit a
-    ``base_only`` declaration was read from); it is then not resolved again.
+    ``pinned`` is the commit ``base_ref`` resolved to before the lock (the commit a
+    ``base_only`` declaration was read from): ``base_ref`` is not resolved again, but ``HEAD``
+    and the merge base are measured now.
     """
-    if resolved is None:
-        head = repo.head()
-        base = resolve_base(repo, tree, base_ref, head)
-    else:
-        head, base = resolved
+    head = repo.head()
+    base = resolve_base(repo, tree, base_ref, head, pinned)
     head_entries = {} if head is None else _tree_entries(repo, head)
     state = _worktree_state(repo, head_entries)
     committed: set[bytes] = set()

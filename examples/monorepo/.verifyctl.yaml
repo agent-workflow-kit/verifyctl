@@ -1,0 +1,28 @@
+# A small monorepo to try verifyctl on. Copy this directory, `git init` and commit it, then enable
+# the clone in a scratch user config (see README.md here). Two environment variables make steps
+# misbehave on demand: FIXTURE_FAIL=<package> fails that package's step, FIXTURE_SLEEP=<seconds>
+# makes the `web` step outlast its 1s timeout.
+# No package declares `full`, so `--tier full` is tier_missing.
+version: 1
+lite:
+  - name: config
+    run: [sh, scripts/check-config.sh]
+packages:
+  core:
+    paths: [libs/core]
+    lite:
+      - run: [sh, -c, 'echo checking core; test "$FIXTURE_FAIL" != core']
+  api:
+    paths: [services/api]
+    depends_on: [core]
+    lite:
+      - run: [sh, -c, 'echo checking api; test "$FIXTURE_FAIL" != api']
+  web:
+    paths: [web]
+    depends_on: [core]
+    lite:
+      - run: [sh, -c, 'echo checking web; sleep "${FIXTURE_SLEEP:-0}"']
+        timeout: 1s
+  docs:
+    paths: [docs]
+    lite: []      # deliberately nothing to run for lite

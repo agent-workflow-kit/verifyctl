@@ -244,7 +244,8 @@ This is the recommended convention for a worker, a lead or any wrapper. Details 
 [`docs/interface.md`](docs/interface.md) (Outcomes, Exit codes, Calling `run`, `last`).
 
 **Opt-in.** Nothing runs unless the repository has a `.verifyctl.yaml` and your own user config
-enables it (see [the opt-in model](#the-opt-in-model)). The caller cannot opt a repository in.
+enables it (see [the opt-in model](#the-opt-in-model)), or holds a `declaration` for it, which is used
+instead of the file and needs no enabling. Nothing in the repository can enable itself.
 
 **The worker**, on its changed tree, committed or not. `<ref>` is the commit or branch the worker
 branched from:
@@ -263,18 +264,21 @@ as a clean pass if the tree was clean when the run started.
 verifyctl run --tier full --base <ref> --json
 ```
 
-Add `--scope all` to check every package instead of the changed ones.
+Add `--scope all` to check every package instead of the changed ones. A run counts for `last`
+only if the tree was clean at the start, nothing changed during the run and it covered every
+package, so the lead adds `--scope all` to be found by `last` in a repository with several
+packages.
 
 **Does the lead still need a full run?** `last` prints the newest clean pass of the tier on the
-current branch. It never reports a failed, partial, dirty or interrupted run.
+current branch (commits that are ancestors of `HEAD`; in a shallow clone it may find only a pass at
+`HEAD`). It never reports a failed, partial, dirty or interrupted run.
 
 ```sh
 verifyctl last --tier full --json
 ```
 
-Exit 10 means there is none: run `full`. Otherwise compare its `commit` with
-`git rev-parse HEAD`: if they are equal nothing changed since, and the run can be skipped;
-if not, run `full`.
+Exit 10 means there is none: run `full`. Otherwise skip the run only if its `commit` equals
+`git rev-parse HEAD` and `git status --porcelain` prints nothing; otherwise run `full`.
 
 **Reading the exit code.** Only 0 is a pass. Read `reason` as well as the code (`--json`).
 
@@ -284,18 +288,19 @@ if not, run `full`.
 | 12 | `fail`: a step failed, timed out, could not start, or the run was interrupted | fix and run again |
 | 10 | `not_declared`: `no_declaration`, `not_enabled` or `no_steps` (for `last`: no clean pass) | not a pass; verified nothing. Fall back to its own instructions |
 | 22 | `not_declared`, `no_changes` | not a pass; the call was wrong: fix `--base` or use `--scope all` |
-| 23 | `not_declared`, `tier_missing` | not a pass; a gap: report the packages in `missing` (the steps that ran passed) |
+| 23 | `not_declared`, `tier_missing` | not a pass; the steps that ran passed, but the packages in `missing` were not verified: report them |
 | 20 | refused: `busy` (after waiting `lock_wait`, 60s by default; `--wait 0` refuses at once), `stale_step` or `untrusted_tree` | try again later, or stop |
 | 2 | usage error: invalid config or declaration, bad base, not a working tree | fix the call |
-| 1 | internal error | report it |
+| 1 | internal error (including git missing or older than 2.34) | report it |
 
 **Timeouts and stopping.** Set the caller's timeout above the step timeouts, and stop
 `verifyctl` with SIGTERM, never SIGKILL: it then stops the running step and records
-`interrupted` (exit 12). A second signal sends SIGKILL at once. SIGKILL of `verifyctl` leaves
+`interrupted` (exit 12), once the first step has started. A second signal sends SIGKILL at once. SIGKILL of `verifyctl` leaves
 the current step running and writes no `--output` file.
 
 **Keeping the result.** `--json` prints the result on stdout. `--output FILE` also writes it to
-a file, which should be outside the working tree, so it survives the caller's stdout handling:
+a file, which should be outside the working tree: a file inside it makes the tree dirty and
+changes what is selected. It also survives the caller's stdout handling:
 
 ```sh
 verifyctl run --tier full --base <ref> --output /path/outside/the/tree/result.json

@@ -398,8 +398,9 @@ A repository file that git or `verifyctl` must read and cannot is an `internal` 
 command, never "not set": a `config` that cannot be read (mode 000, say), and, before every git
 call, any of `HEAD`, `index`, `packed-refs`, `config`, `config.worktree`, `info/attributes`,
 `info/sparse-checkout`, `info/exclude` and `objects/info/alternates` (in the git dir and the
-common dir) and `.gitignore` and `.gitattributes` at the tree root that is not a regular file
-(a FIFO or a device would block git); the message names the file. A link to `/dev/null`, which
+common dir) and `.gitignore` and `.gitattributes` at the tree root that is a FIFO or a device, not a link to one (git does not
+follow a link there), or any other git file that is not a regular file (a FIFO or a device would
+block git); the message names the file. A link to `/dev/null`, which
 git reads as an empty file, is accepted for the ignore, attributes and sparse-checkout files. The
 repository's own `core.excludesFile` is not used: the setting is fixed to
 `$HOME/.config/git/ignore`, which is what git reads when it is absent (a relative `HOME` gives
@@ -492,7 +493,7 @@ Limits of detection:
 - A file marked `assume-unchanged` or `skip-worktree` is not looked at.
 - The user's global git config is not read; the default `~/.config/git/ignore` still applies.
   An ignore file named by the repository (`core.excludesFile`) is not used. A `.gitignore` or
-  `.gitattributes` at the tree root that is a FIFO or a device is refused up front (see Working
+  `.gitattributes` at the tree root that is a FIFO or a device, not a link to one, is refused up front (see Working
   tree). One in a subdirectory still holds `git status` until the 300 second limit, and ends the
   command as `internal`: `verifyctl` does not walk the tree to find it.
 

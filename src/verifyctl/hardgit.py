@@ -276,26 +276,32 @@ _INFO_FILES = ("info/attributes", "info/sparse-checkout", "info/exclude")
 _TREE_FILES = (".gitignore", ".gitattributes")
 
 
-def _files_git_reads(git_dir: str, common_dir: str, root: str) -> list[tuple[str, str, bool]]:
-    """``(name for a message, path, whether /dev/null is fine)``."""
+def _files_git_reads(git_dir: str, common_dir: str, root: str) -> list[tuple[str, str, bool, bool]]:
+    """``(name for a message, path, whether /dev/null is fine, whether git opens it without
+    following a link)``."""
     dirs = list(dict.fromkeys((git_dir, common_dir)))
-    found = [(name, os.path.join(git_dir, name), False) for name in _GIT_DIR_FILES]
-    found += [(n, os.path.join(d, n), False) for d in dirs for n in _SHARED_FILES]
-    found += [(n, os.path.join(d, n), True) for d in dirs for n in _INFO_FILES]
-    found += [(f"{n} in the working tree", os.path.join(root, n), True) for n in _TREE_FILES]
+    found = [(name, os.path.join(git_dir, name), False, False) for name in _GIT_DIR_FILES]
+    found += [(n, os.path.join(d, n), False, False) for d in dirs for n in _SHARED_FILES]
+    found += [(n, os.path.join(d, n), True, False) for d in dirs for n in _INFO_FILES]
+    # Git (2.32 and later) opens the tree-root ignore and attributes files with O_NOFOLLOW: a
+    # link is never followed and a directory does not block, so only the entry itself matters.
+    found += [(f"{n} in the working tree", os.path.join(root, n), True, True) for n in _TREE_FILES]
     return found
 
 
-def _require_plain(file: str, label: str, allow_null: bool) -> None:
+def _require_plain(file: str, label: str, allow_null: bool, nofollow: bool = False) -> None:
     """``internal`` if ``file`` exists and is not a regular file. ``/dev/null`` itself, which git
-    reads as an empty file, passes where ``allow_null`` says so."""
+    reads as an empty file, passes where ``allow_null`` says so. With ``nofollow``, a link (to
+    anything) and a directory pass, as git does not follow or block on them."""
     try:
-        status = os.stat(file)
+        status = os.lstat(file) if nofollow else os.stat(file)
     except (FileNotFoundError, NotADirectoryError):
         return
     except OSError as error:
         raise _internal(f"{label} cannot be checked: {error.strerror}") from None
     if stat.S_ISREG(status.st_mode):
+        return
+    if nofollow and (stat.S_ISLNK(status.st_mode) or stat.S_ISDIR(status.st_mode)):
         return
     if allow_null and stat.S_ISCHR(status.st_mode) and status.st_rdev == _null_device():
         return
@@ -483,8 +489,9 @@ class RepoGit:
         Checked before every git call: such an entry is ``internal``, naming the file. What
         lies deeper in the tree (a nested ``.gitignore``) is not looked for.
         """
-        for name, path, allow_null in _files_git_reads(self._git_dir, self._common_dir, self.root):
-            _require_plain(path, name, allow_null)
+        files = _files_git_reads(self._git_dir, self._common_dir, self.root)
+        for name, path, allow_null, nofollow in files:
+            _require_plain(path, name, allow_null, nofollow)
 
     def status(self) -> bytes:
         done = self._read(

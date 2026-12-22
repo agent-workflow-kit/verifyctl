@@ -349,6 +349,30 @@ def test_a_file_git_reads_that_is_a_fifo_is_refused_by_name(
     assert caught.value.message == f"{name} is not a regular file"
 
 
+@pytest.mark.parametrize("name", [".gitignore", ".gitattributes"])
+def test_a_root_ignore_or_attributes_file_that_links_to_a_fifo_does_not_hang_git(
+    tmp_path: Path, name: str
+) -> None:
+    """Git opens these two with O_NOFOLLOW, so a link is never followed."""
+    repo = project_repo(tmp_path)
+    os.mkfifo(tmp_path / "fifo")
+    (repo / name).unlink(missing_ok=True)
+    (repo / name).symlink_to(tmp_path / "fifo")
+    (repo / "new").write_text("x")
+    _, at = open_tree(repo, hard_git(timeout=5, quick_timeout=5))
+    assert b"new" in at.status()
+
+
+@pytest.mark.parametrize("name", [".gitignore", ".gitattributes"])
+def test_a_root_ignore_or_attributes_directory_is_not_refused(tmp_path: Path, name: str) -> None:
+    repo = project_repo(tmp_path)
+    (repo / name).unlink(missing_ok=True)
+    (repo / name).mkdir()
+    (repo / "new").write_text("x")
+    _, at = open_tree(repo, hard_git(timeout=5, quick_timeout=5))
+    assert b"new" in at.status()
+
+
 def test_a_linked_worktree_and_its_own_files_are_checked_in_its_git_dir(tmp_path: Path) -> None:
     repo = project_repo(tmp_path)
     linked = tmp_path / "linked"

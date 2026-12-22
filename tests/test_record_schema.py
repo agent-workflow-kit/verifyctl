@@ -63,7 +63,7 @@ def _nothing(reason: str = "no_declaration", **over: Any) -> dict[str, Any]:
         "dirty": None,
         "changed_count": None,
         "scope": None,
-        "declaration": {"source": "none", "differs_from_base": None},
+        "declaration": {"source": "none", "differs_from_base": None, "digest": None},
         "steps": [],
         **over,
     }
@@ -104,3 +104,12 @@ def test_the_same_documents_are_accepted(over: dict[str, Any], valid: bool) -> N
     document = result(**over)
     assert (records.parse_record(json.dumps(document).encode()) is not None) is valid
     assert (not schema_util.errors("cli/run", document)) is valid
+
+
+def test_a_record_written_before_the_digest_is_still_a_record() -> None:
+    """Old records stay readable (``last --repo``, ``prune``); they never count in a tree."""
+    old = result()
+    del old["declaration"]["digest"]
+    assert records.parse_record(json.dumps(old).encode()) is not None
+    old["declaration"]["digest"] = 7
+    assert records.parse_record(json.dumps(old).encode()) is None

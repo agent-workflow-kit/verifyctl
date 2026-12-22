@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 from datetime import timedelta
 from pathlib import Path
 from typing import Any
@@ -13,8 +14,11 @@ import pytest
 from tests import schema_util
 from tests.git_util import commit_all, git, make_repo
 from tests.record_util import REPO, SHA, add_run, failed, incomplete, result, runs_dir
-from verifyctl import cli, records
+from verifyctl import cli, declaration, records, tree
+from verifyctl.config import load_config
 from verifyctl.errors import ErrorCode, VerifyctlError
+from verifyctl.gateway import SubprocessGateway
+from verifyctl.hardgit import HardGit
 
 DAY = timedelta(days=1)
 OTHER = "f" * 40
@@ -224,12 +228,41 @@ def test_outside_a_tree_without_repo_is_not_a_work_tree(
     assert code == 2 and document["error"]["code"] == "not_a_work_tree"
 
 
+DECLARED = "version: 1\nlite:\n  - run: ['true']\nfull:\n  - run: ['true']\n"
+
+
+def configure(**repo: Any) -> None:
+    path = Path(os.environ["XDG_CONFIG_HOME"]) / "verifyctl" / "config.yaml"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"repos": {REPO: repo}}), encoding="utf-8")
+
+
 @pytest.fixture
 def work(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """A tree of REPO that declares a committed file, enabled in user config."""
     repo = make_repo(tmp_path / "work")
     git(repo, "remote", "add", "origin", f"https://{REPO}.git")
+    (repo / ".verifyctl.yaml").write_text(DECLARED, encoding="utf-8")
+    configure(enabled=True)
     monkeypatch.chdir(repo)
     return repo
+
+
+def current() -> str:
+    """The digest of the declaration in force in the current directory."""
+    here = tree.locate(".", HardGit.find(SubprocessGateway(), os.environ, shutil.which("git")))
+    config = load_config(None)
+    loaded = declaration.load(here.root, config, REPO)
+    digest = declaration.digest(loaded, config, REPO)
+    assert digest is not None
+    return digest
+
+
+def under(digest: str | None, source: str = "committed") -> dict[str, Any]:
+    info: dict[str, Any] = {"source": source, "differs_from_base": False}
+    if digest is not None:
+        info["digest"] = digest
+    return {"declaration": info}
 
 
 def test_in_a_tree_only_the_history_of_head_counts(
@@ -240,9 +273,9 @@ def test_in_a_tree_only_the_history_of_head_counts(
     git(work, "checkout", "-q", "-b", "side", first)
     side = commit_all(work, "side")
     git(work, "checkout", "-q", "-")
-    add_run(state, 3 * DAY, commit=first)
-    on_history = add_run(state, 2 * DAY, commit=second)
-    add_run(state, DAY, commit=side)  # newest, but on another branch
+    add_run(state, 3 * DAY, commit=first, **under(current()))
+    on_history = add_run(state, 2 * DAY, commit=second, **under(current()))
+    add_run(state, DAY, commit=side, **under(current()))  # newest, but on another branch
     code, document, _ = run_last(capsys, "--tier", "lite")
     assert code == 0
     schema_util.assert_valid("cli/last", document)
@@ -259,8 +292,8 @@ def test_a_commit_that_is_not_in_the_clone_is_skipped(
     state: Path, work: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     head = commit_all(work, "one")
-    add_run(state, 2 * DAY, commit=head)
-    add_run(state, DAY, commit=OTHER)
+    add_run(state, 2 * DAY, commit=head, **under(current()))
+    add_run(state, DAY, commit=OTHER, **under(current()))
     code, document, _ = run_last(capsys, "--tier", "lite")
     assert (code, document["commit"]) == (0, head)
 
@@ -269,7 +302,7 @@ def test_a_pass_of_a_worktree_of_the_same_repo_counts(
     state: Path, work: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     head = commit_all(work, "one")
-    add_run(state, DAY, commit=head, tree=str(tmp_path / "linked"))
+    add_run(state, DAY, commit=head, tree=str(tmp_path / "linked"), **under(current()))
     code, document, _ = run_last(capsys, "--tier", "lite")
     assert (code, document["tree"]) == (0, str(tmp_path / "linked"))
 
@@ -277,7 +310,7 @@ def test_a_pass_of_a_worktree_of_the_same_repo_counts(
 def test_an_unborn_head_has_no_history(
     state: Path, work: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    add_run(state, DAY, commit=OTHER)
+    add_run(state, DAY, commit=OTHER, **under(current()))
     code, document, _ = run_last(capsys, "--tier", "lite")
     assert (code, document["error"]["code"]) == (10, "not_found")
     code, document, _ = run_last(capsys, "--tier", "lite", "--any-branch")

@@ -80,6 +80,18 @@
               "type": "null"
             }
           ]
+        },
+        "digest": {
+          "description": "sha256 of the effective declaration (interface.md, Declaration digest); null when nothing was declared; absent only in records written before it existed.",
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^sha256:[0-9a-f]{64}$"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       }
     },

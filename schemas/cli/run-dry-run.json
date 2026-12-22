@@ -108,7 +108,16 @@
       "x-untrusted": true
     },
     "declaration": {
-      "$ref": "../defs.json#/$defs/declaration_info"
+      "allOf": [
+        {
+          "$ref": "../defs.json#/$defs/declaration_info"
+        },
+        {
+          "required": [
+            "digest"
+          ]
+        }
+      ]
     },
     "dry_run": {
       "const": true

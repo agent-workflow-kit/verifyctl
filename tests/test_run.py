@@ -7,6 +7,7 @@ from __future__ import annotations
 import dataclasses
 import json
 import os
+import re
 from pathlib import Path
 from typing import Any
 
@@ -66,7 +67,9 @@ def test_a_pass_is_recorded_and_logged(
     assert (document["dirty"], document["changed_count"]) == (True, 1)
     assert document["changed_during_run"] is False
     assert document["scope"]["coverage"] == "all"
-    assert document["declaration"] == {"source": "committed", "differs_from_base": False}
+    assert document["declaration"]["source"] == "committed"
+    assert document["declaration"]["differs_from_base"] is False
+    assert re.fullmatch(r"sha256:[0-9a-f]{64}", document["declaration"]["digest"])
     (step,) = document["steps"]
     assert (step["name"], step["status"], step["exit_code"]) == ("step-1", "pass", 0)
     assert Path(step["log"]).read_text() == "hello\n"
@@ -117,7 +120,8 @@ def test_a_run_from_a_linked_worktree_without_a_remote(
     document, _ = verify(capsys, "run", "--tier", "lite")
     assert (document["result"], document["repo"]) == ("pass", "local/shop")
     assert document["tree"] == str(linked.resolve())
-    assert document["declaration"] == {"source": "user_config", "differs_from_base": None}
+    assert document["declaration"]["source"] == "user_config"
+    assert document["declaration"]["differs_from_base"] is None
     assert (linked / "where.txt").read_text().strip() == str(linked.resolve())
     assert not (main / "where.txt").exists()
     # --tree works the same from elsewhere.
@@ -164,7 +168,11 @@ def test_nothing_declared(
     for null in ("base", "dirty", "changed_count", "scope"):
         assert document[null] is None
     assert (document["packages"], document["missing"], document["steps"]) == ([], [], [])
-    assert document["declaration"] == {"source": "none", "differs_from_base": None}
+    assert document["declaration"] == {
+        "source": "none",
+        "differs_from_base": None,
+        "digest": None,
+    }
     assert not (state_root() / "runs").exists()
 
 

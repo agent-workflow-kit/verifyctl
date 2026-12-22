@@ -517,6 +517,41 @@ def scenario_lead(c: Caller, repo: Path, base: str) -> None:
     )
 
 
+def scenario_declaration(c: Caller, repo: Path) -> None:
+    print("\n== (d2) the declaration changes after a pass")
+    declaration = repo / ".verifyctl.yaml"
+    original = declaration.read_text()
+    here = git(repo, "rev-parse", "HEAD")
+    doc = c.run("decl last before", ["last", "--tier", "full"], repo, expect=0, output=False)
+    if not doc or doc["declaration_checked"] is not True or not doc["declaration"]["digest"]:
+        c.discrepancy("decl last before: expected a compared pass with a digest")
+    digest = doc and doc["declaration"]["digest"]
+    # A comment changes no meaning: the pass still stands (HEAD moved, so last.commit != HEAD).
+    commit_file(repo, ".verifyctl.yaml", "# a note\n" + original, "declaration: comment")
+    doc = c.run("decl last comment", ["last", "--tier", "full"], repo, expect=0, output=False)
+    if doc and doc["declaration"]["digest"] != digest:
+        c.discrepancy("decl last comment: a comment changed the digest")
+    # A changed check: the old pass is not a pass of this declaration. Exit 10: run full.
+    changed = original.replace("full-check", "full-check-2")
+    commit_file(repo, ".verifyctl.yaml", changed, "declaration: rename the full step")
+    c.run("decl last changed", ["last", "--tier", "full"], repo, expect=10, output=False)
+    # With --repo there is no tree to compare: the pass is reported, and says it was not compared.
+    doc = c.run(
+        "decl last repo",
+        ["last", "--tier", "full", "--repo", "github.com/example/single"],
+        repo,
+        expect=0,
+        output=False,
+    )
+    if doc and doc["declaration_checked"] is not False:
+        c.discrepancy("decl last repo: the comparison was claimed without a tree")
+    # Back to the declaration that was verified: its pass counts again.
+    commit_file(repo, ".verifyctl.yaml", original, "declaration: restore")
+    doc = c.run("decl last restored", ["last", "--tier", "full"], repo, expect=0, output=False)
+    if doc and (doc["declaration"]["digest"] != digest or doc["commit"] != here):
+        c.discrepancy("decl last restored: not the pass recorded under this declaration")
+
+
 def scenario_hang(c: Caller, repo: Path) -> None:
     print("\n== (e) a hung step, the caller's own timeout, SIGTERM")
     pidfile = c.work / "hang.pid"
@@ -631,6 +666,7 @@ def run_all(c: Caller, monorepo: Path) -> None:
     workers = scenario_workers(c, single)
     scenario_break_and_fix(c, workers, base)
     scenario_lead(c, single, base)
+    scenario_declaration(c, single)
     scenario_hang(c, single)
     scenario_monorepo(c, make_monorepo(c, monorepo))
     scenario_prune(c, single)

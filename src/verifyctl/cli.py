@@ -14,7 +14,7 @@ from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, NoReturn, TextIO
 
-from verifyctl import __version__, describe, records, run, schemadoc, tree
+from verifyctl import __version__, declaration, describe, records, run, schemadoc, tree
 from verifyctl.config import load_config
 from verifyctl.duration import parse_duration
 from verifyctl.errors import ErrorCode, ExitCode, VerifyctlError
@@ -82,10 +82,18 @@ def _ancestor_of_head(at: RepoGit) -> Callable[[str], bool]:
     return on_branch
 
 
+NOT_CHECKED = (
+    "declaration not checked: --repo without a tree; this is not a pass of the declaration in force"
+)
+
+
 def _last(args: argparse.Namespace) -> Result:
     config = load_config(args.config)
     on_branch: Callable[[str], bool] | None = None
+    current: str | None = None
+    warnings: tuple[str, ...] = ()
     if args.repo is not None:
+        warnings = (NOT_CHECKED,)
         repo = args.repo  # no working tree needed, and no ancestry filter
     else:
         git = HardGit.find(SubprocessGateway(), os.environ, config.git_bin)
@@ -93,9 +101,19 @@ def _last(args: argparse.Namespace) -> Result:
         repo = tree.repo_id(found, git, config)
         if repo is None:
             raise VerifyctlError(ErrorCode.NOT_FOUND, "this working tree has no repo id")
+        # The declaration in force now, loaded as `run` loads it: a pass recorded under another
+        # one (or a repo that declares nothing now) is not a pass.
+        loaded = declaration.load(found.root, config, repo)
+        if loaded.declaration is None:
+            raise VerifyctlError(
+                ErrorCode.NOT_FOUND,
+                f"no clean pass of tier {args.tier} for {repo}: not declared"
+                f" ({run.UNDECLARED_REASON[loaded.reason] if loaded.reason else 'none'})",
+            )
+        current = declaration.digest(loaded, config, repo)
         if not args.any_branch:
             on_branch = _ancestor_of_head(found.git(git))
-    record = records.find_last(state_root(), repo, args.tier, on_branch=on_branch)
+    record = records.find_last(state_root(), repo, args.tier, on_branch=on_branch, digest=current)
     if record is None:
         raise VerifyctlError(ErrorCode.NOT_FOUND, f"no clean pass of tier {args.tier} for {repo}")
     payload = {
@@ -105,10 +123,15 @@ def _last(args: argparse.Namespace) -> Result:
         "dirty": False,
         "tree": record["tree"],
         "any_branch": on_branch is None,
-        "declaration": record["declaration"],
+        "declaration": {
+            "source": record["declaration"]["source"],
+            "differs_from_base": record["declaration"]["differs_from_base"],
+            "digest": records.recorded_digest(record),
+        },
+        "declaration_checked": current is not None,
     }
     human = f"{record['commit']} {record['tier']} {record['finished']} {record['run_id']}"
-    return Result(payload, human, ExitCode.OK)
+    return Result(payload, human, ExitCode.OK, warnings)
 
 
 def _schema(args: argparse.Namespace) -> Result:

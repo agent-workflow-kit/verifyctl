@@ -6,15 +6,23 @@ Deciding and loading run nothing.
 
 from __future__ import annotations
 
+import hashlib
+import json
 import os
 import stat
 from dataclasses import dataclass
 from enum import StrEnum
-from typing import Any
+from typing import Any, Literal
 
 from verifyctl.changes import BASE_FILE_LIMIT, base_file
 from verifyctl.config import Config
-from verifyctl.declschema import FILE_NAME, Declaration, DeclarationError, parse_declaration
+from verifyctl.declschema import (
+    FILE_NAME,
+    Declaration,
+    DeclarationError,
+    Step,
+    parse_declaration,
+)
 from verifyctl.errors import ErrorCode, VerifyctlError
 from verifyctl.hardgit import RepoGit
 from verifyctl.yamlio import YamlError, parse_mapping, read_regular
@@ -137,6 +145,62 @@ def load(root: str, config: Config, repo_id: str | None) -> Loaded:
     where = f"{config.declaration_file(repo_id)}: repos.{repo_id}.declaration."
     _check_dirs(declared, root, where)
     return Loaded(decision.source, None, declared)
+
+
+DIGEST_PREFIX = "sha256:"
+_DIGEST_VERSION = 1
+
+
+def _steps_form(
+    config: Config,
+    repo_id: str | None,
+    tier: Literal["lite", "full"],
+    steps: tuple[Step, ...] | None,
+) -> Any:
+    if steps is None:
+        return None
+    timeout = config.step_timeout_s(repo_id, tier)
+    return [
+        {
+            "name": step.name,
+            "run": list(step.run),
+            "dir": step.dir,
+            "timeout_s": float(timeout if step.timeout_s is None else step.timeout_s),
+        }
+        for step in steps
+    ]
+
+
+def digest(loaded: Loaded, config: Config, repo_id: str | None) -> str | None:
+    """interface.md, Declaration digest: the SHA-256 of the canonical form of the effective
+    declaration of ``loaded``, as ``sha256:<hex>``; ``None`` when nothing is declared.
+
+    The form holds what a run executes: the source, each tier's steps in order (name, argv, dir
+    and the timeout in force), each package's sorted paths and dependencies and the sorted
+    ``config.drop_env``. It holds no comment, key order or spacing of the file, and no package
+    order.
+    """
+    declared = loaded.declaration
+    if declared is None:
+        return None
+    form = {
+        "version": _DIGEST_VERSION,
+        "source": loaded.source.value,
+        "drop_env": sorted(set(config.drop_env)),
+        "lite": _steps_form(config, repo_id, "lite", declared.lite),
+        "full": _steps_form(config, repo_id, "full", declared.full),
+        "packages": {
+            name: {
+                "paths": sorted(package.paths),
+                "depends_on": sorted(package.depends_on),
+                "lite": _steps_form(config, repo_id, "lite", package.lite),
+                "full": _steps_form(config, repo_id, "full", package.full),
+            }
+            for name, package in declared.packages.items()
+        },
+    }
+    text = json.dumps(form, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+    return DIGEST_PREFIX + hashlib.sha256(text.encode("ascii")).hexdigest()
 
 
 def _same(one: object, other: object) -> bool:

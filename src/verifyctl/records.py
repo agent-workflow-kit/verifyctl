@@ -78,6 +78,12 @@ def parse_record(data: bytes) -> Record | None:
     return document
 
 
+def recorded_digest(record: Mapping[str, Any]) -> str | None:
+    """The declaration digest of a record; ``None`` for one written before it existed or for a
+    run that had no declaration."""
+    return record["declaration"].get("digest")
+
+
 def is_clean_pass(record: Mapping[str, Any]) -> bool:
     """interface.md, last: the runs ``last`` reports and ``prune`` keeps. The result of
     ``last`` has the time of the end, so a pass without one is not a clean pass."""
@@ -385,13 +391,7 @@ def _prune_repo(
                     run = _read_record(run_fd, name, key)
                 found.append(run)
 
-        newest: dict[tuple[str, str], tuple[datetime, str]] = {}
-        for run in found:
-            record, started = run.record, _started(run)
-            if record is not None and started is not None and is_clean_pass(record):
-                group = (record["repo"], record["tier"])
-                newest[group] = max(newest.get(group, (started, run.run_id)), (started, run.run_id))
-        keep = {run_id for _, run_id in newest.values()}
+        keep = _kept_passes(found)
 
         for run in found:
             started = _started(run)
@@ -415,6 +415,33 @@ def _prune_repo(
                 pruned.kept += 1
     finally:
         os.close(repo_fd)
+
+
+# How many declarations keep a clean pass per repo and tier (interface.md, prune).
+KEPT_DECLARATIONS = 3
+
+
+def _kept_passes(found: list[_Run]) -> set[str]:
+    """Run ids ``prune`` never removes for being old: per repo and tier the newest clean pass
+    overall and the newest clean pass of each of the ``KEPT_DECLARATIONS`` declarations (digests)
+    with the newest passes. A record without a digest is no declaration: ``last`` in a tree never
+    reports it, so only the first rule can keep it."""
+    passes: dict[tuple[str, str], list[tuple[datetime, str, str | None]]] = {}
+    for run in found:
+        record, started = run.record, _started(run)
+        if record is not None and started is not None and is_clean_pass(record):
+            group = (record["repo"], record["tier"])
+            passes.setdefault(group, []).append((started, run.run_id, recorded_digest(record)))
+    keep: set[str] = set()
+    for group_passes in passes.values():
+        group_passes.sort(reverse=True)  # newest first, the larger run id breaking a tie
+        keep.add(group_passes[0][1])
+        seen: set[str] = set()
+        for _, run_id, digest in group_passes:
+            if digest is not None and digest not in seen and len(seen) < KEPT_DECLARATIONS:
+                seen.add(digest)
+                keep.add(run_id)
+    return keep
 
 
 def _check_repo_dirs(runs_fd: int, root: str, keys: list[str]) -> None:
@@ -497,10 +524,14 @@ def find_last(
     tier: str,
     *,
     on_branch: Callable[[str], bool] | None = None,
+    digest: str | None = None,
 ) -> Record | None:
     """The newest clean pass of ``repo`` and ``tier`` (by start, then run id), of those whose
-    commit ``on_branch`` accepts; all of them without it. ``None`` if there is none."""
+    commit ``on_branch`` accepts and, with ``digest``, that were recorded under that declaration
+    (a record with another or no digest is skipped); all of them without. ``None`` if none."""
     for _, _, record in _clean_passes(os.fspath(root).rstrip("/"), repo, tier):
+        if digest is not None and recorded_digest(record) != digest:
+            continue
         if on_branch is None or on_branch(record["commit"]):
             return record
     return None
@@ -516,7 +547,8 @@ def prune(
     running: Running | None = None,
 ) -> Pruned:
     """Delete the runs that started more than ``older_than_s`` ago, of one repo or of all,
-    keeping the newest clean pass of each repo and tier. Creates nothing, logs nothing."""
+    keeping, per repo and tier, the newest clean pass and the newest of each of the
+    ``KEPT_DECLARATIONS`` newest declarations. Creates nothing and logs nothing."""
     root = os.fspath(root).rstrip("/")
     if running is None:
         running = lock.running_check(root)

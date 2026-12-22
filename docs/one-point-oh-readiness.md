@@ -149,6 +149,10 @@ declaration. The caller's rule (`commit` equals `HEAD`, clean tree) cannot see i
 digest in the record, in `last` and in the schemas, or a documented rule that a declaration edit
 invalidates `last` (the README now gives that as advice to callers).
 
+*Resolved in #48:* every record holds `declaration.digest`, and `last` in a tree skips passes
+recorded under another declaration (interface.md, Declaration digest). The example caller gained
+scenario (d2); its run is 52 calls, 0 discrepancies.
+
 **G2.** The `busy` and `stale_step` envelopes carry only free text (`x-untrusted`), no run id or
 session. The README exit-20 row grouped three different cases; it now says to read `error.reason`.
 

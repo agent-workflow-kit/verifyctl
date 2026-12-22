@@ -112,7 +112,16 @@
       "x-untrusted": true
     },
     "declaration": {
-      "$ref": "../defs.json#/$defs/declaration_info"
+      "allOf": [
+        {
+          "$ref": "../defs.json#/$defs/declaration_info"
+        },
+        {
+          "required": [
+            "digest"
+          ]
+        }
+      ]
     },
     "run_id": {
       "$ref": "../defs.json#/$defs/run_id"

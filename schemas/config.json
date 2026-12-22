@@ -179,6 +179,22 @@
                       ]
                     }
                   }
+                },
+                "step_wrapper": {
+                  "description": "Argv put in front of every step of the repository (interface.md, Step wrapper). User config only.",
+                  "type": "array",
+                  "minItems": 1,
+                  "maxItems": 64,
+                  "items": {
+                    "type": "string",
+                    "pattern": "^[^\u0000]*$"
+                  },
+                  "prefixItems": [
+                    {
+                      "type": "string",
+                      "pattern": "^/[^\u0000]*$"
+                    }
+                  ]
                 }
               }
             }
@@ -244,6 +260,22 @@
                       ]
                     }
                   }
+                },
+                "step_wrapper": {
+                  "description": "Argv put in front of every step of the repository (interface.md, Step wrapper). User config only.",
+                  "type": "array",
+                  "minItems": 1,
+                  "maxItems": 64,
+                  "items": {
+                    "type": "string",
+                    "pattern": "^[^\u0000]*$"
+                  },
+                  "prefixItems": [
+                    {
+                      "type": "string",
+                      "pattern": "^/[^\u0000]*$"
+                    }
+                  ]
                 }
               }
             }

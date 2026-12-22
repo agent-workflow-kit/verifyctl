@@ -106,6 +106,10 @@
               "type": "null"
             }
           ]
+        },
+        "wrapped": {
+          "description": "true when a step_wrapper from user config was put in front of the steps (interface.md, Step wrapper); absent only in records written before it existed.",
+          "type": "boolean"
         }
       }
     },

@@ -137,6 +137,7 @@ class _Run:
         self.differs: bool | None = None
         self.digest: str | None = None
         self.read_from: str | None = None
+        self.wrapped = False
         self.found: changes.Changes | None = None
         self.selection: Selection | None = None
 
@@ -182,6 +183,7 @@ class _Run:
                 "differs_from_base": self.differs,
                 "digest": self.digest,
                 "read_from": self.read_from,
+                "wrapped": self.wrapped,
             },
             "started": records.timestamp(self.started_at),
             "finished": records.timestamp(now) if finished else None,
@@ -347,6 +349,7 @@ def _execute_steps(
             env=os.environ,
             kill_grace=config.kill_grace,
             drop_env=config.drop_env,
+            wrapper=config.repo(run.repo_id).step_wrapper or (),
         )
         secrets = secret_values(os.environ, config.mask_env)
         results: list[StepResult | None] = [None] * len(plan)
@@ -612,6 +615,7 @@ def _decide_and_run(
     assert loaded.declaration is not None
     run.source = loaded.source
     run.read_from = loaded.read_from
+    run.wrapped = bool(config.repo(run.repo_id).step_wrapper)
     run.digest = declaration.digest(loaded, config, run.repo_id)  # before any step
     found = changes.detect(repo, found_tree, args.base, pinned_base)
     run.found, run.commit = found, found.head

@@ -248,6 +248,7 @@ class StepRunner:
         kill_grace: float,
         drop_env: Iterable[str] = (),
         drain_s: float = DRAIN_S,
+        wrapper: Sequence[str] = (),
     ) -> None:
         self._gateway = gateway
         self._clock = clock
@@ -256,6 +257,8 @@ class StepRunner:
         self._drop_env = tuple(drop_env)
         self._kill_grace = kill_grace
         self._drain_s = drain_s
+        # interface.md, Step wrapper: an absolute first entry, put in front of every step.
+        self._wrapper = tuple(wrapper)
 
     def run(
         self,
@@ -327,14 +330,15 @@ class StepRunner:
         cwd = _step_dir(context.tree, step.dir)
         env = step_environment(self._env, self._drop_env, context, step.package)
         spec = ChildSpec(
-            step.argv,
+            (*self._wrapper, *step.argv),
             env=env,
             cwd=cwd,
             stderr=Stderr.STDOUT,
             new_session=True,
             die_with_parent=True,
         )
-        executable = _executable(spec.argv[0], env)
+        # The wrapper's path is absolute and never looked up; it looks the command up itself.
+        executable = self._wrapper[0] if self._wrapper else _executable(spec.argv[0], env)
         return self._gateway.start(replace(spec, executable=executable))
 
     def _watch(self, child: Child, output: _Output, deadline: float) -> StepStatus | None:

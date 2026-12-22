@@ -18,6 +18,7 @@ from .hardgit import RepoGit
 from .tree import WorkTree
 
 BASE_FILE_LIMIT = 256 * 1024
+SHALLOW_WALK_LIMIT = 1000  # commits looked at when HEAD moved past a pinned base
 
 Entries = dict[bytes, tuple[bytes, bytes]]  # path -> (mode, object name)
 
@@ -77,6 +78,10 @@ def resolve_base(
     if commit == head:
         return Base(ref, commit, head)
     if os.path.lexists(os.path.join(tree.common_dir, "shallow")):
+        if pinned is not None and repo.reaches(head, commit, SHALLOW_WALK_LIMIT):
+            # HEAD moved on from the pinned commit: it is itself the merge base, and the
+            # commits between are all present, so the cut history is no obstacle
+            return Base(ref, commit, commit)
         raise _bad_base(
             f"--base {ref!r} cannot be used: the clone is shallow, so its history is cut;"
             " use --scope all or git fetch --unshallow"

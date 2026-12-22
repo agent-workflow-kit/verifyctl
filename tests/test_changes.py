@@ -303,6 +303,32 @@ def test_a_shallow_clone(repo: Path, tmp_path: Path) -> None:
     bad_base(shallow, first)
 
 
+def test_a_pinned_base_that_head_moved_past_needs_no_history_in_a_shallow_clone(
+    repo: Path, tmp_path: Path
+) -> None:
+    write(repo, "edit", "second")
+    commit_all(repo)
+    write(repo, "edit", "third")
+    commit_all(repo)
+    git(tmp_path, "clone", "-q", "--depth", "1", f"file://{repo}", "shallow")
+    shallow = tmp_path / "shallow"
+    pinned = head(shallow)
+    write(shallow, "more")
+    commit_all(shallow)
+    found, repo_git = open_tree(shallow)
+    base = changes.resolve_base(repo_git, found, "HEAD", head(shallow), pinned)
+    assert base == changes.Base("HEAD", pinned, pinned)
+    # a pinned commit that is not an ancestor of HEAD still fails closed
+    git(shallow, "checkout", "-q", "-b", "side", "HEAD~1")
+    write(shallow, "side")
+    side = commit_all(shallow)
+    git(shallow, "checkout", "-q", "main")
+    with pytest.raises(VerifyctlError) as caught:
+        changes.resolve_base(repo_git, found, "side", head(shallow), side)
+    assert caught.value.code is ErrorCode.BAD_BASE
+    assert "shallow" in caught.value.message
+
+
 def test_no_remote_and_no_shallow_file_needed(repo: Path) -> None:
     assert git(repo, "remote") == b""
     assert detect(repo, "HEAD").paths == ()

@@ -359,6 +359,7 @@ def test_the_changed_files_use_the_base_the_declaration_was_read_from(
     (repo / "other.txt").write_text("x", encoding="utf-8")
     commit_all(repo, "second")
     git(repo, "tag", "moving", first)
+    pinned_digest = run(capsys, "--base", "moving")["declaration"]["digest"]
     resolved: list[str] = []
     real = changes.resolve_base
 
@@ -371,7 +372,7 @@ def test_the_changed_files_use_the_base_the_declaration_was_read_from(
 
     def moving(*args: Any, **kwargs: Any) -> Any:
         git(repo, "tag", "-f", "moving", "HEAD")  # the ref moves ...
-        (repo / "third.txt").write_text("y", encoding="utf-8")
+        (repo / FILE).write_text(WEAK, encoding="utf-8")  # the new HEAD weakens the file
         commit_all(repo, "third")  # ... and so does HEAD, while waiting
         return real_acquire(*args, **kwargs)
 
@@ -384,6 +385,9 @@ def test_the_changed_files_use_the_base_the_declaration_was_read_from(
     assert document["commit"] == after
     assert document["base"]["merge_base"] == document["base"]["commit"]
     assert document["dirty"] is False
+    assert names(document) == ["strict"]
+    assert document["declaration"]["read_from"] == "base"
+    assert document["declaration"]["digest"] == pinned_digest
 
 
 def test_a_base_without_the_file_is_no_declaration_though_head_has_it(

@@ -8,7 +8,7 @@ The order of work and the versions it leads to. Behaviour is specified in
 - One issue per pull request, test-first. `make verify` passes before every commit.
 - A change to behaviour changes `interface.md` and `schemas/` in the same pull request.
 - Versions are cut by the release job from pull request titles; nobody edits the version or the
-  changelog by hand. The tool stays on 0.x until usable and stable.
+  changelog by hand. The tool was on 0.x until usable and stable; 1.0 froze the interface.
 
 ## Stages
 
@@ -20,7 +20,7 @@ The order of work and the versions it leads to. Behaviour is specified in
 | 2: Execution | #9, #10, #11, #12, #13 | selection, step runner, logs, records, `run` | #9 and #10 in parallel; #11 then #12; #13 last |
 | 3: Coordination | #14, #15 | tree lock, `last` | in parallel |
 | 4: Release readiness | #16, #17, #18, #19, #20 | security pass, live tests, platform checks, README, first usable release | #16, #17 and #19 in parallel; #18 after #17; #20 last |
-| 1.0 | #21 | frozen interface | after a caller has used it unchanged |
+| 1.0 | #21 | frozen interface | released with the interface frozen (see Status) |
 
 The release on #20 also waits for awkit-docs issue #110, which brings the shared rules in line
 with repo-declared commands.
@@ -54,16 +54,20 @@ changes", was exercised by an example caller that uses only the public interface
 no real tool caller exists, and the record lists eight interface gaps (G1 to G8) that stay open
 until the maintainer decides on them. #48 (G1), #49 (G7) and #50 (G2, G5, G6, G8) have since settled six of them (G3 was only documented, G4 stays deferred).
 
-What remains for 1.0, in this order:
+The interface is **frozen at 1.0 (status stable)**. What was and was not verified:
 
-1. #18: the live checklist on macOS and WSL, recorded in [`live-checklist.md`](live-checklist.md)
-   (including the macOS `stale_step` check, which is not implemented yet).
-2. The maintainer's decisions on the gaps G1 to G8 in the readiness record, then the go-ahead to
-   freeze the interface, after reading the two records above.
-3. The 1.0 release: a `feat!` commit with `major_on_zero = true` in the release configuration.
-   Neither is in place: nothing in this repository cuts 1.0 until the maintainer asks. The rule
-   "No `!` before 1.0" in `CLAUDE.md` has to change in the 1.0 pull request.
-4. awkit-docs#107, the interface registry row for the frozen interface.
+- A caller exercise through the public interface only: 55 calls, 0 discrepancies, no interface
+  change needed. The caller is a stand-in script, not a real tool.
+- Live checks ran on Linux only (git 2.56.1, Python 3.12 and 3.13). macOS and WSL are **not
+  verified** by the maintainer: #18 stays open, and the macOS `stale_step` check is not
+  implemented (`TODO(#18)` in `gateway.py`). Both are documented as unverified platforms; a
+  platform fix that changes no interface is a 1.x `fix`.
+- 1.x ideas that are not part of the freeze are collected in #23 (among them a read of a record or
+  log by run id, G4).
+- The 1.0 release is this pull request: a `feat!` title with `major_on_zero = true`. The rule in
+  `CLAUDE.md` now states the post-1.0 policy.
+- Still to do after the release: awkit-docs#107, the interface registry row for the frozen
+  interface.
 
 ## Version roadmap
 
@@ -74,7 +78,7 @@ What remains for 1.0, in this order:
 | next 0.x | stage 2 | `run --tier lite` and `full` with records and logs |
 | next 0.x | stage 3 | safe concurrent use and `last` |
 | first usable 0.x | stage 4; the number is recorded on #20 and in the interface registry | workers and leads |
-| 1.0.0 | #21: a `feat!` commit with `major_on_zero = true` | a stable interface |
+| 1.0.0 | #21: a `feat!` commit with `major_on_zero = true` (done) | a stable interface |
 | 1.x | only when needed (#23): pre- and post-run hooks, result labels, a browse view, `validate --probe`, parallel steps or packages, globs in package paths | |
 
 Version numbers follow from the pull request titles, so the table names content and not numbers.

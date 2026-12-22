@@ -9,7 +9,9 @@ forge, network, remote, credentials or model.
 
 ## Status
 
-Pre-1.0 (0.x). Implemented: `run` (with records, logs, `--output`, `--dry-run` and the per-tree
+Stable (1.0): the interface in [`docs/interface.md`](docs/interface.md) is frozen and changes follow
+its schema evolution policy. Verified on Linux only; macOS and WSL are not verified by the
+maintainer yet (#18). Implemented: `run` (with records, logs, `--output`, `--dry-run` and the per-tree
 lock), `validate`, `show-declaration`, `last` and `prune`.
 
 - **Locking.** One `run` at a time per working tree. A second `run` waits up to `--wait` (default
@@ -19,7 +21,7 @@ lock), `validate`, `show-declaration`, `last` and `prune`.
   detected, and the check reads `/proc`, so it is Linux only. On macOS it is not implemented yet (an
   entry is always discarded; tracked in #18).
 - **Platforms.** Linux is tested. macOS and WSL have not been checked yet (#18).
-- Hooks, audit log and TUI: not part of 0.x.
+- Hooks, audit log and TUI: not part of 1.0 (ideas for 1.x are collected in #23).
 
 ## Install
 

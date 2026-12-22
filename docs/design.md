@@ -146,15 +146,15 @@ and can edit its config.
 
 ## Schema changes to land with the code
 
-Specified in interface.md now (D45), none of them yet in `schemas/`: tests tie the existing
+Specified in interface.md now (D45); the #56 rows landed with that issue, the others are not yet in `schemas/`: tests tie the existing
 schemas to the models, and a new file would be listed by `schema --list` for a command that does
 not exist. Each is additive (a new field, a new `fail` reason or a new file) and its pull request
 changes the schema, the model and the golden tests together:
 
 | Issue | File | Change |
 |---|---|---|
-| #56 | `defs.json` | new `summary` definition (fixed `header`, at most 10 `steps` with `package`, `name`, `status`, `cause`, `exit_code`, `signal`, `tail`; `omitted_steps`; `bytes`; `x-untrusted` on `package`, `name`, `tail`) |
-| #56 | `cli/run.json` | optional `summary`: `{"anyOf": [{"$ref": "../defs.json#/$defs/summary"}, {"type": "null"}]}`, not in `record.json` (the record schema is the same file, so the model marks it excluded from storage) |
+| #56 (done) | `defs.json` | new `summary` definition (fixed `header`, at most 10 `steps` with `package`, `name`, `status`, `cause`, `exit_code`, `signal`, `tail`; `omitted_steps`; `bytes`; `x-untrusted` on `package`, `name`, `tail`) |
+| #56 (done) | `cli/run.json` | optional `summary`: `{"anyOf": [{"$ref": "../defs.json#/$defs/summary"}, {"type": "null"}]}`, not in `record.json` (the record schema is the same file, so the model marks it excluded from storage) |
 | #57, #58 | `defs.json` `declaration_info` | `read_from` (`working_tree`, `base`, null) and `wrapped` (boolean); optional in the schema because older records lack them, always printed by a version that has them |
 | #59 | `cli/run.json`, `cli/run-dry-run.json` | `changed_files` (array of at most 200 `x-untrusted` strings, or null), `changed_files_truncated` (boolean), `changed_files_altered` (integer); optional in the schema for the same reason |
 | #60 | `defs.json` `reason` | add `deadline`; `log.json` follows, as it refers to the same definition |
@@ -294,7 +294,8 @@ The residual risks listed above were each confirmed as stated.
   every stop takes the whole grace and reaches the first group only.
 - Modules: `tree` (locate the working tree and repo id), `hardgit`, `changes`, `declaration`
   (opt-in, loading), `describe` (`validate` and `show-declaration`), `select`, `runner`, `logs`,
-  `records`, `lock`, `config`, `cli`, with `declschema` (the shape of a declaration),
+  `logtail` (`log_tail`: window, clean and mask, then cut; reused by `decide` and `show-run --log`),
+  `summary` (the failure summary of D39), `records`, `lock`, `config`, `cli`, with `declschema` (the shape of a declaration),
   `recordschema` (the shape of a record), `schemadoc` (the shipped schemas), `duration` and `yamlio` (strict YAML) as helpers of
   `config` and `declaration`, and `statedir` (private state directories) for those that keep
   files.

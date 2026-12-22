@@ -516,7 +516,12 @@ def test_a_wrapped_step_that_could_not_be_stopped_makes_the_next_run_stale_step(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """The stale-step criterion is the same with a wrapper: the entry names the session of the
-    step and nothing of the wrapper (its pid is that of the session leader, as without one)."""
+    step and nothing of the wrapper (its pid is that of the session leader, as without one).
+
+    StepRunner.run is stubbed on purpose, because a real NOT_STOPPED cannot be provoked. The test
+    pins the lock-entry shape and the stale_step refusal with a wrapper configured; the real
+    wrapped-run session recording is covered by the other real-process wrapper tests in this file.
+    """
     repo = project(tmp_path, monkeypatch, PASSES)
     wrapper = script(tmp_path, "w", EXEC)
     configure({ID: {"enabled": True, "step_wrapper": [wrapper, "--"]}})

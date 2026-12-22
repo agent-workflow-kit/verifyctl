@@ -404,7 +404,7 @@ from. In detail:
 | [`validate`](#validate) | check config and declaration | no |
 | [`show-declaration`](#show-declaration) | print the effective declaration and its source | no |
 | [`last`](#last) | find the last clean pass of a tier | no |
-| [`decide`](#decide) | run a tier and answer allow or block, with a bounded retry count (#55) | yes |
+| [`decide`](#decide) | run a tier and answer allow or block, with a bounded retry count | yes |
 | [`show-run`](#show-run) | print a stored record or a bounded log tail by run id (#64) | no |
 | [`prune`](#prune) | delete old records and logs | no |
 | [`schema`](#schema) | print a JSON Schema of the installed version | no |
@@ -609,9 +609,8 @@ the larger run id (the order `prune` uses). Schema:
 
 ### decide
 
-> **Planned, not yet implemented (issue #55).** Specified ahead of the code, as the
-> first interface was; the implementing pull request removes this note.
-> The `--deadline` flag and the `deadline` rows below arrive with #60.
+> **Planned, not yet implemented (issue #60).** The `--deadline` flag and the `deadline` rows
+> below arrive with #60; the installed `verifyctl` has everything else on this page.
 
 ```text
 verifyctl decide --tier lite|full [--base REF] [--scope auto|all|PACKAGE]...
@@ -660,9 +659,9 @@ document for a caller that cares.
 | `run_id`, `commit`, `base`, `merge_base`, `declaration_digest`, `coverage`, `dirty`, `changed_during_run`, `tier` | as in the run result (`base` and `merge_base` are the commits of the result's `base` object), null when there is none; filled whenever the run got that far, also with `counter_unavailable` |
 | `attempt` | 1 plus the counted non-passes before this run in the current sequence; null where the table says so |
 | `cap` | the cap in force (`--max-attempts`, else `max_attempts`, else 3; 3 when the config is invalid) |
-| `exhausted` | true when this was a counted non-pass but a limit of the counter had already been reached |
+| `exhausted` | true when this was a counted non-pass but a limit of the counter had already been reached. `reason` names which: "attempt N is past the limit of CAP" for the per-digest cap, "failed M times in all, past the limit of 3 x CAP" for the ceiling on all counted failures |
 | `counted` | true when this run was written to the counter; false for an exhausted run (nothing is rewritten, not the time either), for `--no-count` and for everything the table does not count |
-| `summary` | the [failure summary](#failure-summary) for a `block` or an exhausted `allow` of a `fail`; else null |
+| `summary` | the [failure summary](#failure-summary) for any `fail` that has one (a `block`, an exhausted `allow`, a `counter_unavailable`); else null |
 
 **Mapping.** A run is **counted** only when at least one step was started (a step with a status
 other than `not_run`); that single rule decides every row. One row per outcome of the run, with
@@ -741,7 +740,9 @@ time). Nothing in it comes from the repository.
   true`, and a deletion that failed is a warning on stderr).
 - [`prune`](#prune) removes counters whose `updated` is older than its age limit (and a file that
   is not a valid counter and older than it by modification time); the end-of-run prune never
-  touches counters.
+  touches counters. It also removes a stale `.verifyctl-<hex>.tmp` file (left by a kill between
+  create and replace) older than the age limit, under the same lock; those files are not
+  counters and are not counted in `counters_removed`, and `--dry-run` leaves them.
 - Tests of the update, including two concurrent callers not losing a count, are tests of the
   counter module, not of the command line.
 
@@ -832,7 +833,9 @@ Anything in the state directory that is not named like a repo key, a run id or (
 `counters/`) a counter key is left alone. `prune` also deletes counters of [`decide`](#decide)
 whose last update is older than `--older-than`, under the lock of the `counters/` directory,
 taken without blocking (a locked directory means no counter is removed); the result then has an
-optional `counters_removed` count (#55). The end-of-run prune never touches counters. A counter
+optional `counters_removed` count. A stale `.verifyctl-<hex>.tmp` file in `counters/` (a regular file
+of the user, older than `--older-than` by modification time) is removed too; it is not counted in
+`counters_removed`, and `--dry-run` leaves it. The end-of-run prune never touches counters. A counter
 never protects a run and a run never protects a counter. A
 symlink inside a run directory is removed, never followed. `prune` creates no directory, and
 `--dry-run` writes nothing. Each `prune` that is not a dry run appends one line to `log.jsonl`; the
@@ -1296,7 +1299,7 @@ runs/<repo key>/<run id>/record.json    the run result
 runs/<repo key>/<run id>/changed-files
 runs/<repo key>/<run id>/<nnn>-<step>.log
 locks/<tree key>.lock
-counters/<counter key>.json             decide's retry count, one per tree and tier (#55)
+counters/<counter key>.json             decide's retry count, one per tree and tier
 log.jsonl
 ```
 
@@ -1627,7 +1630,7 @@ retention: 30d
 git_bin: null
 mask_env: [GH_TOKEN, GITHUB_TOKEN, GITLAB_TOKEN, ANTHROPIC_API_KEY, CLAUDE_CODE_OAUTH_TOKEN]
 drop_env: []
-max_attempts: 3              # decide: counted non-passes that block (#55)
+max_attempts: 3              # decide: counted non-passes that block
 repos:
   github.com/example/shop:
     enabled: true              # the committed .verifyctl.yaml may run
@@ -1709,6 +1712,11 @@ such a caller can rely on, using only what is specified here:
    renamed or retyped in a 1.x release; a new optional field may appear.
 3. A caller killed by its own timeout reads the stored result with `show-run`.
 4. A hook that checks a [tainted](#tainted-trees-and-the-step-wrapper) tree uses a step wrapper.
+
+**Validate the flags once.** A late usage error (a typo in `--output`, `--tree` or `--scope`) is
+`allow`, `verified: false`, `code` `usage` on every call, and the check never runs. Try the
+command once when the hook is installed, and treat repeated `allow` with `code` `usage` (or any
+`verified: false` that never changes) as a broken hook, not as a pass.
 
 **Linked worktrees.** What follows is read from the rules above; the implementing pull request
 checks each line against a real second worktree and records any defect as a separate issue.

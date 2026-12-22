@@ -12,9 +12,20 @@ import threading
 import traceback
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
+from datetime import timedelta
 from typing import Any, NoReturn, TextIO
 
-from verifyctl import __version__, declaration, describe, records, run, schemadoc, tree
+from verifyctl import (
+    __version__,
+    counter,
+    decide,
+    declaration,
+    describe,
+    records,
+    run,
+    schemadoc,
+    tree,
+)
 from verifyctl.config import load_config
 from verifyctl.duration import parse_duration
 from verifyctl.errors import ErrorCode, ExitCode, VerifyctlError
@@ -55,6 +66,8 @@ def _prune(args: argparse.Namespace) -> Result:
     now = SystemClock().now()
     pruned = records.prune(root, older_than, now, dry_run=args.dry_run)
     warnings = [f"cannot delete {path}: {why}" for path, why in pruned.failed]
+    # The counters of ``decide``, under their own lock; none if it is held or there are none.
+    removed_counters = counter.prune(root, timedelta(seconds=older_than), now, dry_run=args.dry_run)
     # Not when there is no state: a prune creates none.
     if not args.dry_run and os.path.isdir(root):
         try:
@@ -67,8 +80,12 @@ def _prune(args: argparse.Namespace) -> Result:
         "removed": [{"run_id": run_id, "repo": repo} for run_id, repo in pruned.removed],
         "kept": pruned.kept,
     }
+    if removed_counters is not None:
+        payload["counters_removed"] = removed_counters
     verb = "would remove" if args.dry_run else "removed"
     lines = [f"{verb} {len(pruned.removed)} runs, {pruned.kept} kept"]
+    if removed_counters is not None:
+        lines[0] += f"; {verb} {removed_counters} counters"
     lines += [f"{run_id} {repo or '(no record)'}" for run_id, repo in pruned.removed]
     return Result(payload, "\n".join(lines), ExitCode.OK, tuple(warnings))
 
@@ -180,8 +197,16 @@ def _run_command(args: argparse.Namespace) -> Result:
     )
 
 
+def _decide_command(args: argparse.Namespace) -> Result:
+    outcome = decide.execute(args)
+    return Result(
+        outcome.payload, outcome.human, outcome.exit_code, outcome.warnings, outcome.release
+    )
+
+
 HANDLERS: dict[str, Handler] = {
     "run": _run_command,
+    "decide": _decide_command,
     "validate": _validate,
     "show-declaration": _show_declaration,
     "last": _last,
@@ -286,7 +311,13 @@ def build_parser() -> argparse.ArgumentParser:
         return commands.add_parser(name, help=help_text, description=help_text, parents=[after])
 
     def tier(sub: argparse.ArgumentParser) -> None:
-        sub.add_argument("--tier", action=_Once, choices=("lite", "full"), required=True)
+        sub.add_argument(
+            "--tier",
+            action=_Once,
+            choices=("lite", "full"),
+            required=True,
+            help="the set of steps: lite or full",
+        )
 
     run = command("run", "run a tier")
     tier(run)
@@ -302,6 +333,32 @@ def build_parser() -> argparse.ArgumentParser:
     _value(run, "--output", metavar="FILE", help="also write the JSON result to FILE")
     _value(run, "--summary", metavar="BYTES", help="add a bounded failure summary to the result")
     run.add_argument("--dry-run", action="store_true", help="report what would run")
+
+    decide_parser = command("decide", "run a tier and answer allow or block, with a retry count")
+    tier(decide_parser)
+    _value(decide_parser, "--base", metavar="REF", help="commit the changes are measured from")
+    decide_parser.add_argument(
+        "--scope", action="append", type=_text, metavar="auto|all|PACKAGE", help="default auto"
+    )
+    _value(decide_parser, "--wait", metavar="DURATION", help="how long to wait for the lock")
+    _value(decide_parser, "--output", metavar="FILE", help="also write the document to FILE")
+    _value(decide_parser, "--summary", metavar="BYTES", help="bound of the failure summary")
+    _value(decide_parser, "--max-attempts", metavar="N", help="counted failures that block")
+    decide_parser.add_argument(
+        "--partial",
+        action=_Once,
+        choices=("allow", "block"),
+        help="block (default) or allow a tier that a selected package does not declare",
+    )
+    counting = decide_parser.add_argument_group("the counter")
+    counting.add_argument(
+        "--no-count",
+        action="store_true",
+        help="read the counter, change none (not with --reset)",
+    )
+    counting.add_argument(
+        "--reset", action="store_true", help="clear the counter first (not with --no-count)"
+    )
 
     command("validate", "check config and declaration")
     command("show-declaration", "print the effective declaration and its source")
@@ -355,6 +412,19 @@ def _help_argv(argv: Sequence[str]) -> list[str] | None:
     return [*command, "--help"]
 
 
+def _command_of(argv: Sequence[str]) -> str | None:
+    """The command named on the line, read ahead of parsing (it is not checked)."""
+    skip = False
+    for token in argv[: argv.index("--")] if "--" in argv else argv:
+        if skip:
+            skip = False
+        elif token in ("--config", "--tree"):
+            skip = True
+        elif token in HANDLERS:
+            return token
+    return None
+
+
 def _duration(
     flag: str, value: str | None, *, zero: bool = False, days: bool = False
 ) -> float | None:
@@ -383,6 +453,17 @@ def _summary_bytes(value: str | None) -> int | None:
     return int(value)
 
 
+def _max_attempts(value: str | None) -> int | None:
+    if value is None:
+        return None
+    # ASCII digits only, as ``--summary``; the bound also keeps ``int`` away from huge strings.
+    if not (value.isascii() and value.isdigit()) or len(value.lstrip("0")) > 2:
+        raise _UsageError("argument --max-attempts: must be a whole number from 1 to 20")
+    if not 1 <= int(value) <= 20:
+        raise _UsageError("argument --max-attempts: must be a whole number from 1 to 20")
+    return int(value)
+
+
 def _check(args: argparse.Namespace, usage: str) -> None:
     """The flag rules that argparse does not express."""
     if args.version and args.command is not None:
@@ -397,8 +478,10 @@ def _check(args: argparse.Namespace, usage: str) -> None:
         raise _UsageError("schema takes a NAME or --list, not both and not neither", usage)
     if args.command == "prune":
         args.older_than = _duration("--older-than", args.older_than, days=True)
-    if args.command != "run":
+    if args.command not in ("run", "decide"):
         return
+    if args.command == "decide":
+        _check_decide(args)
     args.wait = _duration("--wait", args.wait, zero=True)
     if args.base is None:
         args.base = "HEAD"
@@ -411,6 +494,19 @@ def _check(args: argparse.Namespace, usage: str) -> None:
     args.summary = _summary_bytes(args.summary)
     if args.summary is not None and args.dry_run:
         raise _UsageError("--summary cannot be combined with --dry-run")
+    if args.command == "decide" and args.summary is None:
+        args.summary = decide.DEFAULT_SUMMARY
+
+
+def _check_decide(args: argparse.Namespace) -> None:
+    """``decide`` prints one JSON document always, has no ``--dry-run`` and its own flags."""
+    if args.reset and args.no_count:
+        raise _UsageError("--reset cannot be combined with --no-count")
+    args.max_attempts = _max_attempts(args.max_attempts)
+    if args.partial is None:
+        args.partial = "block"
+    args.dry_run = False
+    args.json = True
 
 
 def _write(stream: TextIO | None, text: str) -> None:
@@ -480,6 +576,7 @@ def _traceback_without_messages(exc: BaseException) -> str:
 def _run(argv: list[str], delivered: list[int]) -> int:
     # Read ahead of parsing, so that a command line that cannot be parsed is reported in JSON.
     as_json = "--json" in (argv[: argv.index("--")] if "--" in argv else argv)
+    as_json = as_json or _command_of(argv) == "decide"
     verbose = False
     output: str | None = None
     result: Result | None = None
@@ -495,7 +592,7 @@ def _run(argv: list[str], delivered: list[int]) -> int:
                 parser.parse_args(help_argv)  # prints the help and exits 0
                 raise
             _merge_globals(args)
-            as_json, verbose = args.json, args.verbose
+            as_json, verbose = args.json or args.command == "decide", args.verbose
             _check(args, parser.format_usage())
             if args.version:
                 _emit(f"{PROG} {__version__}\n")
@@ -505,6 +602,10 @@ def _run(argv: list[str], delivered: list[int]) -> int:
                 records.clear_output(args.output)
                 output = args.output
             result = HANDLERS[args.command](args)
+            if args.command == "decide":
+                # ``decide`` clears it itself (a failure is a field of its document) and says
+                # by ``None`` that there is nothing to write.
+                output = args.output
             if output is not None:
                 # The result is final (a ``run`` keeps its handlers until ``release``): signals
                 # change nothing from here to the end of the output.

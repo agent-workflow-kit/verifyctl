@@ -127,6 +127,12 @@
                 "enabled": {
                   "type": "boolean"
                 },
+                "declaration_policy": {
+                  "enum": [
+                    "working_tree",
+                    "base_only"
+                  ]
+                },
                 "declaration": {
                   "$ref": "declaration.json"
                 },
@@ -185,6 +191,12 @@
               "properties": {
                 "enabled": {
                   "type": "boolean"
+                },
+                "declaration_policy": {
+                  "enum": [
+                    "working_tree",
+                    "base_only"
+                  ]
                 },
                 "declaration": {
                   "$ref": "declaration.json"

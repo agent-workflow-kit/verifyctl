@@ -150,6 +150,8 @@ class StepTimeoutOverride(_Model):
 
 class RepoEntry(_Model):
     enabled: bool = False
+    # Which file of a committed declaration runs (interface.md, Declaration policy).
+    declaration_policy: Literal["working_tree", "base_only"] = "working_tree"
     declaration: Annotated[dict[str, Any], AfterValidator(_declaration)] | None = None
     # ~/ expanded, not resolved
     clone: Annotated[str, Encodable, AfterValidator(_clone)] | None = None

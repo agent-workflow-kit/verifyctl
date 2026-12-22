@@ -347,9 +347,6 @@ when nothing is declared.
 
 ### Declaration policy
 
-> **Planned, not yet implemented (issue #57).** Specified ahead of the code, as the
-> first interface was; the implementing pull request removes this note.
-
 `repos.<id>.declaration_policy` (user config only) is `working_tree` (the default, and what 1.0
 does) or `base_only`. It applies to a **committed** declaration; a user-config declaration is
 used unchanged under either value.
@@ -1436,10 +1433,10 @@ would run.
 pass ([Why a step did not pass](#why-a-step-did-not-pass)). A record written by an earlier
 version has no `cause`.
 
-`declaration` also has two fields (#57, #58): `read_from` (`working_tree` or `base` for a committed
-declaration, null otherwise) and `wrapped` (true when a [step wrapper](#step-wrapper) was applied
-to the steps, false when none was). A version that has them always prints them; they are absent
-only in records written by an older version.
+`declaration` also has `read_from` (`working_tree` or `base` for a committed declaration, null
+otherwise; [Declaration policy](#declaration-policy)) and, planned (#58), `wrapped` (true when a
+[step wrapper](#step-wrapper) was applied to the steps, false when none was). A version that has
+them always prints them; they are absent only in records written by an older version.
 
 ### Changed files in the result
 
@@ -1628,7 +1625,7 @@ max_attempts: 3              # decide: counted non-passes that block (#55)
 repos:
   github.com/example/shop:
     enabled: true              # the committed .verifyctl.yaml may run
-    declaration_policy: base_only             # read it at the merge base (#57)
+    declaration_policy: base_only             # read it at the --base commit
     step_wrapper: [/usr/local/bin/confine, --no-network, --]   # prefix of every step (#58)
   local/notes:
     clone: ~/src/notes         # required for local/ ids, only allowed there

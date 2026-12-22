@@ -53,6 +53,7 @@ class Loaded:
     reason: NotDeclared | None = None
     declaration: Declaration | None = None
     parsed: dict[str, Any] | None = None  # the committed file as parsed, for differs_from_base
+    read_from: Literal["working_tree", "base"] | None = None  # which file of a committed one ran
 
 
 def _invalid(message: str) -> VerifyctlError:
@@ -76,6 +77,9 @@ def decide(root: str, config: Config, repo_id: str | None) -> Decision:
     entry = config.repo(repo_id)
     if entry.declaration is not None:
         return Decision(Source.USER_CONFIG)
+    if entry.enabled and entry.declaration_policy == "base_only":
+        # The base commit decides whether a file exists; ``load`` asks git.
+        return Decision(Source.COMMITTED)
     if not committed_exists(root):
         return Decision(Source.NONE, NotDeclared.NO_DECLARATION)
     if not entry.enabled:
@@ -130,12 +134,66 @@ def read_committed(root: str) -> tuple[Declaration, dict[str, Any]]:
     return declared, parsed
 
 
-def load(root: str, config: Config, repo_id: str | None) -> Loaded:
-    """The effective declaration of the tree at ``root``."""
+def base_only(config: Config, repo_id: str | None) -> bool:
+    """Whether a committed declaration of this repository is read at the ``--base`` commit."""
+    return config.repo(repo_id).declaration_policy == "base_only"
+
+
+def needs_base(config: Config, repo_id: str | None) -> bool:
+    """Whether ``load`` needs the commit ``--base`` resolves to: an enabled repository under
+    ``base_only`` with no declaration of its own in user config."""
+    entry = config.repo(repo_id)
+    return entry.declaration is None and entry.enabled and entry.declaration_policy == "base_only"
+
+
+def _read_base(
+    repo: RepoGit, commit: str | None, root: str
+) -> tuple[Declaration, dict[str, Any]] | None:
+    """The committed file at ``commit``, parsed and checked; ``None`` when there is no commit or
+    the file is absent or unreadable there (a symlink or other non-blob, over 256 KiB)."""
+    data = None if commit is None else base_file(repo, commit, FILE_NAME)
+    if data is None:
+        return None
+    where = f"{FILE_NAME} at the base commit: "
+    try:
+        parsed = parse_mapping(data)
+        declared = parse_declaration(parsed)
+    except (YamlError, DeclarationError) as error:
+        raise _invalid(f"{where}{error}") from None
+    _check_dirs(declared, root, where)
+    return declared, parsed
+
+
+def load_at_head(root: str, config: Config, repo_id: str | None, repo: RepoGit) -> Loaded:
+    """``load`` as ``run`` does with the default base: under ``base_only`` the file at ``HEAD``
+    (``validate``, ``show-declaration`` and ``last``)."""
+    if not needs_base(config, repo_id):
+        return load(root, config, repo_id)
+    return load(root, config, repo_id, repo, repo.head())
+
+
+def load(
+    root: str,
+    config: Config,
+    repo_id: str | None,
+    repo: RepoGit | None = None,
+    base_commit: str | None = None,
+) -> Loaded:
+    """The effective declaration of the tree at ``root``.
+
+    Under ``base_only`` the committed file is read from ``base_commit`` (the commit ``--base``
+    resolves to) of ``repo``; ``repo`` is then required.
+    """
     decision = decide(root, config, repo_id)
     if decision.source is Source.COMMITTED:
+        if base_only(config, repo_id):
+            assert repo is not None, "declaration_policy base_only needs the repository"
+            found = _read_base(repo, base_commit, root)
+            if found is None:
+                return Loaded(Source.NONE, NotDeclared.NO_DECLARATION)
+            return Loaded(decision.source, None, found[0], found[1], "base")
         declared, parsed = read_committed(root)
-        return Loaded(decision.source, None, declared, parsed)
+        return Loaded(decision.source, None, declared, parsed, "working_tree")
     if decision.source is Source.NONE:
         return Loaded(decision.source, decision.reason)
     assert repo_id is not None  # only an entry of an id holds a declaration
@@ -214,10 +272,32 @@ def _same(one: object, other: object) -> bool:
     return one == other
 
 
-def differs_from_base(repo: RepoGit, merge_base: str | None, loaded: Loaded) -> bool | None:
-    """``None`` for a user-config declaration, with no base commit and with nothing declared."""
+def _working_tree_parsed(root: str) -> dict[str, Any] | None:
+    """The working-tree file as parsed; ``None`` on any failure to read or parse it."""
+    file = os.path.join(root, FILE_NAME)
+    try:
+        if not stat.S_ISREG(os.lstat(file).st_mode):
+            return None
+        return parse_mapping(read_regular(file, follow=False, limit=BASE_FILE_LIMIT))
+    except (OSError, YamlError):
+        return None
+
+
+def differs_from_base(
+    repo: RepoGit, merge_base: str | None, loaded: Loaded, root: str | None = None
+) -> bool | None:
+    """``None`` for a user-config declaration, with no base commit and with nothing declared.
+
+    For a ``base_only`` load (``read_from`` is ``base``) ``loaded.parsed`` is the base file,
+    ``merge_base`` is the ``--base`` commit and the working-tree file at ``root`` is what is
+    compared with it; a failure to read that file is ``True``.
+    """
     if loaded.parsed is None or merge_base is None:
         return None
+    if loaded.read_from == "base":
+        assert root is not None
+        working = _working_tree_parsed(root)
+        return working is None or not _same(working, loaded.parsed)
     data = base_file(repo, merge_base, FILE_NAME)
     if data is None:
         return True

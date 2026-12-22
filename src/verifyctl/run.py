@@ -136,6 +136,7 @@ class _Run:
         self.source = Source.NONE
         self.differs: bool | None = None
         self.digest: str | None = None
+        self.read_from: str | None = None
         self.found: changes.Changes | None = None
         self.selection: Selection | None = None
 
@@ -176,6 +177,7 @@ class _Run:
                 "source": self.source.value,
                 "differs_from_base": self.differs,
                 "digest": self.digest,
+                "read_from": self.read_from,
             },
             "started": records.timestamp(self.started_at),
             "finished": records.timestamp(now) if finished else None,
@@ -533,6 +535,22 @@ def _decide_and_run(
         if args.dry_run:
             return _dry_run(run, why, ExitCode.NOT_FOUND, ())
         return _not_declared(run, why, ExitCode.NOT_FOUND, args.base)
+    # Under base_only the base commit decides whether a file is declared (before the lock).
+    preloaded: declaration.Loaded | None = None
+    if declaration.needs_base(config, run.repo_id):
+        head = repo.head()
+        pinned = changes.resolve_base(repo, found_tree, args.base, head)
+        preloaded = declaration.load(
+            run.root, config, run.repo_id, repo, None if pinned is None else pinned.commit
+        )
+        if preloaded.source is Source.NONE:
+            assert preloaded.reason is not None
+            run.commit = head
+            why = UNDECLARED_REASON[preloaded.reason]
+            _check(interrupts)
+            if args.dry_run:
+                return _dry_run(run, why, ExitCode.NOT_FOUND, ())
+            return _not_declared(run, why, ExitCode.NOT_FOUND, args.base)
     _check(interrupts)
 
     # 3. The lock, held until ``Outcome.release``. A dry run takes none and writes nothing.
@@ -542,15 +560,18 @@ def _decide_and_run(
         lease = stack.enter_context(
             lock.acquire(state_root(), run.root, wait, lambda: interrupts.count > 0)
         )
-    loaded = declaration.load(run.root, config, run.repo_id)
+    loaded = preloaded or declaration.load(run.root, config, run.repo_id)
     assert loaded.declaration is not None
     run.source = loaded.source
+    run.read_from = loaded.read_from
     run.digest = declaration.digest(loaded, config, run.repo_id)  # before any step
     found = changes.detect(repo, found_tree, args.base)
     run.found, run.commit = found, found.head
-    run.differs = declaration.differs_from_base(
-        repo, None if found.base is None else found.base.merge_base, loaded
-    )
+    # Under base_only the comparison is with the file at the --base commit, not the merge base.
+    anchor = None if found.base is None else found.base.merge_base
+    if loaded.read_from == "base" and found.base is not None:
+        anchor = found.base.commit
+    run.differs = declaration.differs_from_base(repo, anchor, loaded, run.root)
     # ``--scope`` is passed as typed; select checks the names.
     selection = select.select(loaded.declaration, run.tier, found.paths, args.scope)
     run.selection = selection

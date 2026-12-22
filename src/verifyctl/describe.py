@@ -164,7 +164,7 @@ def _check_tree(config: Config, start: str) -> tuple[str | None, Source, Warning
     git = _git(config)
     found = tree.locate(start, git)
     repo_id = tree.repo_id(found, git, config)
-    loaded = declaration.load(found.root, config, repo_id)
+    loaded = declaration.load_at_head(found.root, config, repo_id, found.git(git))
 
     warnings: Warnings = []
     checked: list[tuple[str, Declaration]] = []
@@ -175,7 +175,9 @@ def _check_tree(config: Config, start: str) -> tuple[str | None, Source, Warning
         # Parsed to be checked, never run: the file is not enabled or not used.
         unused, _ = declaration.read_committed(found.root)
         checked.append((declaration.FILE_NAME, unused))
-        if loaded.source is Source.USER_CONFIG:
+        if declaration.needs_base(config, repo_id):
+            code, why = "file_unused", "it is not in HEAD and declaration_policy is base_only"
+        elif loaded.source is Source.USER_CONFIG:
             code, why = "file_unused", "user config holds a declaration for this repository"
         else:
             code, why = "not_enabled", "user config does not enable this repository"
@@ -290,7 +292,7 @@ def show_declaration(config_flag: str | None, tree_flag: str | None) -> Report:
     found = tree.locate(tree_flag or ".", git)
     repo_id = tree.repo_id(found, git, config)
     # The file of a repository that is not enabled is not read.
-    loaded = declaration.load(found.root, config, repo_id)
+    loaded = declaration.load_at_head(found.root, config, repo_id, found.git(git))
     reason: NotDeclared | None = loaded.reason
     document = None
     if loaded.declaration is not None:

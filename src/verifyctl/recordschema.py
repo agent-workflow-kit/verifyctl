@@ -47,6 +47,8 @@ class _Declaration(_Model):
     differs_from_base: bool | None
     # Absent in records written before the digest existed (they never count in a tree).
     digest: Digest | None = None
+    # Absent in records written before it existed.
+    read_from: Literal["working_tree", "base"] | None = None
 
 
 class _Step(_Model):

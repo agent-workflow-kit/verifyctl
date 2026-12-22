@@ -103,7 +103,7 @@ def _last(args: argparse.Namespace) -> Result:
             raise VerifyctlError(ErrorCode.NOT_FOUND, "this working tree has no repo id")
         # The declaration in force now, loaded as `run` loads it: a pass recorded under another
         # one (or a repo that declares nothing now) is not a pass.
-        loaded = declaration.load(found.root, config, repo)
+        loaded = declaration.load_at_head(found.root, config, repo, found.git(git))
         if loaded.declaration is None:
             raise VerifyctlError(
                 ErrorCode.NOT_FOUND,

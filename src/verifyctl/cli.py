@@ -15,7 +15,17 @@ from dataclasses import dataclass
 from datetime import timedelta
 from typing import Any, NoReturn, TextIO
 
-from verifyctl import __version__, counter, declaration, decide, describe, records, run, schemadoc, tree
+from verifyctl import (
+    __version__,
+    counter,
+    decide,
+    declaration,
+    describe,
+    records,
+    run,
+    schemadoc,
+    tree,
+)
 from verifyctl.config import load_config
 from verifyctl.duration import parse_duration
 from verifyctl.errors import ErrorCode, ExitCode, VerifyctlError
@@ -57,9 +67,7 @@ def _prune(args: argparse.Namespace) -> Result:
     pruned = records.prune(root, older_than, now, dry_run=args.dry_run)
     warnings = [f"cannot delete {path}: {why}" for path, why in pruned.failed]
     # The counters of ``decide``, under their own lock; none if it is held or there are none.
-    removed_counters = counter.prune(
-        root, timedelta(seconds=older_than), now, dry_run=args.dry_run
-    )
+    removed_counters = counter.prune(root, timedelta(seconds=older_than), now, dry_run=args.dry_run)
     # Not when there is no state: a prune creates none.
     if not args.dry_run and os.path.isdir(root):
         try:

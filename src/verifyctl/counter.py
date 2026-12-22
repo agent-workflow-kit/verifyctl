@@ -42,7 +42,7 @@ _READ_FLAGS = os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK  # a FI
 
 
 class Unusable(Exception):
-    """The counter cannot be read or changed. The text is for stderr; it holds no repository text."""
+    """The counter cannot be read or changed. The text is for stderr, with no repository text."""
 
 
 def key(tree_real_path: str, tier: str) -> str:

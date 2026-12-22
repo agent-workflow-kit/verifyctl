@@ -164,7 +164,9 @@ def test_judge_is_the_whole_rule() -> None:
     stored = counter.Stored(D1, 2, 2)
     assert counter.judge(stored, D1, 3) == counter.Verdict(3, False)
     assert counter.judge(stored, D1, 2) == counter.Verdict(3, True)  # a lowered cap
-    assert counter.judge(stored, D2, 2) == counter.Verdict(1, False)  # count restarts; total 2 is below 6
+    assert counter.judge(stored, D2, 2) == counter.Verdict(
+        1, False
+    )  # count restarts; total 2 is below 6
     assert counter.judge(counter.Stored(D1, 1, 6), D2, 2) == counter.Verdict(1, True)  # ceiling
     assert counter.judge(None, D1, 1) == counter.Verdict(1, False)
 

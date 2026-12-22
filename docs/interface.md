@@ -404,7 +404,7 @@ from. In detail:
 | [`validate`](#validate) | check config and declaration | no |
 | [`show-declaration`](#show-declaration) | print the effective declaration and its source | no |
 | [`last`](#last) | find the last clean pass of a tier | no |
-| [`decide`](#decide) | run a tier and answer allow or block, with a bounded retry count (#55) | yes |
+| [`decide`](#decide) | run a tier and answer allow or block, with a bounded retry count | yes |
 | [`show-run`](#show-run) | print a stored record or a bounded log tail by run id (#64) | no |
 | [`prune`](#prune) | delete old records and logs | no |
 | [`schema`](#schema) | print a JSON Schema of the installed version | no |
@@ -609,9 +609,8 @@ the larger run id (the order `prune` uses). Schema:
 
 ### decide
 
-> **Planned, not yet implemented (issue #55).** Specified ahead of the code, as the
-> first interface was; the implementing pull request removes this note.
-> The `--deadline` flag and the `deadline` rows below arrive with #60.
+> **Planned, not yet implemented (issue #60).** The `--deadline` flag and the `deadline` rows
+> below arrive with #60; the installed `verifyctl` has everything else on this page.
 
 ```text
 verifyctl decide --tier lite|full [--base REF] [--scope auto|all|PACKAGE]...
@@ -832,7 +831,7 @@ Anything in the state directory that is not named like a repo key, a run id or (
 `counters/`) a counter key is left alone. `prune` also deletes counters of [`decide`](#decide)
 whose last update is older than `--older-than`, under the lock of the `counters/` directory,
 taken without blocking (a locked directory means no counter is removed); the result then has an
-optional `counters_removed` count (#55). The end-of-run prune never touches counters. A counter
+optional `counters_removed` count. The end-of-run prune never touches counters. A counter
 never protects a run and a run never protects a counter. A
 symlink inside a run directory is removed, never followed. `prune` creates no directory, and
 `--dry-run` writes nothing. Each `prune` that is not a dry run appends one line to `log.jsonl`; the
@@ -1296,7 +1295,7 @@ runs/<repo key>/<run id>/record.json    the run result
 runs/<repo key>/<run id>/changed-files
 runs/<repo key>/<run id>/<nnn>-<step>.log
 locks/<tree key>.lock
-counters/<counter key>.json             decide's retry count, one per tree and tier (#55)
+counters/<counter key>.json             decide's retry count, one per tree and tier
 log.jsonl
 ```
 
@@ -1627,7 +1626,7 @@ retention: 30d
 git_bin: null
 mask_env: [GH_TOKEN, GITHUB_TOKEN, GITLAB_TOKEN, ANTHROPIC_API_KEY, CLAUDE_CODE_OAUTH_TOKEN]
 drop_env: []
-max_attempts: 3              # decide: counted non-passes that block (#55)
+max_attempts: 3              # decide: counted non-passes that block
 repos:
   github.com/example/shop:
     enabled: true              # the committed .verifyctl.yaml may run

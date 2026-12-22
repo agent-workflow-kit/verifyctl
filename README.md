@@ -168,6 +168,7 @@ and is reported (`tier_missing`).
 | `run` | `--tier lite\|full` (required), `--base REF`, `--scope auto\|all\|PACKAGE` (repeatable), `--wait DURATION` (how long to wait for the tree lock; default `lock_wait`, `0` = do not wait), `--output FILE`, `--summary BYTES` (64 to 8192, ASCII digits only; a usage error with `--dry-run`), `--dry-run` |
 | `validate` | none |
 | `show-declaration` | none |
+| `decide` | the flags of `run` except `--dry-run`, plus `--max-attempts N` (1 to 20), `--partial allow\|block`, `--summary BYTES` (default 1500), `--no-count`, `--reset`; always prints one decision document and exits 0 for every started run |
 | `last` | `--tier lite\|full` (required), `--any-branch`, `--repo ID` |
 | `prune` | `--older-than DURATION`, `--dry-run` |
 | `schema` | `--list`, or a `NAME` (such as `cli/run`): the JSON Schemas of the installed version |
@@ -366,12 +367,15 @@ The worker session itself must not be able to write your config, the state direc
 wrapper, or it chooses what runs. Also keep the declaration out of the tree's reach (a user-config declaration, or
 `declaration_policy: base_only`, #57).
 
-**Calling from a hook (planned, #55 to #60, #64).** A caller that stops a worker on a failed check
-can run `verifyctl decide --tier lite --base <start commit> --deadline <limit>`, which always
-exits 0 and prints one document: `decision` (`allow` or `block`), `verified`, a short safe
-`reason`, a bounded failure `summary` and a retry count that gives up after three failed
-attempts. Exit 0 is not a pass there; only `verified: true` is. `show-run RUN_ID` reads a stored
-result later. See [`docs/interface.md`](docs/interface.md#decide).
+**Calling from a hook.** A caller that stops a worker on a failed check can run
+`verifyctl decide --tier lite --base <start commit>`, which exits 0 for every outcome of a run
+that started and prints one document: `decision` (`allow` or `block`), `verified`, a one-word
+`code`, a short safe `reason`, a bounded failure `summary` and a retry count (`attempt`, `cap`,
+`exhausted`) that gives up after three failed attempts (`--max-attempts`, or `max_attempts` in
+the config). Exit 0 is not a pass there; only `verified: true` is, and an `allow` is advisory.
+`--no-count` answers without touching the counter and `--reset` starts a new task at attempt 1.
+Planned: `--deadline` (#60) and `show-run RUN_ID` (#64). See
+[`docs/interface.md`](docs/interface.md#decide).
 
 `verifyctl` needs only a working tree and a base ref. It does not depend on worktrees, on any
 other tool or on a harness, so the same calls work anywhere.
@@ -386,6 +390,7 @@ runs/<repo key>/<run id>/record.json     the run result
 runs/<repo key>/<run id>/changed-files
 runs/<repo key>/<run id>/<nnn>-<step>.log
 log.jsonl                                one line per recorded run or prune
+counters/<key>.json                      `decide`'s retry count, one per tree and tier
 ```
 
 Step logs have terminal escapes and control characters removed and known secret shapes (and the

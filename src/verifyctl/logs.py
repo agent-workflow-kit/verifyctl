@@ -281,11 +281,41 @@ def _process(decoded: str, needles: tuple[str, ...], discard: int) -> str:
 # --- the log ---
 
 _NON_BLANK = re.compile(rb"\S")
+_DROPPED_PREFIX = b"[verifyctl: earlier output dropped;"
+
+
+def cut_tail(data: bytes, limit: int) -> bytes:
+    """The last ``limit`` bytes of ``data`` or fewer: from a line start when one leaves some
+    text, else from a character boundary. ``data`` is UTF-8."""
+    start = len(data) - limit
+    if start <= 0:
+        return data
+    newline = data.find(b"\n", start - 1)
+    if newline >= 0 and _NON_BLANK.search(data, newline + 1):
+        start = newline + 1
+    else:
+        while start < len(data) and data[start] & 0xC0 == 0x80:
+            start += 1
+    return data[start:]
+
+
+def clean_and_mask(raw: bytes, secrets: Iterable[str] = ()) -> bytes:
+    """Steps 2 and 3 of a log (escape sequences, masking, unsafe characters) for ``raw``, which
+    is UTF-8 or not. The result is UTF-8."""
+    decoded = raw.decode("utf-8", "surrogateescape")
+    return _process(decoded, _needles(secrets), 0).encode("utf-8")
 
 
 class Rendered(NamedTuple):
     data: bytes
     truncated: bool
+
+    @property
+    def body(self) -> bytes:
+        """``data`` without the line that says earlier output was dropped."""
+        if self.truncated and self.data.startswith(_DROPPED_PREFIX):
+            return self.data[self.data.find(b"\n") + 1 :]
+        return self.data
 
 
 class LogFile(NamedTuple):
@@ -334,29 +364,24 @@ class StepLog:
             discard = len(self._raw[:mark].decode("utf-8", "surrogateescape"))
         decoded = self._raw.decode("utf-8", "surrogateescape")
         data = _process(decoded, self._needles, discard).encode("utf-8")
-        start = len(data) - self._max
-        if start > 0:
-            newline = data.find(b"\n", start - 1)
-            if newline >= 0 and _NON_BLANK.search(data, newline + 1):
-                start = newline + 1
-            else:
-                while start < len(data) and data[start] & 0xC0 == 0x80:
-                    start += 1
-            data = data[start:]
+        if len(data) > self._max:
+            data = cut_tail(data, self._max)
             dropped = True
         if dropped:
             header = f"[verifyctl: earlier output dropped; {self._received} bytes received]\n"
             data = header.encode("ascii") + data
         return Rendered(data, dropped)
 
-    def save(self, directory_fd: int, directory: str, name: str) -> LogFile:
+    def save(
+        self, directory_fd: int, directory: str, name: str, rendered: Rendered | None = None
+    ) -> LogFile:
         """Write the log as ``name`` in the directory open as ``directory_fd`` (``directory`` is
         its path, for the result). Nothing that is already there is written to or followed; a
         failed write leaves no file and raises ``internal``.
 
         ``run`` calls this when a step ends; a failed write is a warning, the step keeps its status.
         """
-        data, truncated = self.render()
+        data, truncated = self.render() if rendered is None else rendered
         path = os.path.join(directory, name)
         flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC
         try:

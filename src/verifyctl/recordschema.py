@@ -4,7 +4,7 @@ is written and after one is read."""
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, model_validator
 
@@ -102,10 +102,14 @@ class RunResult(_Model):
     finished: Time | None
     duration_s: Seconds | None
     steps: list[_Step]
+    # Only in the printed result, never stored: a record holding one is not valid.
+    summary: Annotated[dict[str, Any] | None, Field(exclude=True)] = None
 
     @model_validator(mode="after")
     def _consistent(self) -> RunResult:
         """The conditional rules of the schema."""
+        if self.summary is not None:
+            raise ValueError("a record holds no summary")
         if self.result == "pass":
             passed = self.steps and all(s.status == "pass" for s in self.steps)
             if self.reason is not None or self.missing or not passed:

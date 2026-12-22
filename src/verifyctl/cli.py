@@ -22,6 +22,7 @@ from verifyctl.gateway import SubprocessGateway, SystemClock, signal_handlers
 from verifyctl.hardgit import HardGit, RepoGit
 from verifyctl.output import SCHEMA_VERSION, printable, render_json
 from verifyctl.statedir import state_root
+from verifyctl.summary import MAX_BYTES, MIN_BYTES
 
 PROG = "verifyctl"
 # Usage messages repeat what was typed, which can be of any size.
@@ -305,6 +306,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     _value(run, "--wait", metavar="DURATION", help="how long to wait for the lock")
     _value(run, "--output", metavar="FILE", help="also write the JSON result to FILE")
+    _value(run, "--summary", metavar="BYTES", help="add a bounded failure summary to the result")
     run.add_argument("--dry-run", action="store_true", help="report what would run")
 
     command("validate", "check config and declaration")
@@ -370,6 +372,23 @@ def _duration(
         raise _UsageError(f"argument {flag}: {error}") from None
 
 
+def _summary_bytes(value: str | None) -> int | None:
+    if value is None:
+        return None
+    # ASCII digits only: int() also takes "٣", " 64 " and "6_4". A longer digit string is
+    # rejected before int(), which raises past 4300 digits.
+    digits = value.isascii() and value.isdigit()
+    if (
+        not digits
+        or len(value.lstrip("0")) > len(str(MAX_BYTES))
+        or not (MIN_BYTES <= int(value) <= MAX_BYTES)
+    ):
+        raise _UsageError(
+            f"argument --summary: must be a whole number from {MIN_BYTES} to {MAX_BYTES}"
+        )
+    return int(value)
+
+
 def _check(args: argparse.Namespace, usage: str) -> None:
     """The flag rules that argparse does not express."""
     if args.version and args.command is not None:
@@ -395,6 +414,9 @@ def _check(args: argparse.Namespace, usage: str) -> None:
         raise _UsageError("--scope auto and all cannot be combined with another --scope")
     if args.output is not None and args.dry_run:
         raise _UsageError("--output cannot be combined with --dry-run")
+    args.summary = _summary_bytes(args.summary)
+    if args.summary is not None and args.dry_run:
+        raise _UsageError("--summary cannot be combined with --dry-run")
 
 
 def _write(stream: TextIO | None, text: str) -> None:

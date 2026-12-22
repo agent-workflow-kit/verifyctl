@@ -18,7 +18,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Literal, cast
 
-from verifyctl import changes, declaration, lock, records, select, tree
+from verifyctl import changes, declaration, lock, records, select, summary, tree
 from verifyctl.config import Config, load_config
 from verifyctl.declaration import NotDeclared, Source
 from verifyctl.declschema import Step as DeclaredStep
@@ -345,12 +345,15 @@ def _execute_steps(
         )
         secrets = secret_values(os.environ, config.mask_env)
         results: list[StepResult | None] = [None] * len(plan)
+        texts: dict[int, bytes] = {}  # the end of the log of a started failing step
         for index, step in enumerate(plan):
             if interrupts.count:
                 break  # the rest stay not_run
-            result, log_path, cut = _run_step(
+            result, log_path, cut, text = _run_step(
                 runner, run, lease, step, context, index + 1, run_dir, secrets, warnings
             )
+            if text is not None:
+                texts[index] = text
             results[index] = result
             steps[index] = _step_json(selection.steps[index], result, log_path, cut)
             if result.error:
@@ -375,12 +378,37 @@ def _execute_steps(
         # marked as not passed.
         raise _interrupted()
     base_ref = run.args.base
+    payload = document
+    if run.args.summary is not None:
+        payload = {**document, "summary": _summary_of(document, texts, secrets, run.args.summary)}
     return Outcome(
-        document,
+        payload,
         "\n".join(_summary(document, base_ref)),
         _exit_code(document, selection),
         tuple(warnings),
     )
+
+
+def _summary_of(
+    document: dict[str, Any], texts: dict[int, bytes], secrets: tuple[str, ...], limit: int
+) -> dict[str, Any] | None:
+    """The failure summary of a ``fail`` result; ``None`` when no started step failed."""
+    if document["result"] != "fail":
+        return None
+    failed = [
+        summary.FailedStep(
+            step["package"],
+            step["name"],
+            step["status"],
+            step["cause"],
+            step["exit_code"],
+            step["signal"],
+            texts.get(index, b""),
+        )
+        for index, step in enumerate(document["steps"])
+        if summary.started_failure(step["status"], step["cause"])
+    ]
+    return summary.build(failed, limit, secrets)
 
 
 def _progress(
@@ -404,7 +432,7 @@ def _run_step(
     run_dir: records.RunDir,
     secrets: tuple[str, ...],
     warnings: list[str],
-) -> tuple[StepResult, str | None, bool]:
+) -> tuple[StepResult, str | None, bool, bytes | None]:
     # An earlier step can have replaced the directory: it is resolved again when the step starts.
     if declaration.resolve_dir(run.root, step.dir) is None:
         return (
@@ -415,20 +443,29 @@ def _run_step(
             ),
             None,
             False,
+            None,
         )
     log = StepLog(run.config.log_max_bytes, secrets)
     result = runner.run(
         step, context, sink=log.write, observer=lock.LeaseObserver(lease, run.run_id)
     )
     if result.status is StepStatus.NOT_RUN:
-        return result, None, False
+        return result, None, False, None
+    rendered = log.render()
     try:
-        saved = log.save(run_dir.fd, os.path.abspath(run_dir.path), log_name(position, step.name))
+        saved = log.save(
+            run_dir.fd, os.path.abspath(run_dir.path), log_name(position, step.name), rendered
+        )
     except VerifyctlError as error:
         # The step keeps its status: a log that cannot be written says nothing about the check.
         warnings.append(f"step {step.name}: {error.message}")
-        return result, None, False
-    return result, saved.path, saved.truncated
+        return result, None, False, None
+    text = None
+    if run.args.summary is not None and summary.started_failure(
+        result.status.value, None if result.cause is None else result.cause.value
+    ):
+        text = summary.keep(rendered.body)
+    return result, saved.path, saved.truncated, text
 
 
 def _finish(
@@ -506,6 +543,9 @@ def execute(args: argparse.Namespace) -> Outcome:
     with contextlib.ExitStack() as stack:
         stack.enter_context(interrupts)
         outcome = _decide_and_run(args, config, run, interrupts, stack)
+        if args.summary is not None and "summary" not in outcome.payload:
+            # Asked for and nothing to say (not_declared, no steps): null, not absent.
+            outcome = dataclasses.replace(outcome, payload={**outcome.payload, "summary": None})
         # A signal now is counted by the handler that stays: the result is already final.
         outcome = dataclasses.replace(outcome, release=stack.pop_all().close)
     return outcome

@@ -38,3 +38,14 @@ def errors(name: str, document: Any) -> list[str]:
 def assert_valid(name: str, document: Any) -> None:
     found = errors(name, document)
     assert not found, found
+
+
+def assert_valid_def(name: str, document: Any) -> None:
+    """``document`` against ``$defs/<name>`` of ``defs.json``."""
+    resources = [Resource.from_contents(load(n)) for n in names()]
+    schema = {"$ref": f"verifyctl/defs.json#/$defs/{name}"}
+    found = [
+        e.message
+        for e in Draft202012Validator(schema, registry=resources @ Registry()).iter_errors(document)
+    ]
+    assert not found, found

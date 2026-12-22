@@ -263,7 +263,7 @@ The residual risks listed above were each confirmed as stated.
 - Modules: `tree` (locate the working tree and repo id), `hardgit`, `changes`, `declaration`
   (opt-in, loading), `describe` (`validate` and `show-declaration`), `select`, `runner`, `logs`,
   `records`, `lock`, `config`, `cli`, with `declschema` (the shape of a declaration),
-  `recordschema` (the shape of a record), `duration` and `yamlio` (strict YAML) as helpers of
+  `recordschema` (the shape of a record), `schemadoc` (the shipped schemas), `duration` and `yamlio` (strict YAML) as helpers of
   `config` and `declaration`, and `statedir` (private state directories) for those that keep
   files.
 - A step's log is processed after the step, from the buffer: the sink only appends, so the loop

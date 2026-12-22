@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import json
 import os
 import signal
 import sys
@@ -13,13 +14,13 @@ from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, NoReturn, TextIO
 
-from verifyctl import __version__, declaration, describe, records, run, tree
+from verifyctl import __version__, declaration, describe, records, run, schemadoc, tree
 from verifyctl.config import load_config
 from verifyctl.duration import parse_duration
 from verifyctl.errors import ErrorCode, ExitCode, VerifyctlError
 from verifyctl.gateway import SubprocessGateway, SystemClock, signal_handlers
 from verifyctl.hardgit import HardGit, RepoGit
-from verifyctl.output import printable, render_json
+from verifyctl.output import SCHEMA_VERSION, printable, render_json
 from verifyctl.statedir import state_root
 
 PROG = "verifyctl"
@@ -60,7 +61,7 @@ def _prune(args: argparse.Namespace) -> Result:
         except VerifyctlError as error:  # what was removed is still to be reported
             warnings.append(f"{records.LOG} could not be written: {error.message}")
     payload = {
-        "schema_version": 1,
+        "schema_version": SCHEMA_VERSION,
         "dry_run": args.dry_run,
         "removed": [{"run_id": run_id, "repo": repo} for run_id, repo in pruned.removed],
         "kept": pruned.kept,
@@ -116,7 +117,7 @@ def _last(args: argparse.Namespace) -> Result:
     if record is None:
         raise VerifyctlError(ErrorCode.NOT_FOUND, f"no clean pass of tier {args.tier} for {repo}")
     payload = {
-        "schema_version": 1,
+        "schema_version": SCHEMA_VERSION,
         **{k: record[k] for k in ("repo", "tier", "run_id", "commit", "started", "finished")},
         "coverage": "all",
         "dirty": False,
@@ -131,6 +132,26 @@ def _last(args: argparse.Namespace) -> Result:
     }
     human = f"{record['commit']} {record['tier']} {record['finished']} {record['run_id']}"
     return Result(payload, human, ExitCode.OK, warnings)
+
+
+def _schema(args: argparse.Namespace) -> Result:
+    if args.list:
+        found = schemadoc.names()
+        payload = {
+            "schema_version": SCHEMA_VERSION,
+            "verifyctl_version": __version__,
+            "schemas": found,
+        }
+        return Result(payload, "\n".join(found), ExitCode.OK)
+    text = schemadoc.read(args.name)
+    # The document itself, not an envelope: its `$id` and `$schema` say what it is.
+    try:
+        document = json.loads(text)
+    except ValueError as error:
+        raise VerifyctlError(
+            ErrorCode.INTERNAL, f"schema {args.name!r} is not valid JSON"
+        ) from error
+    return Result(document, text.rstrip("\n"), ExitCode.OK)
 
 
 def _not_implemented(command: str) -> Handler:
@@ -164,6 +185,7 @@ HANDLERS: dict[str, Handler] = {
     "show-declaration": _show_declaration,
     "last": _last,
     "prune": _prune,
+    "schema": _schema,
 }
 
 
@@ -290,6 +312,10 @@ def build_parser() -> argparse.ArgumentParser:
     prune = command("prune", "delete old records and logs")
     _value(prune, "--older-than", metavar="DURATION", help="default: the retention")
     prune.add_argument("--dry-run", action="store_true", help="report what would be deleted")
+
+    schema = command("schema", "print a JSON Schema of this version")
+    schema.add_argument("name", nargs="?", type=_text, help="e.g. cli/run; see --list")
+    schema.add_argument("--list", action="store_true", help="list the schema names")
     return parser
 
 
@@ -348,6 +374,8 @@ def _check(args: argparse.Namespace, usage: str) -> None:
         raise _UsageError("--verbose and --quiet cannot be combined")
     if args.config is not None and (not os.path.exists(args.config) or os.path.isdir(args.config)):
         raise _UsageError(f"--config does not name a file: {args.config}")
+    if args.command == "schema" and args.list == (args.name is not None):
+        raise _UsageError("schema takes a NAME or --list, not both and not neither", usage)
     if args.command == "prune":
         args.older_than = _duration("--older-than", args.older_than, days=True)
     if args.command != "run":

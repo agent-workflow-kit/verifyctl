@@ -26,7 +26,7 @@ from verifyctl.errors import ErrorCode, ExitCode, VerifyctlError
 from verifyctl.gateway import SubprocessGateway, SystemClock
 from verifyctl.hardgit import HardGit, RepoGit
 from verifyctl.logs import StepLog, log_name, secret_values
-from verifyctl.output import well_formed
+from verifyctl.output import SCHEMA_VERSION, well_formed
 from verifyctl.runner import (
     Interrupts,
     Step,
@@ -153,7 +153,7 @@ class _Run:
             if coverage is not None:
                 scope["coverage"] = coverage
         return {
-            "schema_version": 1,
+            "schema_version": SCHEMA_VERSION,
             "run_id": self.run_id,
             "result": result,
             "reason": reason,

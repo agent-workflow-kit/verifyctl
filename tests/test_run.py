@@ -26,6 +26,7 @@ from tests.run_util import (
     verify,
 )
 from verifyctl import cli, logs, run
+from verifyctl.output import SCHEMA_VERSION
 
 ONE = "version: 1\nlite:\n  - run: [sh, -c, 'echo hello']\nfull:\n  - run: ['true']\n"
 
@@ -777,7 +778,10 @@ def test_output_gets_the_error_envelope_and_not_a_stale_result(
     out = tmp_path / "result.json"
     out.write_text('{"result": "pass"}')
     document, _ = verify(capsys, "run", "--tier", "lite", "--output", str(out), code=2)
-    assert json.loads(out.read_text()) == {"error": document["error"]}
+    assert json.loads(out.read_text()) == {
+        "schema_version": SCHEMA_VERSION,
+        "error": document["error"],
+    }
 
 
 def test_output_replaces_a_symlink_and_never_writes_through_it(
@@ -864,7 +868,10 @@ def test_a_signal_before_the_first_step_is_an_error_and_runs_nothing(
     out = tmp_path / "result.json"
     document, _ = verify(capsys, "run", "--tier", "lite", "--output", str(out), code=12)
     assert document["error"]["code"] == "interrupted"
-    assert json.loads(out.read_text()) == {"error": document["error"]}
+    assert json.loads(out.read_text()) == {
+        "schema_version": SCHEMA_VERSION,
+        "error": document["error"],
+    }
     assert not (repo / "ran.txt").exists()
     assert not (state_root() / "runs").exists()  # no step started: no record
 
@@ -1195,3 +1202,32 @@ def test_a_signal_during_a_dry_run_selection_is_interrupted(
     monkeypatch.setattr(select, "select", select_then_signal)
     document, _ = verify(capsys, "run", "--tier", "lite", "--dry-run", code=12)
     assert document["error"]["code"] == "interrupted"
+
+
+def test_schema_version_is_the_first_key_of_every_document(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """interface.md, Versions: a caller can read the version before anything else."""
+    repo = project(tmp_path, monkeypatch, ONE)
+    touch(repo)
+    first = lambda document: next(iter(document))  # noqa: E731
+    result, _ = verify(capsys, "run", "--tier", "lite")
+    assert first(result) == first(stored(result["run_id"])) == "schema_version"
+    dry, _ = verify(capsys, "run", "--tier", "lite", "--dry-run")
+    assert first(dry) == "schema_version"
+    failure, _ = verify(capsys, "run", "--tier", "nope", code=2)
+    assert first(failure) == "schema_version" and set(failure) == {
+        "schema_version",
+        "error",
+        "_exit",
+    }
+    for argv, code in (
+        (["validate"], 0),
+        (["show-declaration"], 0),
+        (["last", "--tier", "full"], 10),
+        (["prune", "--dry-run"], 0),
+        (["schema", "--list"], 0),
+    ):
+        capsys.readouterr()
+        assert cli.main(["--json", *argv]) == code
+        assert first(json.loads(capsys.readouterr().out)) == "schema_version", argv

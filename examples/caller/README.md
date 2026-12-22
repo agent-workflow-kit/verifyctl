@@ -7,7 +7,7 @@ It is an example, not part of the package, and nothing runs it automatically.
 
 ```sh
 python3 examples/caller/caller.py --work /path/to/empty/scratch \
-    --verifyctl /path/to/venv/bin/verifyctl --schemas schemas
+    --verifyctl /path/to/venv/bin/verifyctl
 ```
 
 - `--work` must be missing or empty. Everything is created under it: scratch repositories with
@@ -15,7 +15,8 @@ python3 examples/caller/caller.py --work /path/to/empty/scratch \
   own config and state are never read or written), and the `--output` files, which live outside
   every working tree.
 - `--verifyctl` is the executable to test (default: `verifyctl` on `PATH`).
-- `--schemas` validates every JSON document received against `schemas/cli/`. It needs the
+- Every JSON document received is validated against the schemas of the installed version, read
+  with `verifyctl schema` (`--schemas DIR` uses a directory instead). It needs the
   `jsonschema` and `referencing` packages. Without both the script refuses to run (exit 2), unless
   you pass `--no-schema-check`; the last line of the output then says schema validation was skipped.
 - `--monorepo` is the fixture to copy (default: [`../monorepo`](../monorepo)).

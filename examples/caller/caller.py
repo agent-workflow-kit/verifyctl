@@ -12,8 +12,9 @@ only `subprocess`, exit codes, JSON and the files `--output` writes. It imports 
 It prints one line per call (label, exit code, result and reason) and, at the end, every
 discrepancy between what the interface documents (README: "Calling verifyctl from a tool") and
 what was observed. It exits 0 if there was none, 1 otherwise. Every JSON document received is
-validated against `schemas/cli/*.json`, which needs `--schemas` and the `jsonschema` package; the
-script refuses to run (exit 2) without them unless `--no-schema-check` is given, and then says at
+validated against the schemas of the tool under test, which it reads with `verifyctl schema`
+(`--schemas DIR` uses a directory instead); that needs the `jsonschema` package, and the script
+refuses to run (exit 2) without it unless `--no-schema-check` is given, and then says at
 the end that schema validation was skipped.
 
 The expected exit codes and reasons of each call are written into this script by its author from
@@ -81,7 +82,7 @@ UNENABLED = "repos: {}\n"
 class Caller:
     """Runs verifyctl, reads exit code and JSON the way the README says, records discrepancies."""
 
-    def __init__(self, work: Path, verifyctl: str, schemas: Path | None) -> None:
+    def __init__(self, work: Path, verifyctl: str, schemas: dict[str, Any] | None) -> None:
         self.work = work
         self.verifyctl = verifyctl
         self.schemas = schemas
@@ -117,10 +118,7 @@ class Caller:
         from jsonschema import Draft202012Validator
         from referencing import Registry, Resource
 
-        docs = {
-            p.relative_to(self.schemas).with_suffix("").as_posix(): json.loads(p.read_text())
-            for p in self.schemas.rglob("*.json")
-        }
+        docs = self.schemas
         registry = Registry().with_resources(
             [(d["$id"], Resource.from_contents(d)) for d in docs.values()]
         )
@@ -144,7 +142,7 @@ class Caller:
         print(f"  !! DISCREPANCY: {text}")
 
     def schema_for(self, command: str, doc: dict[str, Any]) -> str:
-        if "error" in doc and len(doc) == 1:
+        if is_error_envelope(doc):
             return "cli/error"
         if command == "run":
             return "cli/run-dry-run" if doc.get("dry_run") else "cli/run"
@@ -180,7 +178,7 @@ class Caller:
             self.discrepancy(f"{label}: no --output file written (exit {code})")
         shown = ""
         if isinstance(doc, dict):
-            if "error" in doc:
+            if is_error_envelope(doc):
                 shown = f"error {doc['error'].get('code')}/{doc['error'].get('reason')}"
             elif "result" in doc:
                 shown = f"{doc['result']}/{doc['reason']}"
@@ -279,6 +277,11 @@ class Caller:
                 self.discrepancy(f"{label}: exit {code} does not agree with result {doc['result']}")
             if expect == 0 and doc.get("reason") is not None:
                 self.discrepancy(f"{label}: a pass has reason {doc['reason']}, expected null")
+
+
+def is_error_envelope(doc: Any) -> bool:
+    """The one test for "this document is the error envelope, not a command result"."""
+    return isinstance(doc, dict) and set(doc) == {"schema_version", "error"}
 
 
 def verdict(code: int, command: str) -> str:
@@ -673,11 +676,42 @@ def _raise_interrupt(signum: int, _frame: Any) -> None:
     raise KeyboardInterrupt(f"signal {signum}")
 
 
+class SchemasUnreadable(Exception):
+    """``verifyctl schema`` failed or printed something that is not JSON."""
+
+
+def schemas_of_installed(verifyctl: str) -> dict[str, Any]:
+    """The schemas of the version under test, read through its own ``schema`` command."""
+
+    def ask(*args: str) -> Any:
+        done = subprocess.run(
+            [verifyctl, "--json", "schema", *args], capture_output=True, text=True, check=True
+        )
+        return json.loads(done.stdout)
+
+    try:
+        return {name: ask(name) for name in ask("--list")["schemas"]}
+    except (subprocess.CalledProcessError, OSError, json.JSONDecodeError) as exc:
+        detail = getattr(exc, "stderr", None) or exc
+        raise SchemasUnreadable(f"cannot read the schemas of {verifyctl}: {detail}") from exc
+
+
+def schemas_of_directory(directory: Path) -> dict[str, Any]:
+    return {
+        p.relative_to(directory).with_suffix("").as_posix(): json.loads(p.read_text())
+        for p in directory.rglob("*.json")
+    }
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=(__doc__ or "").split("\n\n")[0])
     parser.add_argument("--work", type=Path, required=True, help="an empty or missing scratch dir")
     parser.add_argument("--verifyctl", default="verifyctl", help="the verifyctl executable")
-    parser.add_argument("--schemas", type=Path, help="the repository's schemas/ directory")
+    parser.add_argument(
+        "--schemas",
+        type=Path,
+        help="a schemas/ directory to validate with, instead of `verifyctl schema`",
+    )
     parser.add_argument(
         "--no-schema-check",
         action="store_true",
@@ -685,11 +719,8 @@ def main() -> int:
     )
     parser.add_argument("--monorepo", type=Path, default=HERE.parent / "monorepo")
     ns = parser.parse_args()
-    schemas = ns.schemas.resolve() if ns.schemas else None
+    schemas: dict[str, Any] | None = None
     if not ns.no_schema_check:
-        if schemas is None:
-            print("--schemas is required (or pass --no-schema-check)", file=sys.stderr)
-            return 2
         try:
             import jsonschema  # noqa: F401
             import referencing  # noqa: F401
@@ -700,12 +731,21 @@ def main() -> int:
                 file=sys.stderr,
             )
             return 2
+        try:
+            schemas = (
+                schemas_of_directory(ns.schemas.resolve())
+                if ns.schemas
+                else schemas_of_installed(ns.verifyctl)
+            )
+        except SchemasUnreadable as exc:
+            print(exc, file=sys.stderr)
+            return 2
     work: Path = ns.work.resolve()
     if work.exists() and any(work.iterdir()):
         print(f"{work} is not empty", file=sys.stderr)
         return 2
     work.mkdir(parents=True, exist_ok=True)
-    c = Caller(work, ns.verifyctl, None if ns.no_schema_check else schemas)
+    c = Caller(work, ns.verifyctl, schemas)
     c.out_dir.mkdir()
     c.home.mkdir()
     signal.signal(signal.SIGTERM, _raise_interrupt)  # stop what was started, then report

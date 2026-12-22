@@ -161,6 +161,14 @@ def test_a_record_written_before_changed_files_is_still_a_record() -> None:
         {"changed_files_truncated": None},
         {"changed_files_altered": -1},
         {"changed_files_altered": "1"},
+        {"changed_count": 3, "changed_files": ["a"]},  # not truncated yet short of the count
+        {"changed_count": 1, "changed_files": ["a"], "changed_files_truncated": True},
+        {"changed_files_altered": 2},  # more altered than listed
+        {"changed_files": ["a\tb"]},
+        {"changed_files": ["a\nb"]},
+        {"changed_files": ["a\rb"]},
+        {"changed_files": ["a\x1b[31mb"]},
+        {"changed_files": ["a\udcffb"]},  # a lone surrogate
     ],
 )
 def test_changed_files_fields_are_checked(over: dict[str, Any]) -> None:
@@ -177,3 +185,26 @@ def test_the_changed_files_fields_are_accepted_in_a_clean_record() -> None:
     )
     assert records.parse_record(json.dumps(document).encode()) is not None
     schema_util.assert_valid("cli/run", document)
+
+
+def test_a_replacement_character_is_a_valid_listed_path() -> None:
+    document = result(changed_files=["a\ufffdb"])
+    assert records.parse_record(json.dumps(document).encode()) is not None
+
+
+@pytest.mark.parametrize("kept", ["changed_files_truncated", "changed_files_altered"])
+def test_a_partial_set_of_the_changed_files_fields_is_not_a_record(kept: str) -> None:
+    """All three or none: the other two without ``changed_files`` are rejected."""
+    document = result()
+    for key in ("changed_files", "changed_files_truncated", "changed_files_altered"):
+        if key != kept:
+            del document[key]
+    assert kept in document
+    assert records.parse_record(json.dumps(document).encode()) is None
+
+
+def test_the_result_helper_caps_the_listed_files_at_200() -> None:
+    document = result(changed_count=300)
+    assert len(document["changed_files"]) == 200
+    assert document["changed_files_truncated"] is True
+    assert records.parse_record(json.dumps(document).encode()) is not None

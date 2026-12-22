@@ -290,7 +290,7 @@
       }
     },
     "changed_files": {
-      "description": "Paths of the changed files (interface.md, Changed files in the result): relative, in the byte order of the changed-file list, at most 200 paths and 16384 bytes of path text, each cut at 512 bytes; each invalid byte, control, invisible or bidirectional character is one U+FFFD. null exactly when changed_count is null. Absent only in records written before it existed.",
+      "description": "Paths of the changed files (interface.md, Changed files in the result): relative, in the byte order of the changed-file list, at most 200 paths and 16384 bytes of path text, each cut at 512 bytes of shown text (the byte limits are enforced by the tool and the record model; maxLength counts characters and is a looser bound); each invalid byte, control, invisible or bidirectional character is one U+FFFD. null exactly when changed_count is null. Absent only in records written before it existed.",
       "anyOf": [
         {
           "type": "array",

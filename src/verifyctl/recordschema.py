@@ -8,6 +8,8 @@ from typing import Annotated, Any, Literal
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, model_validator
 
+from .logs import PATH_UNSAFE
+
 RUN_ID_PATTERN = r"[0-9]{8}T[0-9]{6}Z-[a-z2-7]{6}"
 _TIME = r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?(Z|[+-]00:00)$"
 _REPO_ID = r"^[a-z0-9.-]+(:[0-9]+)?(/[A-Za-z0-9._-]+)+$"
@@ -71,9 +73,15 @@ _FAIL = ("step_failed", "interrupted", "incomplete")
 _NOTHING = ("no_declaration", "not_enabled")
 
 
-def _check_listed(files: list[str], count: int | None) -> None:
+def _check_listed(files: list[str], count: int | None, truncated: bool, altered: int) -> None:
     if count is not None and len(files) > count:
         raise ValueError("changed_files lists more than changed_count")
+    if count is not None and truncated != (len(files) < count):
+        raise ValueError("changed_files_truncated does not match the listed and counted files")
+    if altered > len(files):
+        raise ValueError("changed_files_altered is more than the listed files")
+    if any(PATH_UNSAFE.search(name) for name in files):
+        raise ValueError("a changed file holds a control or invisible character")
     if any(len(name.encode("utf-8", errors="strict")) > 512 for name in files):
         raise ValueError("a changed file is over 512 bytes")
     if sum(len(name.encode("utf-8")) for name in files) > 16384:
@@ -139,13 +147,21 @@ class RunResult(_Model):
                 raise ValueError("nothing is declared")
         elif self.dirty is None or self.changed_count is None or self.scope is None:
             raise ValueError("dirty, changed_count and scope are required")
+        fields = {"changed_files", "changed_files_truncated", "changed_files_altered"}
+        if self.model_fields_set & fields and not fields <= self.model_fields_set:
+            raise ValueError("the changed_files fields come all three or none")
         if "changed_files" in self.model_fields_set:
             if (self.changed_files is None) != (self.changed_count is None):
                 raise ValueError("changed_files is null exactly when changed_count is")
             if self.changed_files_truncated is None or self.changed_files_altered is None:
                 raise ValueError("changed_files needs changed_files_truncated and _altered")
             if self.changed_files is not None:
-                _check_listed(self.changed_files, self.changed_count)
+                _check_listed(
+                    self.changed_files,
+                    self.changed_count,
+                    self.changed_files_truncated,
+                    self.changed_files_altered,
+                )
         if self.reason in ("no_changes", "no_steps") and self.steps:
             raise ValueError("no step can have run")
         return self

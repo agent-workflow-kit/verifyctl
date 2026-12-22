@@ -1489,10 +1489,15 @@ its own, not the cleaning of step logs (which removes whole escape sequences): t
 as UTF-8 and every unit is kept as it is **except** that each byte of invalid UTF-8, each C0 or
 C1 control character, DEL (so a newline, a tab or an escape character), and each bidirectional
 or invisible character (as in [Step logs](#step-logs), step 2) becomes one `U+FFFD`, one for one,
-so the rest of what looked like a sequence stays visible as plain text. A path longer than 512
-bytes is cut at a character boundary at 512 bytes. A path that was changed in either way counts
+so the rest of what looked like a sequence stays visible as plain text. A path whose shown text
+is over 512 bytes is cut at a character boundary at 512 bytes; the 16384 bytes in all also
+count shown text (an invalid byte or control becomes the 3 bytes of `U+FFFD`). A path that was changed in either way counts
 in `changed_files_altered`; two altered paths can look equal. Exact bytes are available only to
 a step, through `VERIFYCTL_CHANGED_FILES`.
+
+The schemas describe what this version prints, in which the three fields are required; a record
+written by an older version, read back, lacks them. The byte limits (512 per path, 16384 in
+all) are enforced by the tool and the record model; JSON Schema cannot express them.
 
 **Reading it back.** A run that started no step writes no record, so there is then no list to
 read back; a caller that needs `changed_files` after it lost stdout reads it with

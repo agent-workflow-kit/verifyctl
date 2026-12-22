@@ -9,14 +9,13 @@ the names in the directory), because ``git status`` is told to ignore submodules
 from __future__ import annotations
 
 import os
-import re
 import stat
 from collections.abc import Iterable
 from dataclasses import dataclass
 
 from .errors import ErrorCode, VerifyctlError
 from .hardgit import RepoGit
-from .logs import UNSAFE
+from .logs import PATH_UNSAFE
 from .tree import WorkTree
 
 BASE_FILE_LIMIT = 256 * 1024
@@ -28,7 +27,7 @@ MAX_SHOWN_PATH_BYTES = 512
 
 # What a path shows as U+FFFD: what step logs clean (which includes the lone surrogates that
 # ``surrogateescape`` makes of invalid bytes), and also tab, newline and carriage return.
-_PATH_UNSAFE = re.compile("[\t\n\r]|" + UNSAFE.pattern)
+_PATH_UNSAFE = PATH_UNSAFE
 
 Entries = dict[bytes, tuple[bytes, bytes]]  # path -> (mode, object name)
 

@@ -507,10 +507,29 @@ def test_a_clean_full_pass_is_found_by_last(tmp_path: Path) -> None:
     commit_all(repo, "later")
     assert verifyctl(repo, "last", "--tier", "full")["run_id"] == done["run_id"]
     git(repo, "switch", "-q", "-c", "other", base)
+    # `base` has no declaration, so none is in force there and nothing can be found.
+    assert not (repo / ".verifyctl.yaml").exists()
     (repo / "other").write_text("x\n")
     commit_all(repo, "other")
     assert verifyctl(repo, "last", "--tier", "full", code=10)["error"]["code"] == "not_found"
+    assert verifyctl(repo, "last", "--tier", "full", "--any-branch", code=10)["error"]["code"] == (
+        "not_found"
+    )
+    # The same declaration (same digest) committed on this branch: the pass counts as found by
+    # --any-branch, but it is still not an ancestor, so without it nothing is found.
+    declare(
+        repo,
+        "version: 1\nlite:\n  - {run: ['true']}\nfull:\n  - {run: [sh, -c, 'echo built']}\n",
+    )
+    assert verifyctl(repo, "last", "--tier", "full", code=10)["error"]["code"] == "not_found"
     assert verifyctl(repo, "last", "--tier", "full", "--any-branch")["run_id"] == done["run_id"]
+    # A different declaration on this branch does not match the pass, even with --any-branch.
+    declare(
+        repo, "version: 1\nlite:\n  - {run: ['true']}\nfull:\n  - {run: [sh, -c, 'echo changed']}\n"
+    )
+    assert verifyctl(repo, "last", "--tier", "full", "--any-branch", code=10)["error"]["code"] == (
+        "not_found"
+    )
 
 
 # --- masking of a real secret ---

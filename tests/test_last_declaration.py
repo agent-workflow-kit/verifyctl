@@ -84,6 +84,7 @@ def test_nothing_declared_has_a_null_digest(
         "differs_from_base": None,
         "digest": None,
         "read_from": None,
+        "wrapped": False,
     }
 
 

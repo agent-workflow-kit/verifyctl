@@ -152,6 +152,11 @@ def _last(args: argparse.Namespace) -> Result:
                 if "read_from" in record["declaration"]
                 else {}
             ),
+            **(
+                {"wrapped": record["declaration"]["wrapped"]}
+                if "wrapped" in record["declaration"]
+                else {}
+            ),
         },
         "declaration_checked": current is not None,
     }

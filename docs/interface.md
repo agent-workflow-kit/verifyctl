@@ -51,9 +51,6 @@ caller's full environment and permissions. `verifyctl` is not a sandbox.
 
 ### Tainted trees and the step wrapper
 
-> **Planned, not yet implemented (issue #58).** Specified ahead of the code, as the
-> first interface was; the implementing pull request removes this note.
-
 **Tainted.** A working tree is **tainted** when anything that can write to it may have been
 influenced by text the user did not write and review: a session or process that read third-party
 or downloaded content (web pages, vendored or generated files, issue and pull request text,
@@ -82,7 +79,9 @@ What follows from it:
    [user-config declaration](#user-config-declaration), or [`declaration_policy:
    base_only`](#declaration-policy) with a `--base` the tainted session could not write. The
    policy is keyed by the repo id derived from the tree's `.git/config`, which a tainted
-   session can rewrite (see [Declaration policy](#declaration-policy), limits).
+   session can rewrite (see [Declaration policy](#declaration-policy), limits). The step wrapper
+   is keyed the same way: check `repo` and `declaration.wrapped` in the result, or give every
+   enabled repository a wrapper.
 5. Treat everything `verifyctl` prints from such a run as untrusted text; use the
    [failure summary](#failure-summary) to show it to a model.
 
@@ -147,8 +146,15 @@ How the wrapper composes with the rest of [Step execution](#step-execution):
   stopped, so is everything in it.
 - **Digest.** The wrapper is part of the [declaration digest](#declaration-digest) when set,
   and only then.
-- **Result.** `declaration.wrapped` says whether the wrapper was applied. `steps[].argv` stays
-  the declared argv without the wrapper.
+- **Result.** `declaration.wrapped` is true when a wrapper is configured for the repository and a
+  declaration ran, even if selection yields zero steps (then no step was wrapped); false when
+  none is configured or no declaration was found. `steps[].argv` stays the declared argv without
+  the wrapper.
+- **Keyed by the repo id.** The wrapper is looked up by the repo id, which is derived from the
+  tree's `.git/config` and which a tainted session can rewrite (for example with `git remote
+  set-url`), as for `declaration_policy`: a run then uses the configuration of another
+  repository, possibly one with no wrapper. A caller must check `repo` and `declaration.wrapped`
+  in the result, or give every enabled repository a wrapper.
 
 ## Repo identity
 
@@ -1423,7 +1429,7 @@ hold text chosen by a repository.
             "uncovered_repo_wide": false},
   "packages": ["core", "api"],
   "missing": [],
-  "declaration": {"source": "committed", "differs_from_base": false,
+  "declaration": {"source": "committed", "differs_from_base": false, "read_from": "working_tree", "wrapped": false,
                   "digest": "sha256:9f2c...64 hex digits"},
   "started": "2026-12-21T14:00:00Z",
   "finished": "2026-12-21T14:00:09Z",
@@ -1455,8 +1461,9 @@ pass ([Why a step did not pass](#why-a-step-did-not-pass)). A record written by 
 version has no `cause`.
 
 `declaration` also has `read_from` (`working_tree` or `base` for a committed declaration, null
-otherwise; [Declaration policy](#declaration-policy)) and, planned (#58), `wrapped` (true when a
-[step wrapper](#step-wrapper) was applied to the steps, false when none was). A version that has
+otherwise; [Declaration policy](#declaration-policy)) and `wrapped` (true when a
+[step wrapper](#step-wrapper) is configured for the repository and a declaration ran, even if no
+step was selected; false when none is configured or no declaration was found). A version that has
 them always prints them; they are absent only in records written by an older version.
 
 ### Changed files in the result
@@ -1647,7 +1654,7 @@ repos:
   github.com/example/shop:
     enabled: true              # the committed .verifyctl.yaml may run
     declaration_policy: base_only             # read it at the --base commit
-    step_wrapper: [/usr/local/bin/confine, --no-network, --]   # prefix of every step (#58)
+    step_wrapper: [/usr/local/bin/confine, --no-network, --]   # prefix of every step
   local/notes:
     clone: ~/src/notes         # required for local/ ids, only allowed there
     declaration:
@@ -1674,8 +1681,7 @@ Config is read strictly, and every refusal is `invalid_config`:
   `~/`. `git_bin` is null or absolute. `log_max_bytes` is an integer from 1024 to
   1000000000000. An entry of `mask_env` or `drop_env` is not empty and has no `=` or NUL. `max_attempts` is an
   integer from 1 to 20. `step_wrapper` is a list of 1 to 64 strings without NUL or surrogate, the
-  first absolute. A
-  `clone`, `git_bin`, `mask_env` or `drop_env` value that cannot be encoded as UTF-8 (it holds a
+  first absolute. A `clone`, `git_bin`, `mask_env` or `drop_env` value that cannot be encoded as UTF-8 (it holds a
   lone surrogate) is refused.
 - **Merge:** each file is validated on its own, also where a later one overrides it. That a
   `local/` id has a `clone` is checked after the merge.

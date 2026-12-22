@@ -363,7 +363,7 @@ influenced by text you did not write and review: a model-driven worker that read
 downloaded content, another person's branch, unreviewed generated files. `verifyctl` cannot tell
 and trusts you to say. Do not run it on a tainted tree unless every step runs inside a step
 wrapper you trust to confine it (`step_wrapper` in your user config, never in the repository);
-see [`docs/interface.md`](docs/interface.md#tainted-trees-and-the-step-wrapper) (planned, #58).
+see [`docs/interface.md`](docs/interface.md#tainted-trees-and-the-step-wrapper).
 The worker session itself must not be able to write your config, the state directory or the
 wrapper, or it chooses what runs. Also keep the declaration out of the tree's reach (a user-config declaration, or
 `declaration_policy: base_only`).

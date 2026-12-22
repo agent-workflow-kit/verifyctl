@@ -173,6 +173,7 @@ def test_nothing_declared(
         "differs_from_base": None,
         "digest": None,
         "read_from": None,
+        "wrapped": False,
     }
     assert not (state_root() / "runs").exists()
 

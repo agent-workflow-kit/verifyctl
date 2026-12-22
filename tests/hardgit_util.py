@@ -17,13 +17,21 @@ class RecordingGateway(SubprocessGateway):
     def __init__(self) -> None:
         self.argvs: list[list[str]] = []
         self.envs: list[dict[str, str]] = []
+        self.new_sessions: list[bool] = []
 
     def run(
-        self, argv: Sequence[str], *, env: Mapping[str, str], timeout: float, cwd: str | None = None
+        self,
+        argv: Sequence[str],
+        *,
+        env: Mapping[str, str],
+        timeout: float,
+        cwd: str | None = None,
+        new_session: bool = False,
     ) -> Completed:
         self.argvs.append(list(argv))
         self.envs.append(dict(env))
-        return super().run(argv, env=env, timeout=timeout, cwd=cwd)
+        self.new_sessions.append(new_session)
+        return super().run(argv, env=env, timeout=timeout, cwd=cwd, new_session=new_session)
 
 
 def hard_git(gateway: SubprocessGateway | None = None, **kwargs) -> HardGit:

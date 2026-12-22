@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import os
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -20,25 +21,51 @@ from verifyctl.hardgit import HardGit
 DECLARATION = "version: 1\nlite:\n  - run: [/bin/true]\n"
 
 
-def symlink_chain(base: Path, length: int = 3000) -> Path:
-    """``l0 -> l1 -> ... -> real``: far more links than the kernel follows, which Python's
-    ``realpath`` follows by recursion."""
+def symlink_chain(base: Path, target: Path | None = None, length: int = 3000) -> Path:
+    """``l0 -> l1 -> ... -> target`` (default ``base/real``): far more links than the kernel
+    follows (40), which Python's ``realpath`` follows by recursion (3.12) or past which it
+    still answers (3.13). The target exists, so that only the chain makes a path unresolvable."""
     base.mkdir()
-    (base / "real").mkdir()
+    final = target if target is not None else base / "real"
+    final.mkdir(exist_ok=True)
     for i in range(length):
-        (base / f"l{i}").symlink_to(f"l{i + 1}" if i < length - 1 else "real")
+        (base / f"l{i}").symlink_to(f"l{i + 1}" if i < length - 1 else final)
     return base / "l0"
+
+
+def symlink_loop(base: Path) -> Path:
+    base.mkdir()
+    (base / "l0").symlink_to("l0")
+    return base / "l0"
+
+
+def separate_git_dir(tmp_path: Path) -> tuple[Path, Path]:
+    """A tree whose ``.git`` file points at ``<tmp>/git-parent/gitdir``, a valid git dir whose
+    ``core.worktree`` names the tree: ``(tree, git dir)``."""
+    tree_root = make_repo(tmp_path / "tree-src")
+    git_dir = tmp_path / "git-parent" / "gitdir"
+    git_dir.parent.mkdir()
+    git(tree_root, "init", "-q", "--separate-git-dir", str(git_dir), str(tree_root))
+    git(tree_root, "config", "core.worktree", str(tree_root))
+    return tree_root, git_dir
 
 
 # --- symlink chains: an error of ours, not a RecursionError ---
 
 
-def test_a_git_pointer_through_a_symlink_chain_is_not_a_work_tree(tmp_path: Path) -> None:
-
-    chain = symlink_chain(tmp_path / "chain")
-    tree_root = tmp_path / "tree"
-    tree_root.mkdir()
-    (tree_root / ".git").write_text(f"gitdir: {chain}/../gitdir\n")
+@pytest.mark.parametrize("kind", ["chain", "loop"])
+def test_a_git_pointer_through_a_symlink_chain_is_not_a_work_tree(
+    tmp_path: Path, kind: str
+) -> None:
+    """The path would name a valid git dir once the links were followed (or collapsed as text
+    past a loop): only the refusal to follow them makes it not a work tree."""
+    tree_root, git_dir = separate_git_dir(tmp_path)
+    # ``<links>/../gitdir`` is ``git-parent/gitdir`` when the links lead to ``git-parent/real``
+    base = git_dir.parent
+    links = symlink_chain(base / "chain", base / "real") if kind == "chain" else None
+    links = links or symlink_loop(base / "loop")
+    (tree_root / ".git").unlink()
+    (tree_root / ".git").write_text(f"gitdir: {links}/../gitdir\n")
     with pytest.raises(VerifyctlError) as caught:
         tree.locate(str(tree_root), hard_git())
     assert caught.value.code is ErrorCode.NOT_A_WORK_TREE
@@ -47,13 +74,106 @@ def test_a_git_pointer_through_a_symlink_chain_is_not_a_work_tree(tmp_path: Path
 def test_a_declared_path_through_a_symlink_chain_only_warns(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    """The chain ends in a directory of the tree that holds the file, so that following it
+    would find the path: it is reported missing because the chain cannot be followed."""
     repo = project(tmp_path, monkeypatch, DECLARATION)
-    (repo / "lnk").symlink_to(symlink_chain(tmp_path / "chain"))
+    (repo / "target").mkdir()
+    (repo / "target" / "x").write_text("x")
+    (repo / "lnk").symlink_to(symlink_chain(tmp_path / "chain", repo / "target"))
     (repo / ".verifyctl.yaml").write_text(
-        "version: 1\npackages:\n  a: {paths: [lnk/x], lite: [], full: []}\n"
+        "version: 1\npackages:\n  a: {paths: [lnk/x, target/x], lite: [], full: []}\n"
     )
     document, _ = verify_validate(capsys)
-    assert [w["code"] for w in document["warnings"]] == ["path_missing"]
+    messages = [w["message"] for w in document["warnings"] if w["code"] == "path_missing"]
+    assert len(messages) == 1 and "lnk/x" in messages[0] and "target/x" not in messages[0]
+
+
+def _chain_case_core_worktree(tmp_path: Path, chain: Path) -> Callable[[], object]:
+    tree_root, git_dir = separate_git_dir(tmp_path)
+    git(tree_root, "config", "--file", str(git_dir / "config"), "core.worktree", f"{chain}/../x")
+    return lambda: tree.locate(str(tree_root), hard_git())
+
+
+def _linked(tmp_path: Path) -> tuple[Path, Path]:
+    repo = project_repo(tmp_path)
+    linked = tmp_path / "linked"
+    git(repo, "worktree", "add", "-q", str(linked))
+    return repo, linked
+
+
+def _chain_case_commondir(tmp_path: Path, chain: Path) -> Callable[[], object]:
+    repo, linked = _linked(tmp_path)
+    (repo / ".git" / "worktrees" / "linked" / "commondir").write_text(f"{chain}/../x\n")
+    return lambda: tree.locate(str(linked), hard_git())
+
+
+def _chain_case_linked_gitdir(tmp_path: Path, chain: Path) -> Callable[[], object]:
+    repo, linked = _linked(tmp_path)
+    (repo / ".git" / "worktrees" / "linked" / "gitdir").write_text(f"{chain}/../x/.git\n")
+    return lambda: tree.locate(str(linked), hard_git())
+
+
+def _chain_case_clone(tmp_path: Path, chain: Path) -> Callable[[], object]:
+    return lambda: tree.clone_common_dir(str(chain), hard_git())
+
+
+def _origin_id(path: Path) -> Callable[[], object]:
+    git_ = hard_git()
+    found = tree.locate(str(path), git_)
+    return lambda: tree.origin_id(found, git_)
+
+
+def _chain_case_linked_roots(tmp_path: Path, chain: Path) -> Callable[[], object]:
+    repo = project_repo(tmp_path)
+    git(repo, "remote", "add", "origin", "https://example.com/o/r.git")
+    entry = repo / ".git" / "worktrees" / "gone"
+    entry.mkdir(parents=True)
+    (entry / "gitdir").write_text(f"{chain}/../x/.git\n")
+    return _origin_id(repo)
+
+
+def _chain_case_main_checkout(tmp_path: Path, chain: Path) -> Callable[[], object]:
+    tree_root, git_dir = separate_git_dir(tmp_path)
+    commit_all(tree_root)
+    git(tree_root, "remote", "add", "origin", "https://example.com/o/r.git")
+    linked = tmp_path / "linked"
+    git(tree_root, "worktree", "add", "-q", str(linked))
+    git(tree_root, "config", "--file", str(git_dir / "config"), "core.worktree", f"{chain}/../x")
+    return _origin_id(linked)
+
+
+def _chain_case_include_file(tmp_path: Path, chain: Path) -> Callable[[], object]:
+    # git itself stops at an include path like this, so only a direct call reaches the check
+    return lambda: tree._branch_controlled(f"{chain}/../file", str(tmp_path), [str(tmp_path)])
+
+
+CHAIN_CASES = {
+    "core.worktree": _chain_case_core_worktree,
+    "commondir": _chain_case_commondir,
+    "linked gitdir": _chain_case_linked_gitdir,
+    "clone": _chain_case_clone,
+    "linked worktree roots": _chain_case_linked_roots,
+    "main checkout": _chain_case_main_checkout,
+    "include file": _chain_case_include_file,
+}
+
+
+@pytest.mark.parametrize("case", sorted(CHAIN_CASES))
+@pytest.mark.parametrize("kind", ["chain", "loop"])
+def test_every_path_from_a_repository_file_survives_a_symlink_chain_or_loop(
+    tmp_path: Path, case: str, kind: str
+) -> None:
+    """A clean answer (or error of ours), never a RecursionError, for each place that resolves
+    a path a repository file names."""
+    base = tmp_path / "links"
+    links = symlink_chain(base) if kind == "chain" else symlink_loop(base)
+    act = CHAIN_CASES[case](tmp_path / "case", links)
+    try:
+        result = act()
+    except VerifyctlError as error:
+        assert error.code in (ErrorCode.NOT_A_WORK_TREE, ErrorCode.INTERNAL)
+        return
+    assert result in (None, True, "example.com/o/r")
 
 
 def verify_validate(capsys: pytest.CaptureFixture[str]) -> tuple[dict, str]:
@@ -82,6 +202,32 @@ def test_an_unreadable_git_config_is_internal_in_every_command(
     assert document["error"]["code"] == "internal"
     git(repo, "status", "--short")  # restored
     assert ID not in str(document)
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads any file")
+@pytest.mark.parametrize(
+    ("argv", "entry"),
+    [
+        (argv, entry)
+        for argv in (["run", "--tier", "lite"], ["last", "--tier", "lite"])
+        for entry in ("HEAD", "refs", "objects", "objects/pack", "index")
+        # ``last`` reads neither the index nor the pack directory
+        if not (argv[0] == "last" and entry in ("index", "objects/pack"))
+    ],
+)
+def test_an_unreadable_git_entry_is_internal_for_run_and_last(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys, argv: list[str], entry: str
+) -> None:
+    repo = project(tmp_path, monkeypatch, DECLARATION)
+    path = repo / ".git" / entry
+    mode = path.stat().st_mode & 0o777
+    path.chmod(0)
+    try:
+        document, _ = verify(capsys, *argv, code=1)
+    finally:
+        path.chmod(mode)
+    assert document["error"]["code"] == "internal"
+    git(repo, "status", "--short")  # restored
 
 
 # --- opt-in, end to end ---
@@ -127,7 +273,7 @@ def test_a_repository_that_is_not_enabled_runs_nothing_in_any_command(
 def test_a_file_that_cannot_be_read_is_not_touched_when_not_enabled(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """run and show-declaration only look at the name of the committed file."""
+    """run, show-declaration, last and prune only look at the name of the committed file."""
     repo = project(tmp_path, monkeypatch, DECLARATION, enabled=False)
     (repo / ".verifyctl.yaml").unlink()
     os.mkfifo(repo / ".verifyctl.yaml")  # reading it would block
@@ -137,6 +283,9 @@ def test_a_file_that_cannot_be_read_is_not_touched_when_not_enabled(
     capsys.readouterr()
     assert cli.main(["--json", "show-declaration"]) == 10
     assert '"reason":"not_enabled"' in capsys.readouterr().out
+    assert cli.main(["--json", "last", "--tier", "lite"]) == 10  # nothing is known of the tree
+    capsys.readouterr()
+    assert cli.main(["--json", "prune"]) == 0
 
 
 # --- files git reads that a repository can make block ---
@@ -152,34 +301,114 @@ def test_an_excludes_file_named_by_the_repository_config_is_not_read(tmp_path: P
 
 
 def test_the_default_excludes_file_still_applies(tmp_path: Path) -> None:
-
+    """The repository points ``core.excludesFile`` elsewhere; the user's own ignore file, which
+    git reads when the setting is absent, still hides the file."""
     repo = project_repo(tmp_path)
+    git(repo, "config", "core.excludesFile", "/dev/null")
     ignore = Path(os.environ["HOME"]) / ".config" / "git" / "ignore"
     ignore.parent.mkdir(parents=True, exist_ok=True)
     ignore.write_text("*.secret\n")
     (repo / "x.secret").write_text("x")
+    (repo / "y.visible").write_text("y")
     _, at = open_tree(repo, hard_git(timeout=5))
-    assert b"x.secret" not in at.status()
+    listing = at.status()
+    assert b"x.secret" not in listing and b"y.visible" in listing
 
 
-@pytest.mark.parametrize("kind", ["fifo", "symlink to a device"])
-def test_a_local_exclude_file_that_is_not_a_plain_file_is_refused(
-    tmp_path: Path, kind: str
+def _replace_with_fifo(path: Path) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.unlink(missing_ok=True)
+    os.mkfifo(path)
+
+
+GIT_READ_FILES = [
+    (".git/HEAD", "HEAD"),
+    (".git/index", "index"),
+    (".git/packed-refs", "packed-refs"),
+    (".git/config", "config"),
+    (".git/config.worktree", "config.worktree"),
+    (".git/info/attributes", "info/attributes"),
+    (".git/info/sparse-checkout", "info/sparse-checkout"),
+    (".git/info/exclude", "info/exclude"),
+    (".git/objects/info/alternates", "objects/info/alternates"),
+    (".gitignore", ".gitignore in the working tree"),
+    (".gitattributes", ".gitattributes in the working tree"),
+]
+
+
+@pytest.mark.parametrize(("relative", "name"), GIT_READ_FILES)
+def test_a_file_git_reads_that_is_a_fifo_is_refused_by_name(
+    tmp_path: Path, relative: str, name: str
 ) -> None:
-
     repo = project_repo(tmp_path)
-    exclude = repo / ".git" / "info" / "exclude"
-    exclude.parent.mkdir(exist_ok=True)
-    exclude.unlink(missing_ok=True)
-    if kind == "fifo":
-        os.mkfifo(exclude)
-    else:
-        exclude.symlink_to("/dev/zero")
     _, at = open_tree(repo, hard_git(timeout=5))
+    _replace_with_fifo(repo / relative)
     with pytest.raises(VerifyctlError) as caught:
         at.status()
     assert caught.value.code is ErrorCode.INTERNAL
-    assert "info/exclude" in caught.value.message
+    assert caught.value.message == f"{name} is not a regular file"
+
+
+def test_a_linked_worktree_and_its_own_files_are_checked_in_its_git_dir(tmp_path: Path) -> None:
+    repo = project_repo(tmp_path)
+    linked = tmp_path / "linked"
+    git(repo, "worktree", "add", "-q", str(linked))
+    _, at = open_tree(linked, hard_git(timeout=5))
+    (linked / "new").write_text("x")
+    assert b"new" in at.status()  # ordinary files pass
+    own = repo / ".git" / "worktrees" / "linked"
+    _replace_with_fifo(own / "index")
+    with pytest.raises(VerifyctlError) as caught:
+        at.status()
+    assert caught.value.message == "index is not a regular file"
+
+
+@pytest.mark.parametrize("relative", [".git/info/exclude", ".gitignore", ".git/info/attributes"])
+def test_a_file_that_is_a_link_to_dev_null_is_an_empty_file(tmp_path: Path, relative: str) -> None:
+    repo = project_repo(tmp_path)
+    path = repo / relative
+    path.unlink(missing_ok=True)
+    path.symlink_to("/dev/null")
+    (repo / "new").write_text("x")
+    _, at = open_tree(repo, hard_git(timeout=5))
+    assert b"new" in at.status()
+
+
+def test_a_link_to_dev_null_is_refused_where_git_has_no_empty_file(tmp_path: Path) -> None:
+    repo = project_repo(tmp_path)
+    (repo / ".git" / "packed-refs").symlink_to("/dev/null")
+    _, at = open_tree(repo, hard_git(timeout=5))
+    with pytest.raises(VerifyctlError) as caught:
+        at.status()
+    assert caught.value.message == "packed-refs is not a regular file"
+
+
+def test_a_config_include_that_blocks_ends_a_quick_call_soon(tmp_path: Path) -> None:
+    """Only ``status`` and ``ls-files`` have the long limit; the pre-check cannot see an
+    include, so the rest must not wait as long."""
+    repo = project_repo(tmp_path)
+    os.mkfifo(tmp_path / "fifo")
+    git(repo, "config", "include.path", str(tmp_path / "fifo"))
+    _, at = open_tree(repo, hard_git(timeout=5, quick_timeout=1))
+    with pytest.raises(VerifyctlError) as caught:
+        at.status()
+    assert caught.value.code is ErrorCode.INTERNAL
+    assert caught.value.message == "git config did not finish in 1 s"
+
+
+def test_git_never_gets_more_quick_time_than_the_whole_limit() -> None:
+    assert hard_git(timeout=2, quick_timeout=60)._quick_timeout == 2
+
+
+def test_every_git_call_runs_in_a_session_of_its_own(tmp_path: Path) -> None:
+    """No controlling terminal, so that a path such as ``/dev/tty`` cannot be read."""
+    repo = project_repo(tmp_path)
+    gateway = RecordingGateway()
+    found, at = open_tree(repo, hard_git(gateway))
+    at.status()
+    at.head()
+    at.ls_files()
+    assert len(gateway.new_sessions) >= 4 and all(gateway.new_sessions)
 
 
 def project_repo(tmp_path: Path) -> Path:

@@ -23,7 +23,11 @@ from .errors import ErrorCode, VerifyctlError
 from .gateway import Completed, Gateway
 
 MIN_GIT_VERSION = (2, 34)
-GIT_TIMEOUT = 300.0  # seconds, each call
+GIT_TIMEOUT = 300.0  # seconds, each ``status`` and ``ls-files`` call
+# Every other command reads a few small files; one that blocks (a FIFO that an include names, say)
+# is a failure that should show soon.
+QUICK_GIT_TIMEOUT = 60.0  # seconds
+_LONG_COMMANDS = frozenset({"status", "ls-files"})
 
 _OVERRIDES = (
     "core.fsmonitor=",
@@ -87,7 +91,13 @@ class HardGit:
     """A git binary that was found and is new enough."""
 
     def __init__(
-        self, gateway: Gateway, git_bin: str, home: str, *, timeout: float = GIT_TIMEOUT
+        self,
+        gateway: Gateway,
+        git_bin: str,
+        home: str,
+        *,
+        timeout: float = GIT_TIMEOUT,
+        quick_timeout: float = QUICK_GIT_TIMEOUT,
     ) -> None:
         if not os.path.isabs(git_bin) or not _is_executable(git_bin):
             raise _unavailable(f"git is not an executable file at an absolute path: {git_bin!r}")
@@ -96,6 +106,7 @@ class HardGit:
         self._gateway = gateway
         self._git_bin = git_bin
         self._timeout = timeout
+        self._quick_timeout = min(quick_timeout, timeout)
         self._env = {
             "PATH": os.pathsep.join((os.path.dirname(git_bin), "/usr/bin", "/bin")),
             "HOME": home,
@@ -126,13 +137,14 @@ class HardGit:
         git_bin: str | None = None,
         *,
         timeout: float = GIT_TIMEOUT,
+        quick_timeout: float = QUICK_GIT_TIMEOUT,
     ) -> HardGit:
         """``git_bin`` (the config key), else the first git on the caller's ``PATH``."""
         found = git_bin if git_bin is not None else _find_on_path(environ.get("PATH", ""))
         if found is None:
             raise _unavailable("no git found on an absolute PATH entry")
         home = environ.get("HOME") or os.path.expanduser("~")
-        return cls(gateway, found, home, timeout=timeout)
+        return cls(gateway, found, home, timeout=timeout, quick_timeout=quick_timeout)
 
     def at(self, git_dir: str, work_tree: str, common_dir: str) -> RepoGit:
         """The commands for one working tree. Nothing is discovered by git."""
@@ -156,10 +168,14 @@ class HardGit:
                 env[f"GIT_CONFIG_KEY_{i}"] = key
                 env[f"GIT_CONFIG_VALUE_{i}"] = value
         command = next(a for a in args if not a.startswith("--"))
+        limit = self._timeout if command in _LONG_COMMANDS else self._quick_timeout
         try:
-            return self._gateway.run([*argv, *args], env=env, cwd=cwd, timeout=self._timeout)
+            # A session of its own: git has no controlling terminal to open (``/dev/tty``).
+            return self._gateway.run(
+                [*argv, *args], env=env, cwd=cwd, timeout=limit, new_session=True
+            )
         except TimeoutError:  # an OSError: caught first
-            raise _internal(f"git {command} did not finish in {self._timeout:g} s") from None
+            raise _internal(f"git {command} did not finish in {limit:g} s") from None
         except OSError as e:
             if e.errno == errno.E2BIG:  # too many or too long filter names to blank
                 raise _internal(f"git {command}: the repository config is too large") from None
@@ -251,6 +267,45 @@ def _blanking(entries: Sequence[tuple[str, str | None]]) -> list[tuple[str, str]
     return blank
 
 
+# What git opens by name. ``HEAD``, ``index`` and ``config.worktree`` belong to the git dir; the
+# shared files are in the common dir; ``info/*`` is looked up in both. A repository that makes
+# one a FIFO or a device would block git. ``/dev/null`` is what git reads as an empty file.
+_GIT_DIR_FILES = ("HEAD", "index", "config.worktree")
+_SHARED_FILES = ("packed-refs", "config", "objects/info/alternates")
+_INFO_FILES = ("info/attributes", "info/sparse-checkout", "info/exclude")
+_TREE_FILES = (".gitignore", ".gitattributes")
+
+
+def _files_git_reads(git_dir: str, common_dir: str, root: str) -> list[tuple[str, str, bool]]:
+    """``(name for a message, path, whether /dev/null is fine)``."""
+    dirs = list(dict.fromkeys((git_dir, common_dir)))
+    found = [(name, os.path.join(git_dir, name), False) for name in _GIT_DIR_FILES]
+    found += [(n, os.path.join(d, n), False) for d in dirs for n in _SHARED_FILES]
+    found += [(n, os.path.join(d, n), True) for d in dirs for n in _INFO_FILES]
+    found += [(f"{n} in the working tree", os.path.join(root, n), True) for n in _TREE_FILES]
+    return found
+
+
+def _require_plain(file: str, label: str, allow_null: bool) -> None:
+    """``internal`` if ``file`` exists and is not a regular file. ``/dev/null`` itself, which git
+    reads as an empty file, passes where ``allow_null`` says so."""
+    try:
+        status = os.stat(file)
+    except (FileNotFoundError, NotADirectoryError):
+        return
+    except OSError as error:
+        raise _internal(f"{label} cannot be checked: {error.strerror}") from None
+    if stat.S_ISREG(status.st_mode):
+        return
+    if allow_null and stat.S_ISCHR(status.st_mode) and status.st_rdev == _null_device():
+        return
+    raise _internal(f"{label} is not a regular file")
+
+
+def _null_device() -> int:
+    return os.stat(os.devnull).st_rdev
+
+
 class RepoGit:
     """The listed commands for one working tree, run at its root."""
 
@@ -263,6 +318,7 @@ class RepoGit:
         self._location = (f"--git-dir={git_dir}", f"--work-tree={work_tree}")
 
     def _run(self, *args: str, blank: Sequence[tuple[str, str]] = ()) -> Completed:
+        self._check_files()
         return self._git.run([*self._location, *args], cwd=self.root, blank=blank)
 
     def _read(self, *args: str) -> Completed:
@@ -421,20 +477,16 @@ class RepoGit:
     def ls_files(self) -> bytes:
         return self._output("ls-files", "-s", "-z")
 
-    def _check_exclude_file(self) -> None:
-        """``info/exclude`` is read by ``status``: a FIFO or a device there would block it."""
-        file = os.path.join(self._common_dir, "info", "exclude")
-        try:
-            plain = stat.S_ISREG(os.stat(file).st_mode)
-        except FileNotFoundError:
-            return
-        except OSError as error:
-            raise _internal(f"info/exclude cannot be checked: {error.strerror}") from None
-        if not plain:
-            raise _internal("info/exclude is not a regular file")
+    def _check_files(self) -> None:
+        """Files git reads that a repository can make a FIFO or a device, which would block it.
+
+        Checked before every git call: such an entry is ``internal``, naming the file. What
+        lies deeper in the tree (a nested ``.gitignore``) is not looked for.
+        """
+        for name, path, allow_null in _files_git_reads(self._git_dir, self._common_dir, self.root):
+            _require_plain(path, name, allow_null)
 
     def status(self) -> bytes:
-        self._check_exclude_file()
         done = self._read(
             "status",
             "--porcelain=v2",

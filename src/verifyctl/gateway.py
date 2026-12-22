@@ -129,13 +129,20 @@ class Gateway(Protocol):
         ...
 
     def run(
-        self, argv: Sequence[str], *, env: Mapping[str, str], timeout: float, cwd: str | None = None
+        self,
+        argv: Sequence[str],
+        *,
+        env: Mapping[str, str],
+        timeout: float,
+        cwd: str | None = None,
+        new_session: bool = False,
     ) -> Completed:
         """Run to completion. ``TimeoutError`` (child killed) after ``timeout`` seconds.
 
         A child that has exited while something it started still holds a pipe returns its own
         status with the output read by then. That grandchild is not killed: the child is not
         given a process group of its own, so that a caller's group kill still reaches it.
+        ``new_session`` gives it a session of its own, so that it has no controlling terminal.
         """
         ...
 
@@ -420,9 +427,16 @@ class SubprocessGateway:
         return _Child(popen, spec.new_session)
 
     def run(
-        self, argv: Sequence[str], *, env: Mapping[str, str], timeout: float, cwd: str | None = None
+        self,
+        argv: Sequence[str],
+        *,
+        env: Mapping[str, str],
+        timeout: float,
+        cwd: str | None = None,
+        new_session: bool = False,
     ) -> Completed:
-        return self.start(ChildSpec(argv, env=env, cwd=cwd)).communicate(timeout)
+        spec = ChildSpec(argv, env=env, cwd=cwd, new_session=new_session)
+        return self.start(spec).communicate(timeout)
 
 
 @contextmanager

@@ -285,7 +285,8 @@ declaration the run used (`declaration.digest`), and `last` skips passes recorde
 one, so a pass is never reported after the declaration (committed or user-config) was changed or
 removed, or when the repository is no longer enabled. Records from before this check have no
 digest and are never reported in a tree. With `--repo ID` there is no tree to compare:
-`declaration_checked` is false and it is the caller's job to trust or run again.
+`declaration_checked` is false, a warning goes to stderr, and exit 0 is not a pass of the current
+declaration (do not write `last --repo X && skip`); it is the caller's job to trust or run again.
 
 **Reading the exit code.** Only 0 is a pass. Read `reason` as well as the code (`--json`).
 

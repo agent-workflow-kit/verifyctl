@@ -8,6 +8,7 @@ import os
 import shutil
 from datetime import timedelta
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -456,3 +457,37 @@ def test_the_command_with_no_state_makes_none(capsys: pytest.CaptureFixture[str]
     assert cli.main(["prune", "--json"]) == 0
     assert json.loads(capsys.readouterr().out)["kept"] == 0
     assert not (Path(os.environ["XDG_STATE_HOME"]) / "verifyctl").exists()
+
+
+def digest(n: int) -> dict[str, Any]:
+    decl = {"source": "committed", "differs_from_base": False, "digest": f"sha256:{n:064x}"}
+    return {"declaration": decl}
+
+
+def test_only_the_three_newest_declarations_keep_a_pass(root: Path) -> None:
+    gone = [add_run(root, (90 + n) * DAY, **digest(n)) for n in (1, 2)]
+    stays = [add_run(root, (50 + n) * DAY, **digest(n)) for n in (3, 4, 5)]
+    pruned = prune(root)
+    assert sorted(removed(pruned)) == sorted(p.name for p in gone)
+    assert all(p.is_dir() for p in stays)
+    assert pruned.kept == 3
+
+
+def test_a_pass_without_a_digest_follows_ordinary_retention(root: Path) -> None:
+    old: dict[str, Any] = {"declaration": {"source": "committed", "differs_from_base": False}}
+    gone = add_run(root, 90 * DAY, **old)
+    newest = add_run(root, 40 * DAY, **digest(1))
+    pruned = prune(root)
+    assert removed(pruned) == [gone.name]
+    assert newest.is_dir()
+
+
+def test_the_newest_clean_pass_is_kept_even_without_a_digest(root: Path) -> None:
+    old: dict[str, Any] = {"declaration": {"source": "committed", "differs_from_base": False}}
+    newest = add_run(root, 40 * DAY, **old)
+    with_digest = [add_run(root, (60 + n) * DAY, **digest(n)) for n in (1, 2, 3, 4)]
+    older = add_run(root, 100 * DAY, **old)
+    pruned = prune(root)
+    assert newest.is_dir() and not older.exists()
+    assert [p.is_dir() for p in with_digest] == [True, True, True, False]
+    assert pruned.kept == 4

@@ -391,14 +391,7 @@ def _prune_repo(
                     run = _read_record(run_fd, name, key)
                 found.append(run)
 
-        newest: dict[tuple[str, str, str | None], tuple[datetime, str]] = {}
-        for run in found:
-            record, started = run.record, _started(run)
-            if record is not None and started is not None and is_clean_pass(record):
-                # One per declaration: ``last`` in a tree skips passes of another one.
-                group = (record["repo"], record["tier"], recorded_digest(record))
-                newest[group] = max(newest.get(group, (started, run.run_id)), (started, run.run_id))
-        keep = {run_id for _, run_id in newest.values()}
+        keep = _kept_passes(found)
 
         for run in found:
             started = _started(run)
@@ -422,6 +415,33 @@ def _prune_repo(
                 pruned.kept += 1
     finally:
         os.close(repo_fd)
+
+
+# How many declarations keep a clean pass per repo and tier (interface.md, prune).
+KEPT_DECLARATIONS = 3
+
+
+def _kept_passes(found: list[_Run]) -> set[str]:
+    """Run ids ``prune`` never removes for being old: per repo and tier the newest clean pass
+    overall and the newest clean pass of each of the ``KEPT_DECLARATIONS`` declarations (digests)
+    with the newest passes. A record without a digest is no declaration: ``last`` in a tree never
+    reports it, so only the first rule can keep it."""
+    passes: dict[tuple[str, str], list[tuple[datetime, str, str | None]]] = {}
+    for run in found:
+        record, started = run.record, _started(run)
+        if record is not None and started is not None and is_clean_pass(record):
+            group = (record["repo"], record["tier"])
+            passes.setdefault(group, []).append((started, run.run_id, recorded_digest(record)))
+    keep: set[str] = set()
+    for group_passes in passes.values():
+        group_passes.sort(reverse=True)  # newest first, the larger run id breaking a tie
+        keep.add(group_passes[0][1])
+        seen: set[str] = set()
+        for _, run_id, digest in group_passes:
+            if digest is not None and digest not in seen and len(seen) < KEPT_DECLARATIONS:
+                seen.add(digest)
+                keep.add(run_id)
+    return keep
 
 
 def _check_repo_dirs(runs_fd: int, root: str, keys: list[str]) -> None:

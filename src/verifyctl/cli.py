@@ -81,11 +81,18 @@ def _ancestor_of_head(at: RepoGit) -> Callable[[str], bool]:
     return on_branch
 
 
+NOT_CHECKED = (
+    "declaration not checked: --repo without a tree; this is not a pass of the declaration in force"
+)
+
+
 def _last(args: argparse.Namespace) -> Result:
     config = load_config(args.config)
     on_branch: Callable[[str], bool] | None = None
     current: str | None = None
+    warnings: tuple[str, ...] = ()
     if args.repo is not None:
+        warnings = (NOT_CHECKED,)
         repo = args.repo  # no working tree needed, and no ancestry filter
     else:
         git = HardGit.find(SubprocessGateway(), os.environ, config.git_bin)
@@ -99,8 +106,8 @@ def _last(args: argparse.Namespace) -> Result:
         if loaded.declaration is None:
             raise VerifyctlError(
                 ErrorCode.NOT_FOUND,
-                f"no clean pass of tier {args.tier} for {repo}: nothing is declared"
-                f" ({loaded.reason.value if loaded.reason else 'none'})",
+                f"no clean pass of tier {args.tier} for {repo}: not declared"
+                f" ({run.UNDECLARED_REASON[loaded.reason] if loaded.reason else 'none'})",
             )
         current = declaration.digest(loaded, config, repo)
         if not args.any_branch:
@@ -123,7 +130,7 @@ def _last(args: argparse.Namespace) -> Result:
         "declaration_checked": current is not None,
     }
     human = f"{record['commit']} {record['tier']} {record['finished']} {record['run_id']}"
-    return Result(payload, human, ExitCode.OK)
+    return Result(payload, human, ExitCode.OK, warnings)
 
 
 def _not_implemented(command: str) -> Handler:

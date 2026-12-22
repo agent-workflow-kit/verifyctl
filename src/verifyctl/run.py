@@ -45,7 +45,7 @@ _UNVERIFIED_EXIT = {
     Unverified.TIER_MISSING: ExitCode.TIER_MISSING,
     Unverified.NO_STEPS: ExitCode.NOT_FOUND,
 }
-_UNDECLARED_REASON = {
+UNDECLARED_REASON = {
     NotDeclared.NO_DECLARATION: "no_declaration",
     NotDeclared.NOT_ENABLED: "not_enabled",
 }
@@ -507,7 +507,7 @@ def _decide_and_run(
     if decision.source is Source.NONE:
         assert decision.reason is not None
         run.commit = repo.head()
-        why = _UNDECLARED_REASON[decision.reason]
+        why = UNDECLARED_REASON[decision.reason]
         _check(interrupts)
         if args.dry_run:
             return _dry_run(run, why, ExitCode.NOT_FOUND, ())

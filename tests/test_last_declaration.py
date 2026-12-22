@@ -289,6 +289,18 @@ def test_a_record_without_a_digest_never_counts_in_a_tree(
     assert document["declaration_checked"] is False
 
 
+def test_a_newer_record_without_a_digest_does_not_shadow_an_older_match(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = project(tmp_path, monkeypatch, BASE)
+    recorded = passed(capsys)
+    head = git(repo, "rev-parse", "HEAD").decode().strip()
+    add_run(
+        state_root(), timedelta(hours=-1), repo=ID, commit=head, tier="full", declaration=OLD
+    )  # newer than the matching pass
+    assert last(capsys)[0]["run_id"] == recorded["run_id"]
+
+
 @pytest.mark.parametrize(
     "forged", [7, True, ["sha256:" + "0" * 64], {"a": 1}, "sha256:xyz", "", "0" * 64]
 )
@@ -304,6 +316,31 @@ def test_a_forged_digest_of_the_wrong_type_is_a_damaged_record(
     assert path.exists()
     not_found(capsys)
     last(capsys, "--repo", ID, code=10)
+
+
+def test_with_repo_the_not_checked_warning_is_on_stderr_and_stdout_is_unchanged(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    project(tmp_path, monkeypatch, BASE)
+    recorded = passed(capsys)
+    warning = (
+        "declaration not checked: --repo without a tree;"
+        " this is not a pass of the declaration in force"
+    )
+    document, err = last(capsys, "--repo", ID)
+    assert document["run_id"] == recorded["run_id"]
+    assert warning in err
+    assert cli.main(["last", "--tier", "full", "--repo", ID]) == 0
+    captured = capsys.readouterr()
+    assert captured.out.split() == [
+        recorded["commit"],
+        "full",
+        recorded["finished"],
+        recorded["run_id"],
+    ]
+    assert warning in captured.err
+    _, tree_err = last(capsys)
+    assert warning not in tree_err
 
 
 def test_with_repo_the_digest_is_reported_and_not_compared(
@@ -339,3 +376,106 @@ def test_prune_keeps_the_newest_pass_of_each_declaration(
     assert last(capsys)[0]["run_id"] == other["run_id"]
     rewrite(repo, BASE)  # the pass under the first declaration is still found
     assert last(capsys)[0]["run_id"] == survivor
+
+
+# --- what the digest covers ---
+
+
+def digest_of(capsys: pytest.CaptureFixture[str]) -> str:
+    document, _ = verify(capsys, "run", "--tier", "full", "--scope", "all", "--dry-run")
+    return str(document["declaration"]["digest"])
+
+
+def test_drop_env_is_part_of_the_digest_and_last_agrees_with_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    project(tmp_path, monkeypatch, BASE)
+    plain = digest_of(capsys)
+    configure({ID: {"enabled": True}}, drop_env=["SECRET_A"])
+    dropped = digest_of(capsys)
+    assert dropped != plain
+    configure({ID: {"enabled": True}}, drop_env=["SECRET_B", "SECRET_A"])
+    assert digest_of(capsys) != dropped
+    configure({ID: {"enabled": True}}, drop_env=["SECRET_A", "SECRET_B"])
+    first = passed(capsys)["declaration"]["digest"]
+    configure({ID: {"enabled": True}}, drop_env=["SECRET_B", "SECRET_A"])  # order only
+    assert last(capsys)[0]["declaration"]["digest"] == first
+    configure({ID: {"enabled": True}}, drop_env=["SECRET_A"])
+    not_found(capsys)
+
+
+@pytest.mark.parametrize(
+    "old, new",
+    [
+        ("dir: a}", "dir: a/b}"),
+        ("paths: [a]", "paths: [a, x]"),
+        ("run: ['true']", "run: ['false']"),
+        ("  a:\n", "  c:\n"),
+        ("{run: ", "{name: n, run: "),
+    ],
+)
+def test_mutations_of_a_package_level_step_change_the_digest(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    old: str,
+    new: str,
+) -> None:
+    repo = project(tmp_path, monkeypatch, PACKAGED, files={"a/x.txt": "x\n", "a/b/y": "y\n"})
+    before = digest_of(capsys)
+    assert old in PACKAGED
+    rewrite(repo, PACKAGED.replace(old, new))
+    assert digest_of(capsys) != before
+
+
+def test_depends_on_changes_the_digest(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    two = (
+        "version: 1\npackages:\n"
+        "  a: {paths: [a], full: [{run: ['true'], dir: a}]}\n"
+        "  b: {paths: [b], full: [{run: ['true'], dir: b}]}\n"
+    )
+    repo = project(tmp_path, monkeypatch, two, files={"a/x": "1", "b/y": "1"})
+    before = digest_of(capsys)
+    rewrite(repo, two.replace("a: {paths: [a],", "a: {paths: [a], depends_on: [b],"))
+    assert digest_of(capsys) != before
+
+
+@pytest.mark.parametrize(
+    "old, new",
+    [
+        ("dir: .", "dir: sub"),
+        ("name: check", "name: other"),
+    ],
+)
+def test_dir_and_step_name_change_the_digest(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    old: str,
+    new: str,
+) -> None:
+    text = "version: 1\nfull:\n  - {name: check, run: ['true'], dir: .}\n"
+    repo = project(tmp_path, monkeypatch, text, files={"sub/x": "1"})
+    before = digest_of(capsys)
+    rewrite(repo, text.replace(old, new))
+    assert digest_of(capsys) != before
+
+
+GOLDEN = "sha256:b909169ac603c0b964c6408990b1d8aeb46228ee8756772d29b86d1fe95bfcb1"
+
+
+def test_the_digest_of_a_fixed_declaration_is_pinned(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The canonical form cannot change without a ``_DIGEST_VERSION`` bump (and a release note:
+    a bump invalidates every earlier pass). ``timeout_s`` is hashed as a float: ``300.0``."""
+    text = (
+        "version: 1\nfull:\n  - {name: check, run: [echo, hi], dir: ., timeout: 5m}\n"
+        "packages:\n  a:\n    paths: [a]\n    depends_on: []\n"
+        "    full: [{name: pkg, run: ['true'], dir: a}]\n"
+    )
+    project(tmp_path, monkeypatch, text, files={"a/x.txt": "x\n"})
+    configure({ID: {"enabled": True}}, drop_env=["B", "A"])
+    assert digest_of(capsys) == GOLDEN

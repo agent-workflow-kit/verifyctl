@@ -196,17 +196,25 @@ so one run has one digest (also in its record while it runs and in a dry run). T
 is JSON with sorted keys, no spaces and ASCII escapes, of an object with:
 
 - `version` of the form (1) and `source` (`user_config` or `committed`);
+- `drop_env`: the config's `drop_env` names, sorted and without duplicates (it changes what a
+  step sees);
 - `lite` and `full` (null when missing): the steps in order, each with `name`, `run` (argv), `dir`
   and `timeout_s`, the step's timeout or else the config default for the tier in force for
-  this repo, as a number of seconds;
+  this repo, as a JSON float in seconds, written as Python's `repr` does (`300.0`, never `300`);
 - `packages`: by name, each with `paths` and `depends_on` (both sorted) and its own `lite` and
   `full`.
 
 So a change of a command, tier, package, path, dependency, step name, `dir` or timeout (also of
 the config default), of the order of steps, or of the source, changes the digest. Comments,
 spacing, quoting, key order, package order, an explicit default, `5m` against `300s` and a
-trailing `/` on a path do not. The digest does not cover files that a step runs, only the
-declaration. It is not a signature: whoever can write the state directory can write a digest.
+trailing `/` on a path do not. Changing `drop_env` changes it too. The digest does not cover the
+contents of files or scripts that a step runs, tool versions, the process environment as such,
+`mask_env` or `kill_grace`: only the declaration and `drop_env`. It is not a signature: whoever
+can write the state directory can write a digest.
+
+A change of the canonical form bumps `version`, which invalidates every earlier pass (`last` in a
+tree finds none until `run` passes again): such a release needs a release note. A test pins the
+digest of a fixed declaration so that the form cannot change without a bump.
 
 `last` uses it as in [last](#last).
 
@@ -317,12 +325,15 @@ verifyctl last --tier lite|full [--any-branch] [--repo ID]
 Prints the newest **clean pass** of the tier that applies to the caller's branch: among the clean
 passes of the repo id, from any of its working trees, the newest whose commit is `HEAD` or an
 ancestor of `HEAD`. `--any-branch` drops the ancestry filter. So does `--repo ID`, which needs no
-working tree; without it the id is the current tree's.
+working tree; without it the id is the current tree's. With `--repo`, exit 0 is **not** a pass of
+the declaration in force: nothing was compared, and `last` prints one line on stderr (also with
+`--json`), `declaration not checked: --repo without a tree; this is not a pass of the declaration
+in force`. Stdout is unchanged.
 
 **Declaration.** A clean pass counts only under the declaration in force now. In a working tree
 `last` loads it as `run` does (an invalid declaration is `invalid_declaration`, exit 2), so a
 repository that is not enabled or declares nothing has no clean pass (exit 10, `not_found`, the
-message names `no_declaration` or `not_enabled`), computes its [digest](#declaration-digest) and
+message ends with `not declared (no_declaration)` or `(not_enabled)`, the reasons `run` reports), computes its [digest](#declaration-digest) and
 skips a record whose `declaration.digest` differs or is absent: a record written before the digest
 existed never counts. This holds with `--any-branch`. `differs_from_base` is not part of the
 rule. With `--repo` there is no tree and nothing to compare: the pass is reported with its
@@ -351,8 +362,10 @@ verifyctl prune [--older-than DURATION] [--dry-run]
 
 Deletes run directories (record, changed-file list and step logs) whose run started longer ago
 than `--older-than` (default `retention`), across all repos. It keeps the newest clean pass of
-each repo id, tier and declaration digest (what `last` in a tree could report; records without a
-digest are one group), and never deletes a run in progress: an `incomplete` record whose tree
+each repo id and tier, and of the three declaration digests with the newest passes (what `last` in
+a tree could report), so at most three passes per repo and tier survive age; a record without a
+digest is no declaration and follows ordinary retention, except that the newest clean pass of a
+repo and tier is always kept. `prune` never deletes a run in progress: an `incomplete` record whose tree
 lock is held, or whose [recorded step](#locking) is still alive. The record's `tree` is looked
 up by path when `prune` runs, so a tree that was renamed, moved, replaced or deleted during the run
 has no lock to find and its record is not protected. A `run` also prunes its own repo's

@@ -4,7 +4,7 @@
 calls, 0 discrepancies after #48, #49 and #50), live checks on Linux only (git 2.56.1, Python 3.12
 and 3.13). macOS and WSL are not verified (#18 is open; the maintainer chose to release without
 them). Interface ideas for 1.x, including G4, are on #23. The first criterion was provisional
-until the gaps below were settled; the text that follows is the record as written then.
+until the gaps below were settled; the sections below keep the record as written, with the outcomes added.
 
 The record for the first acceptance criterion of #21: **a caller has used it end to end without
 interface changes.** No real tool caller exists yet, so the exercise acts as one: a small script,

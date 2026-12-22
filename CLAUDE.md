@@ -74,7 +74,7 @@ it on Python 3.12 and 3.13; `uv sync --python 3.12` switches the local environme
 - Work in a git worktree on a branch `<type>/<short-slug>`, never in the main checkout.
 - PR titles are Conventional Commit headers; they become the squash commit, the version bump and
   the changelog line. From 1.0 on a breaking change is a `!` title (`feat!:`), and the `!` sets the
-  bump (`parse_squash_commits = false`, so a footer is not parsed); the `BREAKING CHANGE:` footer in the PR body
-  explains the break. Decided by the schema evolution policy in `docs/interface.md`.
+  bump (`parse_squash_commits = false`, so a footer is not parsed); the `BREAKING CHANGE:` footer
+  in the PR body explains the break. Decided by the schema evolution policy in `docs/interface.md`.
 - Never use `--no-verify`. Never hand-edit `CHANGELOG.md` or the version.
 - Merge only on the maintainer's instruction, with `awkit-ci`'s `scripts/pr-merge`.

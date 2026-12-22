@@ -104,7 +104,9 @@ def test_show_declaration_without_a_declaration_prints_its_reason(
 def exit_codes(path: Path) -> dict[int, str]:
     text = path.read_text(encoding="utf-8")
     section = text[text.index("## Exit codes") :]
-    table = section.split("\n\n")[1]
+    found = re.search(r"^\| Code \| Meaning \|\n(?:\|.*\n)+", section, re.MULTILINE)
+    assert found, f"no Code/Meaning table under Exit codes in {path.name}"
+    table = found.group(0)
     rows = re.findall(r"^\| (\d+) \| (.*) \|$", table, re.MULTILINE)
     return {int(code): meaning for code, meaning in rows}
 
@@ -117,7 +119,7 @@ def test_the_readme_exit_codes_are_those_of_the_interface() -> None:
     # The README words the rows for readers; the reasons it names must still be there.
     for code, meaning in interface.items():
         for reason in re.findall(
-            r"`(no_[a-z_]+|not_enabled|tier_missing|busy|stale_step)`", meaning
+            r"`(no_[a-z_]+|not_enabled|tier_missing|busy|stale_step|untrusted_tree)`", meaning
         ):
             assert f"`{reason}`" in readme[code], (code, reason)
 

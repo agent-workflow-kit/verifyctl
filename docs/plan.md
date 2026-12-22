@@ -30,7 +30,8 @@ Tracking issues: #22 (follow-ups in other tools) and #23 (1.x ideas).
 ## Status
 
 Stages 0 to 3 and the code of stage 4 are done: `run`, `validate`, `show-declaration`, `last`,
-`prune`, the tree lock, the security pass (#16), the live tests (#17) and the README (#19).
+`prune`, the tree lock, the security pass (#16), the live tests of #17 (except its human gate,
+below) and the README (#19).
 Interface, schemas and behaviour were checked against each other and the tool was used on a
 single-package and a multi-package repository; the record is
 [`release-readiness.md`](release-readiness.md). Still open, none of it blocking the first usable

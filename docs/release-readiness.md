@@ -1,7 +1,7 @@
 # verifyctl: release readiness (0.x)
 
 The record for issue #20. Platform: Linux 5.15 (x86_64), git 2.34.1, Python 3.12 and 3.13. Every
-probe ran the real command line (`verifyctl --json ...`) in scratch repositories under a private
+probe ran the real command line (`verifyctl --json ...`) in scratch repositories under a scratch
 `HOME`, `XDG_CONFIG_HOME` and `XDG_STATE_HOME`, with the user's and the system's git config
 replaced by `/dev/null`. No paths or names of private projects appear here.
 
@@ -10,7 +10,7 @@ replaced by `/dev/null`. No paths or names of private projects appear here.
 Method: for every command, flag, exit code, `reason` and JSON shape in
 [`interface.md`](interface.md), run the real command and check the JSON against `schemas/`
 (draft 2020-12, the same loader the tests use) and the exit code against the doc. About 90
-invocations: every row of the outcome table (`pass`, `step_failed`, `interrupted`,
+invocations (counted roughly): every row of the outcome table (`pass`, `step_failed`, `interrupted`,
 `no_declaration`, `not_enabled`, `no_changes`, `tier_missing`, `no_steps`), the dry run of each
 (the exit code of the result the real run would give), every usage error (missing, repeated and
 bad flag values, `--dry-run` with `--output`, `all` with a package, a bad `--base`, a `--wait`
@@ -28,7 +28,7 @@ Result: every JSON document validated, and every exit code matched the doc.
 |---|---|---|
 | 1 | `show-declaration` prints `reason` (`no_declaration` or `not_enabled`; null with a declaration) and the schema requires it, but the interface did not say so. | Doc fixed ([show-declaration](interface.md#show-declaration)); test added. |
 | 2 | The README described locking as not implemented: Status bullet, the exit-20 row, the `lock_wait` comment and the `--wait` row of the commands table. | README updated. |
-| 3 | The README quick start and the command table had no mention of what `--wait 0` does. | Added to the commands table. |
+| 3 | The command table had no mention of what `--wait 0` does. | Added to the commands table. |
 | 4 | `plan.md` did not say where 0.x stands. | Updated (Status below). |
 
 No code needed to change: where the behaviour differed from what a reader could assume, the
@@ -37,11 +37,11 @@ of #16 (`show-declaration` now exits 1, as `validate` and `run` do) was already 
 [Working tree](interface.md#working-tree) and in `design.md`; the README needed no change for it,
 as it does not describe that case.
 
-Not exercised against the real command line here, because they are covered by tests that start
-the real processes (`tests/test_run_lock.py`, `tests/test_run_signals.py`,
-`tests/live/test_live.py`) or need a second user or machine: `stale_step` (a step that outlives
-its `verifyctl`), `untrusted_tree` (a tree owned by another user), SIGKILL of `verifyctl`, macOS
-and WSL.
+Not exercised against the real command line here. `stale_step` (a step that outlives its
+`verifyctl`) and SIGKILL of `verifyctl` are covered only by tests that start the real processes
+(`tests/test_run_lock.py`, `tests/test_run_signals.py`). `tests/live/test_live.py` covers the git
+hardening against a real git, not these. `untrusted_tree` (a tree owned by another user), macOS
+and WSL need a second user or machine and were not exercised.
 
 New tests: `tests/test_conformance.py` runs the outcome table and the exit code of each row
 (and of each dry run) end to end, `last` without a repo id, the `show-declaration` reason, the
@@ -49,12 +49,19 @@ README's exit-code table against the interface's, and the monorepo example below
 
 ## 2. Use on a single package and on a multi-package repository
 
-### Single package: verifyctl on its own repository, and a second public repository
+### Single package: verifyctl on its own repository, and a smoke test on a second public repository
 
-The declaration is in a user-config entry in a private `HOME`, not committed. A committed
-`.verifyctl.yaml` is safe under the [opt-in model](interface.md#opt-in) (it runs only where a user
-enables the repository), but it would run for anyone who enables this repository, including on a
-pull request from someone else, so only the [examples](../examples/) are committed.
+The declarations are user-config entries, not committed: put the YAML below under `repos:` in
+`$XDG_CONFIG_HOME/verifyctl/config.yaml` (a scratch `XDG_CONFIG_HOME` is fine). The repository
+needs an `origin` remote of `github.com/agent-workflow-kit/verifyctl` for its repo id, and the
+steps need `uv sync` first (for `.venv/bin/...`) and `make`. A committed `.verifyctl.yaml` does
+not run unless a user enables the repository ([opt-in model](interface.md#opt-in)), but it would
+run for anyone who enables this repository, including on a pull request from someone else, so only
+the [examples](../examples/) are committed.
+
+The second repository (`awkit-ci`) is a smoke test with a trivial declaration
+(`git ls-files | head -5`). It exercises enable, run, `no_changes`, `tier_missing` and `last`, not
+that repository's own checks.
 
 ```yaml
 repos:
@@ -110,7 +117,7 @@ a scratch directory, `git init`, one commit, enabled in a scratch user config.
 | a timeout | `FIXTURE_SLEEP=5 run --tier lite --scope all` | 12 | `web` is `timeout` (1 s), the run is `step_failed`. |
 | the lock, two runs | a first run holding the tree, then `run --wait 0` | 20 | `refused` (`busy`), message names the lock. |
 | the lock, waiting | a first run holding the tree, then `run --wait 10s` | 0 | waited until the first run ended, then passed. |
-| prune | `prune --dry-run`, then `prune --older-than 1s` | 0 | dry run removes nothing and reports `kept: 10`; the real prune removed 9 runs and kept the newest clean pass of the repository and tier. |
+| prune | `prune --dry-run`, then `prune --older-than 1s` | 0 | dry run removes nothing; the real prune removes the old runs and keeps the newest clean pass of the repository and tier. The counts depend on the run history. |
 
 ### README quick start
 
@@ -126,8 +133,9 @@ in a test file of this change.
 
 ## 3. What stays open
 
-- #17 stays a human gate: `make live` on a released git 2.54 or newer (config hooks, reftable).
+- #17 stays a human gate: `make live` on a released git 2.54 or newer. Git 2.54 config hooks and
+  reftable are unverified on a release build.
 - #18: macOS and WSL. On macOS the `stale_step` check is not implemented (an entry is always
-  discarded).
+  discarded), so it never fires there.
 - The released version is recorded on #20 by the release job's coordinator after the merge; this
   document does not guess it.

@@ -14,15 +14,18 @@ lock), `validate`, `show-declaration`, `last` and `prune`.
 
 - **Locking.** One `run` at a time per working tree. A second `run` waits up to `--wait` (default
   `lock_wait`) and then exits 20 with `reason` `busy`; a tree whose earlier step is still alive is
-  refused as `stale_step`. See [`docs/interface.md`](docs/interface.md#locking). On macOS the
-  `stale_step` check is not implemented yet (an entry is always discarded; tracked in #18).
-- **Platforms.** Linux is tested; macOS and WSL are checked by hand (#18).
+  refused as `stale_step`. See [`docs/interface.md`](docs/interface.md#locking). The `stale_step`
+  check is best effort, aimed at accidents: a step that calls `setsid` leaves the session and is not
+  detected, and the check reads `/proc`, so it is Linux only. On macOS it is not implemented yet (an
+  entry is always discarded; tracked in #18).
+- **Platforms.** Linux is tested. macOS and WSL have not been checked yet (#18).
 - Hooks, audit log and TUI: not part of 0.x.
 
 ## Install
 
 Requirements: Python 3.12 or newer and git 2.34 or newer. Linux is the
-tested platform; macOS and WSL are checked by hand; Windows without WSL is not supported.
+tested platform. macOS and WSL have not been checked yet (#18). Windows without WSL is not
+supported.
 
 ```sh
 uv tool install git+https://github.com/agent-workflow-kit/verifyctl

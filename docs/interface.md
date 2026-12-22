@@ -940,5 +940,5 @@ scheduled command and no TUI. See [`design.md`](design.md#deviations-from-the-de
 
 ## Platform notes
 
-Linux is the tested platform; macOS and WSL are checked by hand. Python 3.12 or newer and git
-2.34 or newer are required. Windows without WSL is not supported.
+Linux is the tested platform; macOS and WSL have not been checked yet (#18). Python 3.12 or newer
+and git 2.34 or newer are required. Windows without WSL is not supported.

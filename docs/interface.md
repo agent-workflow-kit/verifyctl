@@ -280,7 +280,9 @@ repository config defines a `filter.<name>`; see [Changed files](#changed-files)
 `none`) and the effective declaration with defaults filled in: every step has `name`, `dir` and `timeout`
 (in seconds) and every package `depends_on`; a missing tier stays missing. It runs no declared command and
 does not print a committed file of a repository that is not enabled. It exits 0 with a
-declaration and 10 without one; in both cases the JSON result is printed.
+declaration and 10 without one; in both cases the JSON result is printed. Without one,
+`source` is `none`, `declaration` is null and `reason` is `no_declaration` or `not_enabled`
+(null with a declaration).
 Schema: [`schemas/cli/show-declaration.json`](../schemas/cli/show-declaration.json).
 
 ### last
@@ -938,5 +940,5 @@ scheduled command and no TUI. See [`design.md`](design.md#deviations-from-the-de
 
 ## Platform notes
 
-Linux is the tested platform; macOS and WSL are checked by hand. Python 3.12 or newer and git
-2.34 or newer are required. Windows without WSL is not supported.
+Linux is the tested platform; macOS and WSL have not been checked yet (#18). Python 3.12 or newer
+and git 2.34 or newer are required. Windows without WSL is not supported.

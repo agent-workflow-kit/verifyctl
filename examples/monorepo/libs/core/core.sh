@@ -1,0 +1,1 @@
+echo "core v1"

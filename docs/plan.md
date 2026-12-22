@@ -27,6 +27,18 @@ with repo-declared commands.
 
 Tracking issues: #22 (follow-ups in other tools) and #23 (1.x ideas).
 
+## Status
+
+Stages 0 to 3 and the code of stage 4 are done: `run`, `validate`, `show-declaration`, `last`,
+`prune`, the tree lock, the security pass (#16), the live tests of #17 (except its human gate,
+below) and the README (#19).
+Interface, schemas and behaviour were checked against each other and the tool was used on a
+single-package and a multi-package repository; the record is
+[`release-readiness.md`](release-readiness.md). Still open, none of it blocking the first usable
+0.x: the human gate of #17 (`make live` on git 2.54 or newer), macOS and WSL (#18) and the
+interface registry row (awkit-docs). The version is the one the release job cuts after the pull
+request of #20 merges; the coordinator records it on #20.
+
 ## Version roadmap
 
 | Version | Content | Usable for |

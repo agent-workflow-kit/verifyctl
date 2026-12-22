@@ -2,6 +2,7 @@ import argparse
 import io
 import json
 import os
+import shlex
 import signal
 import sys
 from pathlib import Path
@@ -247,7 +248,6 @@ def test_output_with_dry_run_is_the_golden_usage_error(
         "validate --vers",
         # --version is not a flag of a command: it must not replace a run with exit 0
         "run --tier lite --version",
-        "run --tier lite --base --help",
     ],
 )
 def test_usage_errors(
@@ -347,6 +347,140 @@ def test_version_does_not_hide_the_rest_of_the_command_line(
 def test_version_with_global_flags(argv: list[str], capsys: pytest.CaptureFixture[str]) -> None:
     assert cli.main(argv) == 0
     assert capsys.readouterr() == (f"verifyctl {__version__}\n", "")
+
+
+# --help wins over everything else on the line, and shows the help of the command named.
+HELP_NEXT_TO_ERRORS = [
+    ("run", "run --tier x --help"),
+    ("run", "run --help --tier x"),
+    ("run", "run --tier lite --tier full --help"),
+    ("run", "run --tier lite --base --help"),
+    ("run", "run --tier lite --wait nope --help"),
+    ("run", "run --tier lite --scope --help"),
+    ("run", "run --tier lite --scope auto --scope all --help"),
+    ("run", "run --tier lite --output x --dry-run --help"),
+    ("run", "run --tier lite --verbose --quiet --help"),
+    ("run", "run --ti lite --help"),
+    ("run", "run --bogus extra --help"),
+    ("run", "--config /nonexistent run --tier lite --help"),
+    ("run", "--version run --tier lite --help"),
+    ("run", "run --tier lite --version --help"),
+    ("validate", "validate extra --help"),
+    ("validate", "validate --tier x --help"),
+    ("validate", "validate --config '' --help"),
+    ("validate", "validate --json --json --help"),
+    ("validate", "validate --config a --config b --help"),
+    ("validate", "validate --vers --help"),
+    ("show-declaration", "show-declaration --tree --help"),
+    ("show-declaration", "show-declaration --repo x --help"),
+    ("last", "last --tier x --help"),
+    ("last", "last --help --tier"),
+    ("last", "last --tier lite --repo '' --help"),
+    ("prune", "prune --older-than nope --help"),
+    ("prune", "prune --older-than 1d --older-than 2d --help"),
+    ("prune", "prune --wait 1 --help"),
+    ("prune", "prune --config --help"),
+]
+
+
+@pytest.mark.parametrize(("command", "argv"), HELP_NEXT_TO_ERRORS)
+@pytest.mark.parametrize("flag", ["--help", "-h"])
+@pytest.mark.parametrize("as_json", [False, True])
+def test_help_wins_next_to_invalid_values(
+    command: str,
+    argv: str,
+    flag: str,
+    as_json: bool,
+    seen: list[argparse.Namespace],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    line = shlex.split(argv.replace("--help", flag)) + (["--json"] if as_json else [])
+    assert cli.main(line) == 0
+    captured = capsys.readouterr()
+    assert captured.out.startswith(f"usage: verifyctl {command}")
+    assert captured.err == ""
+    assert seen == []
+
+
+@pytest.mark.parametrize("command", COMMANDS)
+def test_plain_help_of_every_command(command: str, capsys: pytest.CaptureFixture[str]) -> None:
+    assert cli.main([command, "--help"]) == 0
+    assert capsys.readouterr().out.startswith(f"usage: verifyctl {command}")
+
+
+# The value of --config/--tree is skipped: a command name there is not the command asked about.
+HELP_AFTER_GLOBAL_VALUES = [
+    ("validate", "--config run validate --config --help"),
+    ("prune", "--tree last prune --older-than --help"),
+    ("last", "--config run --config validate last --tier x --help"),
+    ("run", "--tree validate --config last run --tier x --help"),
+]
+
+
+@pytest.mark.parametrize(("command", "argv"), HELP_AFTER_GLOBAL_VALUES)
+def test_help_skips_the_values_of_config_and_tree(
+    command: str,
+    argv: str,
+    seen: list[argparse.Namespace],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    assert cli.main(shlex.split(argv)) == 0
+    assert capsys.readouterr().out.startswith(f"usage: verifyctl {command}")
+    assert seen == []
+
+
+def _files_under(root: Path) -> dict[str, bytes | None]:
+    return {
+        str(path.relative_to(root)): path.read_bytes() if path.is_file() else None
+        for path in sorted(root.rglob("*"))
+    }
+
+
+def test_help_next_to_invalid_values_writes_nothing(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    seen: list[argparse.Namespace],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    cwd = tmp_path / "cwd"
+    cwd.mkdir()
+    output = tmp_path / "out" / "result.json"
+    output.parent.mkdir()
+    output.write_text("previous result")
+    monkeypatch.chdir(cwd)
+    home = Path(os.environ["HOME"])
+    before = (_files_under(tmp_path), _files_under(home))
+
+    line = ["run", "--tier", "x", "--output", str(output), "--wait", "zz", "--help"]
+    assert cli.main(line) == 0
+
+    assert capsys.readouterr().out.startswith("usage: verifyctl run")
+    assert output.read_text() == "previous result"
+    assert (_files_under(tmp_path), _files_under(home)) == before
+    assert seen == []
+
+
+@pytest.mark.parametrize(
+    "argv", ["--bogus --help", "--version --help", "--verbose --quiet --help", "nonsense --help"]
+)
+def test_top_level_help_wins_next_to_errors(
+    argv: str, seen: list[argparse.Namespace], capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert cli.main(argv.split()) == 0
+    assert capsys.readouterr().out.startswith("usage: verifyctl [")
+    assert seen == []
+
+
+@pytest.mark.parametrize(
+    "argv",
+    ["--hel", "run --tier x --hel", "run --tier x -- --help", "run --tier x --help=1", "--he"],
+)
+def test_only_the_exact_help_flag_wins(
+    argv: str, seen: list[argparse.Namespace], capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert cli.main(["--json", *shlex.split(argv)]) == 2
+    assert error_of(capsys.readouterr().out)["code"] == "usage"
+    assert seen == []
 
 
 def test_help_exits_at_once(

@@ -105,9 +105,15 @@ class FakeGateway:
         return child
 
     def run(
-        self, argv: Sequence[str], *, env: Mapping[str, str], timeout: float, cwd: str | None = None
+        self,
+        argv: Sequence[str],
+        *,
+        env: Mapping[str, str],
+        timeout: float,
+        cwd: str | None = None,
+        new_session: bool = False,
     ) -> Completed:
-        child = self.start(ChildSpec(argv, env=env, cwd=cwd))
+        child = self.start(ChildSpec(argv, env=env, cwd=cwd, new_session=new_session))
         code = child.poll()
         if code is None:
             child.kill()

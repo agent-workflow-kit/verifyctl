@@ -16,7 +16,8 @@ python3 examples/caller/caller.py --work /path/to/empty/scratch \
   every working tree.
 - `--verifyctl` is the executable to test (default: `verifyctl` on `PATH`).
 - `--schemas` validates every JSON document received against `schemas/cli/`. It needs the
-  `jsonschema` and `referencing` packages; without them only the required keys are checked.
+  `jsonschema` and `referencing` packages. Without both the script refuses to run (exit 2), unless
+  you pass `--no-schema-check`; the last line of the output then says schema validation was skipped.
 - `--monorepo` is the fixture to copy (default: [`../monorepo`](../monorepo)).
 
 What it does, each step checked against the documented exit code and `reason`:
@@ -31,9 +32,13 @@ What it does, each step checked against the documented exit code and `reason`:
 5. The lead merges the branches, runs `full --scope all`, and uses `last --tier full` to decide
    whether another full run is needed (`commit` equals `HEAD` and a clean tree: skip).
 6. A hung step: the caller's own timeout, then SIGTERM to the `verifyctl` it started; expects 12
-   `interrupted` and the step's process gone.
+   `interrupted`, the step `interrupted` by signal 15, and the step's `sh` and its `sleep` child gone.
 7. `prune` after many runs: the dry run and the real run agree, the newest clean pass is kept.
 
 It prints one line per call and ends with the discrepancies it found (none expected), and exits 1
-if there were any. It reads an exit code the way the README table does: only 0 is a pass.
+if there were any. The expected exit codes and reasons are hard-coded in the script from the
+README table; the "=>" text it prints beside each call is only informational. Only 0 is a pass.
+If the script itself fails or is interrupted (SIGTERM, Ctrl-C), it sends SIGTERM to the
+`verifyctl` processes it started that still run, and reports that as a discrepancy.
+The scratch directory under `--work` is left in place; remove it yourself when done.
 It needs `git` 2.34 or newer and `sh`.

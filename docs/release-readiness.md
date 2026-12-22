@@ -133,8 +133,8 @@ in a test file of this change.
 
 ## 3. What stays open
 
-- Issue #17 is done on Linux: the checklist was run on git 2.56.1 (system package). macOS and
-  WSL are tracked in #18.
+- Issue #17 is done on Linux, on git 2.34.1 and 2.56.1 (system package; git 2.54.0 itself was
+  not tested). Its human gate, macOS and WSL, is tracked in #18.
 - #18: macOS and WSL. On macOS the `stale_step` check is not implemented (an entry is always
   discarded), so it never fires there.
 - The released version is recorded on #20 by the release job's coordinator after the merge; this
@@ -143,8 +143,9 @@ in a test file of this change.
 ## 4. What remains for 1.0 (#21)
 
 - A caller used the interface end to end with no interface change:
-  [`one-point-oh-readiness.md`](one-point-oh-readiness.md). The criterion is met by an example
-  caller (no real tool caller existed), so the maintainer decides whether that is enough.
+  [`one-point-oh-readiness.md`](one-point-oh-readiness.md). The criterion is provisionally met
+  by an example caller (no real tool caller existed), and the record lists eight open interface
+  gaps (G1 to G8); the maintainer decides on them and on whether that is enough.
 - #18: macOS and WSL results in [`live-checklist.md`](live-checklist.md), including the rows
   added by #17 and the macOS `stale_step` implementation.
 - The maintainer's go-ahead.

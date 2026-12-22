@@ -11,12 +11,19 @@ only `subprocess`, exit codes, JSON and the files `--output` writes. It imports 
 
 It prints one line per call (label, exit code, result and reason) and, at the end, every
 discrepancy between what the interface documents (README: "Calling verifyctl from a tool") and
-what was observed. It exits 0 if there was none, 1 otherwise. With `--schemas` (and the
-`jsonschema` package) every JSON document received is validated against `schemas/cli/*.json`;
-without the package only the required keys are checked.
+what was observed. It exits 0 if there was none, 1 otherwise. Every JSON document received is
+validated against `schemas/cli/*.json`, which needs `--schemas` and the `jsonschema` package; the
+script refuses to run (exit 2) without them unless `--no-schema-check` is given, and then says at
+the end that schema validation was skipped.
+
+The expected exit codes and reasons of each call are written into this script by its author from
+the README table; they are not read from verifyctl. The "=>" text after each call is only
+informational (a reading of the exit code, as the table gives it).
 
 It starts a few `sleep`s and shell scripts it wrote itself, and it signals only the `verifyctl`
-processes it started. It is inert otherwise: no network, no credentials.
+processes it started. If the script itself fails or is interrupted, it sends SIGTERM to each
+`verifyctl` it started that still runs, waits for it, and reports a discrepancy. It is inert
+otherwise: no network, no credentials. The scratch directory is left in place.
 """
 
 from __future__ import annotations
@@ -38,7 +45,13 @@ CHECK_SH = """\
 # A "check": fails while a BROKEN file exists, can be made slow or hang through the environment.
 if [ -n "$CALLER_PIDFILE" ]; then echo $$ > "$CALLER_PIDFILE"; fi
 if [ -e BROKEN ]; then echo "check failed: BROKEN exists"; exit 1; fi
-sleep "${CALLER_SLEEP:-0}"
+if [ -n "$CALLER_CHILDFILE" ]; then
+  sleep "${CALLER_SLEEP:-0}" &
+  echo $! > "$CALLER_CHILDFILE"
+  wait $!
+else
+  sleep "${CALLER_SLEEP:-0}"
+fi
 echo "check ok"
 """
 
@@ -77,6 +90,7 @@ class Caller:
         self.out_dir = work / "outputs"  # --output files live outside every working tree
         self.discrepancies: list[str] = []
         self.calls = 0
+        self.started: list[subprocess.Popen[str]] = []  # every verifyctl this caller started
         self.validator_for: Any = self._make_validator()
 
     # environment ----------------------------------------------------------------------------
@@ -100,11 +114,9 @@ class Caller:
     def _make_validator(self) -> Any:
         if self.schemas is None:
             return None
-        try:
-            from jsonschema import Draft202012Validator
-            from referencing import Registry, Resource
-        except ImportError:
-            return "required-only"
+        from jsonschema import Draft202012Validator
+        from referencing import Registry, Resource
+
         docs = {
             p.relative_to(self.schemas).with_suffix("").as_posix(): json.loads(p.read_text())
             for p in self.schemas.rglob("*.json")
@@ -121,11 +133,7 @@ class Caller:
     def validate_document(self, schema: str, doc: Any, label: str) -> None:
         if self.validator_for is None:
             return
-        if self.validator_for == "required-only":
-            required = json.loads((self.schemas / f"{schema}.json").read_text()).get("required", [])  # type: ignore[operator]
-            problems = [f"missing key {k}" for k in required if k not in doc]
-        else:
-            problems = [e.message for e in self.validator_for(schema).iter_errors(doc)]
+        problems = [e.message for e in self.validator_for(schema).iter_errors(doc)]
         if problems:
             self.discrepancy(f"{label}: JSON does not match schemas/{schema}.json: {problems}")
 
@@ -162,7 +170,10 @@ class Caller:
         if doc is not None:
             self.validate_document(self.schema_for(args[0], doc), doc, label)
         if output is not None and output.exists():
-            file_doc = json.loads(output.read_text())
+            try:
+                file_doc = json.loads(output.read_text())
+            except json.JSONDecodeError:
+                file_doc = "<not JSON>"
             if file_doc != doc:
                 self.discrepancy(f"{label}: --output file differs from stdout")
         elif output is not None and code != 1:
@@ -176,7 +187,8 @@ class Caller:
             elif "commit" in doc:
                 shown = f"clean pass at {str(doc['commit'])[:10]}"
         print(
-            f"[{label}] verifyctl {' '.join(args)} -> exit {code} {shown} => {verdict(code, doc)}"
+            f"[{label}] verifyctl {' '.join(args)} -> exit {code} {shown} "
+            f"=> {verdict(code, args[0])}"
         )
         return doc
 
@@ -192,18 +204,8 @@ class Caller:
         output: bool = True,
         timeout: float = 120,
     ) -> dict[str, Any] | None:
-        out = self.out_dir / f"{label.replace(' ', '_')}.json" if output else None
-        proc = subprocess.run(
-            self.argv(args, out),
-            cwd=cwd,
-            env=self.env(env),
-            capture_output=True,
-            text=True,
-            timeout=timeout,
-        )
-        doc = self.read_result(label, args, proc.returncode, proc.stdout, out)
-        self.check(label, proc.returncode, doc, expect, reason)
-        return doc
+        proc, out = self.start(args, cwd, label, env, output=output)
+        return self.finish(label, args, proc, out, expect=expect, reason=reason, timeout=timeout)
 
     def start(
         self,
@@ -211,8 +213,10 @@ class Caller:
         cwd: Path,
         label: str,
         env: dict[str, str] | None = None,
-    ) -> tuple[subprocess.Popen[str], Path]:
-        out = self.out_dir / f"{label.replace(' ', '_')}.json"
+        *,
+        output: bool = True,
+    ) -> tuple[subprocess.Popen[str], Path | None]:
+        out = self.out_dir / f"{label.replace(' ', '_')}.json" if output else None
         proc = subprocess.Popen(
             self.argv(args, out),
             cwd=cwd,
@@ -221,20 +225,41 @@ class Caller:
             stderr=subprocess.PIPE,
             text=True,
         )
+        self.started.append(proc)
         return proc, out
+
+    def stop_started(self) -> None:
+        """SIGTERM every verifyctl this caller started that still runs (only those pids)."""
+        for proc in self.started:
+            if proc.poll() is None:
+                self.discrepancy(f"verifyctl pid {proc.pid} was still running: sending SIGTERM")
+                proc.send_signal(signal.SIGTERM)
+                try:
+                    proc.communicate(timeout=30)
+                except subprocess.TimeoutExpired:
+                    self.discrepancy(f"verifyctl pid {proc.pid} did not stop after SIGTERM")
 
     def finish(
         self,
         label: str,
         args: list[str],
         proc: subprocess.Popen[str],
-        out: Path,
+        out: Path | None,
         *,
         expect: int,
         reason: str | None = None,
         timeout: float = 120,
     ) -> dict[str, Any] | None:
-        stdout, _ = proc.communicate(timeout=timeout)
+        try:
+            stdout, _ = proc.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            self.discrepancy(f"{label}: no end after {timeout} s: sending SIGTERM")
+            proc.send_signal(signal.SIGTERM)
+            try:
+                proc.communicate(timeout=30)
+            except subprocess.TimeoutExpired:
+                self.discrepancy(f"{label}: still running 30 s after SIGTERM (pid {proc.pid})")
+            return None
         doc = self.read_result(label, args, proc.returncode, stdout, out)
         self.check(label, proc.returncode, doc, expect, reason)
         return doc
@@ -252,17 +277,26 @@ class Caller:
         if isinstance(doc, dict) and "result" in doc:
             if (code == 0) != (doc["result"] == "pass") and doc.get("dry_run") is not True:
                 self.discrepancy(f"{label}: exit {code} does not agree with result {doc['result']}")
+            if expect == 0 and doc.get("reason") is not None:
+                self.discrepancy(f"{label}: a pass has reason {doc['reason']}, expected null")
 
 
-def verdict(code: int, doc: dict[str, Any] | None) -> str:
-    """The caller's reading of an exit code, as in the README table. Only 0 is a pass."""
+def verdict(code: int, command: str) -> str:
+    """An informational reading of an exit code, as in the README table. Only 0 is a pass.
+
+    The assertions of the scenarios do not use this text.
+    """
+    if command == "last" and code == 10:
+        return "no clean pass found: run the tier"
+    if command in ("validate", "show-declaration", "prune") and code == 10:
+        return "nothing declared: fall back to own instructions"
     table = {
-        0: "pass",
-        12: "fail: fix and run again",
+        0: "pass" if command == "run" else "ok",
+        12: "fail or interrupted: fix and run again",
         10: "verified nothing: fall back to own instructions",
         22: "verified nothing: fix --base or use --scope all",
         23: "verified nothing for the packages in `missing`: report them",
-        20: "refused: try again later or stop",
+        20: "refused (read error.reason or reason): try again later or stop",
         2: "usage error: fix the call",
         1: "internal error: report it",
     }
@@ -315,6 +349,23 @@ def alive(pid: int) -> bool:
     return True
 
 
+def read_pid(path: Path) -> int | None:
+    try:
+        return int(path.read_text().strip())
+    except (OSError, ValueError):
+        return None
+
+
+def wait_for_file(path: Path, seconds: float = 10.0) -> bool:
+    """Poll, bounded, until `path` exists and is not empty."""
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        if path.exists() and path.stat().st_size > 0:
+            return True
+        time.sleep(0.05)
+    return False
+
+
 # scenarios ------------------------------------------------------------------------------------
 
 
@@ -351,7 +402,11 @@ def scenario_single(c: Caller, repo: Path) -> None:
     c.run(
         "single clean default base", ["run", "--tier", "lite"], repo, expect=22, reason="no_changes"
     )
-    c.run("single clean scope all", ["run", "--tier", "lite", "--scope", "all"], repo, expect=0)
+    doc = c.run(
+        "single clean scope all", ["run", "--tier", "lite", "--scope", "all"], repo, expect=0
+    )
+    if doc and doc["scope"]["coverage"] != "all":
+        c.discrepancy(f"single clean scope all: coverage {doc['scope']['coverage']}, not all")
     c.run("single bad base", ["run", "--tier", "lite", "--base", "nope"], repo, expect=2)
     c.run("single last lite", ["last", "--tier", "lite"], repo, expect=0, output=False)
     c.run("single last full none", ["last", "--tier", "full"], repo, expect=10, output=False)
@@ -369,7 +424,7 @@ def scenario_workers(c: Caller, repo: Path) -> dict[str, Path]:
     # A committed worker that forgets --base verified nothing.
     c.run("w1 no base", ["run", "--tier", "lite"], workers["w1"], expect=22, reason="no_changes")
     # Three trees at once, each with a 2 s check: different trees do not block each other.
-    procs: dict[str, tuple[subprocess.Popen[str], Path]] = {}
+    procs: dict[str, tuple[subprocess.Popen[str], Path | None]] = {}
     t0 = time.monotonic()
     for name, tree in workers.items():
         args = ["run", "--tier", "lite", "--base", base, "--wait", "0"]
@@ -388,8 +443,12 @@ def scenario_workers(c: Caller, repo: Path) -> dict[str, Path]:
     # The same tree twice: the second is busy with --wait 0, and waits with --wait.
     tree = workers["w1"]
     args = ["run", "--tier", "lite", "--base", base, "--wait", "0"]
-    first, first_out = c.start(args, tree, "w1 holder", {"CALLER_SLEEP": "3"})
-    time.sleep(1.0)
+    holder_pid = c.work / "holder.pid"
+    first, first_out = c.start(
+        args, tree, "w1 holder", {"CALLER_SLEEP": "3", "CALLER_PIDFILE": str(holder_pid)}
+    )
+    if not wait_for_file(holder_pid):  # the holder's step has started: the lock is held
+        c.discrepancy("w1 holder: its step did not start within 10 s")
     c.run("w1 busy", args, tree, expect=20, reason="busy", env={"CALLER_SLEEP": "0"})
     wait_args = ["run", "--tier", "lite", "--base", base, "--wait", "30s"]
     t1 = time.monotonic()
@@ -411,7 +470,17 @@ def scenario_break_and_fix(c: Caller, workers: dict[str, Path], base: str) -> No
         print(f"  failing step {step['name']} status={step['status']} log: {log.strip()!r}")
         if "check failed" not in log:
             c.discrepancy("w2 broken: the step log does not hold the check's output")
-    c.run("w2 last after fail", ["last", "--tier", "lite"], tree, expect=0, output=False)
+    doc = c.run("w2 last after fail", ["last", "--tier", "lite"], tree, expect=0, output=False)
+    head = git(tree, "rev-parse", "HEAD")
+    if doc:
+        ancestor = subprocess.run(
+            ["git", "merge-base", "--is-ancestor", doc["commit"], head],
+            cwd=tree,
+            env={"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "GIT_CONFIG_GLOBAL": "/dev/null"},
+            timeout=30,
+        ).returncode
+        if doc["commit"] == head or ancestor != 0:
+            c.discrepancy("w2 last after fail: expected an earlier clean pass, an ancestor of HEAD")
     git(tree, "rm", "-q", "BROKEN")
     git(tree, "commit", "-q", "-m", "w2: fix")
     c.run("w2 fixed", args, tree, expect=0)
@@ -448,8 +517,14 @@ def scenario_lead(c: Caller, repo: Path, base: str) -> None:
 def scenario_hang(c: Caller, repo: Path) -> None:
     print("\n== (e) a hung step, the caller's own timeout, SIGTERM")
     pidfile = c.work / "hang.pid"
+    childfile = c.work / "hang.child"
     args = ["run", "--tier", "lite", "--scope", "all", "--wait", "0"]
-    proc, out = c.start(args, repo, "hang", {"CALLER_SLEEP": "120", "CALLER_PIDFILE": str(pidfile)})
+    hang_env = {
+        "CALLER_SLEEP": "120",
+        "CALLER_PIDFILE": str(pidfile),
+        "CALLER_CHILDFILE": str(childfile),
+    }
+    proc, out = c.start(args, repo, "hang", hang_env)
     try:
         proc.wait(timeout=3)  # the caller's timeout, far below the step timeout of 5 m
         c.discrepancy("hang: the run ended by itself")
@@ -457,16 +532,20 @@ def scenario_hang(c: Caller, repo: Path) -> None:
         print("  caller timeout (3 s) reached: sending SIGTERM to the verifyctl it started")
         proc.send_signal(signal.SIGTERM)
     doc = c.finish("hang", args, proc, out, expect=12, reason="interrupted", timeout=60)
-    if doc and doc["steps"][0]["status"] not in ("interrupted", "fail", "timeout"):
-        c.discrepancy(f"hang: unexpected step status {doc['steps'][0]['status']}")
     if doc:
-        print(f"  step status: {doc['steps'][0]['status']}, signal {doc['steps'][0]['signal']}")
-    step_pid = int(pidfile.read_text())
+        step = doc["steps"][0]
+        print(f"  step status: {step['status']}, signal {step['signal']}")
+        if step["status"] != "interrupted" or step["signal"] != 15:
+            c.discrepancy(f"hang: expected step interrupted by signal 15, got {step}")
     time.sleep(0.5)
-    if alive(step_pid):
-        c.discrepancy(f"hang: the step's process {step_pid} is still alive after the run ended")
-    else:
-        print("  the step's process is gone")
+    for what, path in (("the step's sh", pidfile), ("its sleep child", childfile)):
+        pid = read_pid(path)
+        if pid is None:
+            c.discrepancy(f"hang: no pid of {what} was written to {path.name}")
+        elif alive(pid):
+            c.discrepancy(f"hang: {what} (pid {pid}) is still alive after the run ended")
+        else:
+            print(f"  {what} (pid {pid}) is gone")
     c.run("after hang", args, repo, expect=0, env={"CALLER_SLEEP": "0"})
 
 
@@ -491,20 +570,26 @@ def scenario_monorepo(c: Caller, mono: Path) -> None:
         expect=23,
         reason="tier_missing",
     )
-    c.run(
+    doc = c.run(
         "mono fail",
         ["run", "--tier", "lite", "--scope", "all"],
         mono,
         expect=12,
+        reason="step_failed",
         env={"FIXTURE_FAIL": "api"},
     )
-    c.run(
+    if doc and not any(s["package"] == "api" and s["status"] == "fail" for s in doc["steps"]):
+        c.discrepancy("mono fail: no step of api with status fail")
+    doc = c.run(
         "mono timeout",
         ["run", "--tier", "lite", "--scope", "web"],
         mono,
         expect=12,
+        reason="step_failed",
         env={"FIXTURE_SLEEP": "5"},
     )
+    if doc and not any(s["status"] == "timeout" for s in doc["steps"]):
+        c.discrepancy("mono timeout: no step with status timeout")
     c.run("mono unknown package", ["run", "--tier", "lite", "--scope", "nope"], mono, expect=2)
 
 
@@ -526,32 +611,17 @@ def scenario_prune(c: Caller, repo: Path) -> None:
         )
         if len(dry["removed"]) != len(real["removed"]):
             c.discrepancy("prune: the dry run and the real prune disagree")
-        if real["kept"] < 1:
-            c.discrepancy("prune: nothing kept; the newest clean pass must be kept")
+        if len(real["removed"]) < 1 or real["kept"] != 3:
+            c.discrepancy(
+                f"prune: expected some removed and 3 kept (the newest clean pass of each of the "
+                f"three repo and tier pairs), got {len(real['removed'])} removed, "
+                f"{real['kept']} kept"
+            )
     c.run("last after prune", ["last", "--tier", "lite"], repo, expect=0, output=False)
     c.run("last full after prune", ["last", "--tier", "full"], repo, expect=0, output=False)
 
 
-def main() -> int:
-    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    parser.add_argument("--work", type=Path, required=True, help="an empty or missing scratch dir")
-    parser.add_argument("--verifyctl", default="verifyctl", help="the verifyctl executable")
-    parser.add_argument("--schemas", type=Path, help="the repository's schemas/ directory")
-    parser.add_argument("--monorepo", type=Path, default=HERE.parent / "monorepo")
-    ns = parser.parse_args()
-    work: Path = ns.work.resolve()
-    if work.exists() and any(work.iterdir()):
-        print(f"{work} is not empty", file=sys.stderr)
-        return 2
-    work.mkdir(parents=True, exist_ok=True)
-    c = Caller(work, ns.verifyctl, ns.schemas.resolve() if ns.schemas else None)
-    c.out_dir.mkdir()
-    c.home.mkdir()
-    version = subprocess.run(
-        [ns.verifyctl, "--version"], capture_output=True, text=True, timeout=30
-    )
-    print(version.stdout.strip(), "| git", git(work, "--version").replace("git version ", ""))
-
+def run_all(c: Caller, monorepo: Path) -> None:
     single = make_single(c)
     base = git(single, "rev-parse", "main")
     scenario_single(c, single)
@@ -559,12 +629,67 @@ def main() -> int:
     scenario_break_and_fix(c, workers, base)
     scenario_lead(c, single, base)
     scenario_hang(c, single)
-    scenario_monorepo(c, make_monorepo(c, ns.monorepo))
+    scenario_monorepo(c, make_monorepo(c, monorepo))
     scenario_prune(c, single)
 
-    print(f"\n{c.calls} verifyctl calls; {len(c.discrepancies)} discrepancies")
+
+def _raise_interrupt(signum: int, _frame: Any) -> None:
+    raise KeyboardInterrupt(f"signal {signum}")
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=(__doc__ or "").split("\n\n")[0])
+    parser.add_argument("--work", type=Path, required=True, help="an empty or missing scratch dir")
+    parser.add_argument("--verifyctl", default="verifyctl", help="the verifyctl executable")
+    parser.add_argument("--schemas", type=Path, help="the repository's schemas/ directory")
+    parser.add_argument(
+        "--no-schema-check",
+        action="store_true",
+        help="run without validating documents against the schemas",
+    )
+    parser.add_argument("--monorepo", type=Path, default=HERE.parent / "monorepo")
+    ns = parser.parse_args()
+    schemas = ns.schemas.resolve() if ns.schemas else None
+    if not ns.no_schema_check:
+        if schemas is None:
+            print("--schemas is required (or pass --no-schema-check)", file=sys.stderr)
+            return 2
+        try:
+            import jsonschema  # noqa: F401
+            import referencing  # noqa: F401
+        except ImportError:
+            print(
+                "the jsonschema package is required to validate documents "
+                "(or pass --no-schema-check)",
+                file=sys.stderr,
+            )
+            return 2
+    work: Path = ns.work.resolve()
+    if work.exists() and any(work.iterdir()):
+        print(f"{work} is not empty", file=sys.stderr)
+        return 2
+    work.mkdir(parents=True, exist_ok=True)
+    c = Caller(work, ns.verifyctl, None if ns.no_schema_check else schemas)
+    c.out_dir.mkdir()
+    c.home.mkdir()
+    signal.signal(signal.SIGTERM, _raise_interrupt)  # stop what was started, then report
+    signal.signal(signal.SIGHUP, _raise_interrupt)
+    try:
+        version = subprocess.run(
+            [ns.verifyctl, "--version"], capture_output=True, text=True, timeout=30, env=c.env()
+        )
+        print(version.stdout.strip(), "| git", git(work, "--version").replace("git version ", ""))
+        run_all(c, ns.monorepo)
+    except BaseException as exc:  # noqa: BLE001 - report, stop what was started, do not traceback
+        c.discrepancy(f"the script stopped early: {type(exc).__name__}: {exc}")
+    finally:
+        c.stop_started()
+
+    note = "; schema validation was SKIPPED" if ns.no_schema_check else ""
+    print(f"\n{c.calls} verifyctl calls; {len(c.discrepancies)} discrepancies{note}")
     for d in c.discrepancies:
         print(f"  - {d}")
+    print(f"scratch directory left in place: {work}")
     return 1 if c.discrepancies else 0
 
 

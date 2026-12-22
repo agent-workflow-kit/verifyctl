@@ -19,9 +19,16 @@ section "Calling verifyctl from a tool") and imports nothing from the package.
   `last`, `prune`, `validate`, `show-declaration`, `error`) with the `jsonschema` package; every
   `--output` file was compared with the same call's stdout. The caller reads each exit code as the
   README table says and records a discrepancy if the exit code, the `reason`, the schema or the
-  agreement of exit code and `result` differs from what is documented.
-- The script ran twice from an empty scratch directory (47 calls each): both runs ended with
-  **0 discrepancies**. The lines below are from the first run unless stated.
+  agreement of exit code and `result` differs from what is documented. The expected exit codes
+  and reasons are written into the script by its author from the README table; the "reading" text
+  it prints beside each call is informational and asserts nothing. Beyond that, the script asserts
+  the specific claims made below (coverage `all`, step statuses, signal 15, prune counts, a
+  `last` pass that is an ancestor of `HEAD`, both processes of the hung step gone). Without the
+  `jsonschema` package or `--schemas` the script refuses to run unless `--no-schema-check` is
+  given, and then says so on its last line.
+- The script ran from an empty scratch directory (47 calls): **0 discrepancies**. Two earlier
+  independent runs of the first version of the script also gave 47 calls and 0 discrepancies. A
+  deliberate mutation (a wrapper that turns exit 12 into 1) was reported as discrepancies.
 
 ## Observations
 
@@ -56,9 +63,9 @@ Three linked worktrees of one repository, each with one committed change, run
 | Step | Exit | Observation |
 |---|---|---|
 | a committed worker without `--base` | 22 | `no_changes`: the README warns about exactly this |
-| three workers in three trees together | 0, 0, 0 | all three finished in 2.4 s wall time; recorded times overlap: different trees do not block each other |
+| three workers in three trees together | 0, 0, 0 | all three finished in about 2.5 s wall time; recorded times overlap: different trees do not block each other |
 | a second run in a tree whose run is in progress, `--wait 0` | 20 | `refused`, `busy`: read as "try again later" |
-| the same with `--wait 30s` | 0 | waited for the holder (2.3 s), then passed |
+| the same with `--wait 30s` | 0 | waited for the holder (about 3 s), then passed |
 | the holding run | 0 | unaffected by the refused and the waiting run |
 
 ### (c) A worker breaks a check and fixes it
@@ -88,12 +95,12 @@ caller sends SIGTERM to the `verifyctl` it started (never SIGKILL) and waits.
 
 | Step | Exit | Observation |
 |---|---|---|
-| after the caller's timeout and SIGTERM | 12 | `fail`, `interrupted`; the step is `interrupted`, signal 15; the `--output` file exists and equals stdout; the step's process (its pid was written by the step to a file) is gone |
+| after the caller's timeout and SIGTERM | 12 | `fail`, `interrupted`; the step is `interrupted`, signal 15; the `--output` file exists and equals stdout; the step's `sh` and its `sleep` child (both pids written by the step to files) are gone |
 | the next run in that tree | 0 | no `stale_step`, no `busy`: the lock and the step entry were cleaned up |
 
 ### (f) JSON and `--output`
 
-All 47 documents of each run validated against their schema, including the error envelopes and
+All 47 documents of the run validated against their schema, including the error envelopes and
 dry runs. Each `--output` file was equal to the stdout of its call, also for error exits (the
 envelope). Not exercised here: `--output` after SIGKILL (documented to leave no file).
 
@@ -101,22 +108,71 @@ envelope). Not exercised here: `--output` after SIGKILL (documented to leave no 
 
 After 8 more runs (about 24 records in all): `prune --older-than 1s --dry-run` and the real
 `prune --older-than 1s` agreed (21 removed, 3 kept: the newest clean pass of each of the three
-repo and tier pairs); `last --tier lite` and `last --tier full` still found their passes.
+repo and tier pairs; the script asserts some removed and exactly 3 kept); `last --tier lite` and `last --tier full` still found their passes.
 
 ## Not exercised
 
-- `stale_step` and `untrusted_tree` (they need a surviving step or a second user), SIGKILL of
-  `verifyctl`, macOS and WSL (#18), a clone with no `origin`, a tree that changes during a run.
-  All are covered by the test suite or by other records ([`release-readiness.md`](release-readiness.md)).
+- Exit 1 (internal error), `stale_step` and `untrusted_tree` (they need a surviving step or a
+  second user), the `interrupted` error envelope (SIGTERM before the first step started, for
+  instance while waiting for the lock), SIGKILL of `verifyctl`, macOS and WSL (#18), a clone with
+  no `origin`, a tree that changes during a run. Some are covered by the test suite or by other
+  records ([`release-readiness.md`](release-readiness.md)).
 - A real tool as the caller: the script is a stand-in. It follows the recommended convention
   literally, so a tool that follows the README should see the same. The maintainer decides whether
   that satisfies the criterion.
 
-## Interface changes needed: none
+## Interface gaps found
 
-No discrepancy between the documented interface and the observed behaviour, no code or schema
-change, and nothing in the README convention that the caller could not do. Notes that are not
-gaps, for whoever writes the first real caller:
+The first criterion is **provisionally met**: no call of the exercise needed a code or schema
+change. Reading the interface as a caller and reproducing edge cases afterwards found the gaps
+below. None is fixed here: each would add a field or change behaviour that the schemas and other
+tools rely on, so each is an **open decision for the maintainer before the 1.0 freeze**. The
+README gained clarifications of existing behaviour for G1 (advice), G2, G3, G5 and G8; they change
+no behaviour.
+
+| # | Gap | Severity |
+|---|---|---|
+| G1 | `last` does not notice a change of the declaration | high |
+| G2 | `busy` and `stale_step` carry no structured run id or session | medium |
+| G3 | exit 12 is also the `interrupted` error envelope, which the README did not describe | medium |
+| G4 | no command reads a record or log by run id | medium |
+| G5 | `step_failed` covers fail, timeout, error and could-not-stop | low |
+| G6 | the no-result outcomes differ per command | low |
+| G7 | schemas forbid extra properties, with no stated additive-change policy | medium |
+| G8 | no machine-readable total of the step timeouts | low |
+
+**G1.** Reproduced on v0.12.4: record a clean pass, then change the `full` step of the user
+config declaration to `exit 1`, or remove the declaration. `last --tier full` still exits 0 with
+the old pass, while `run --tier full` reports `not_declared`. The record holds no digest of the
+declaration, `last` does not compare one, and `differs_from_base` is null for a user-config
+declaration. The caller's rule (`commit` equals `HEAD`, clean tree) cannot see it. Options: a
+digest in the record, in `last` and in the schemas, or a documented rule that a declaration edit
+invalidates `last` (the README now gives that as advice to callers).
+
+**G2.** The `busy` and `stale_step` envelopes carry only free text (`x-untrusted`), no run id or
+session. The README exit-20 row grouped three different cases; it now says to read `error.reason`.
+
+**G3.** Exit 12 is `fail`, or the error envelope `interrupted` (no result). The README did not
+mention the envelope; it now does.
+
+**G4.** A caller that loses a result (SIGKILL of the caller, lost stdout) cannot get it back: no
+command reads a record or log by run id. Deferred decision.
+
+**G5.** `step_failed` covers `fail`, `timeout`, `error` and a step that could not be stopped. The
+README now says to read `steps[].status`.
+
+**G6.** "Nothing to report" differs per command: `last` exits 10 with a `not_found` envelope,
+`show-declaration` exits 10 with a result whose source is none, `run` gives a `not_declared`
+result. All are documented; a caller must handle each form.
+
+**G7.** The schemas have `additionalProperties: false` and no policy says whether a 1.x release
+may add fields. Any new field would break a strict caller. A policy is needed before the freeze.
+
+**G8.** "Set the caller timeout above the step timeouts" is not a number the caller can read: the
+bound is the sum of the step timeouts, plus the lock wait, plus `kill_grace` per stopped step. The
+README now spells that out; there is still no machine-readable total.
+
+Notes that are not gaps, for whoever writes the first real caller:
 
 - `validate`, `show-declaration`, `last` and `prune` results have no `result` field: read their
   exit code (0, or 10 for no declaration or no pass).

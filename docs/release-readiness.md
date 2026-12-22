@@ -79,7 +79,7 @@ repos:
 | `run --tier lite --scope all` (own repository) | 12 | `fail`, `step_failed`: `ruff` and `format` failed on a new test file that was not formatted, `unit` passed. The tool caught a real fault of the change under test. |
 | `last --tier lite` | 10 | no clean pass: the failed run is not reported. |
 | `run --tier lite --scope all` after the fix | 0 | `pass`, coverage `all`. |
-| `run --tier full --scope all` (own repository) | see the table in the pull request | `make verify` through `verifyctl`. |
+| `run --tier full --scope all` (own repository) | 0 | `pass`: `make verify` through `verifyctl` (1985 passed, 1 skipped), also the 3.12 verify of this change. |
 | second public repository, `run --tier lite` | 22 | `no_changes` on a clean clone: not a pass, as documented. |
 | second public repository, `run --tier lite --scope all` | 0 | `pass`; the log holds the first lines of `git ls-files`. |
 | second public repository, `run --tier full --scope all` | 23 | `tier_missing`: the declaration has no `full`. |

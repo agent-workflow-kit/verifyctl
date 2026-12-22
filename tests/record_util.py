@@ -48,6 +48,11 @@ def result(run_id: str = "20261221T140000Z-aaaaaa", **over: Any) -> dict[str, An
         "steps": [step()],
     }
     document.update(over)
+    if "changed_files" not in over:  # the list that goes with the count
+        count = document["changed_count"]
+        document["changed_files"] = None if count is None else [f"f{i}" for i in range(count)]
+        document.setdefault("changed_files_truncated", False)
+        document.setdefault("changed_files_altered", 0)
     return document
 
 

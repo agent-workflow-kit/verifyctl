@@ -1418,6 +1418,9 @@ hold text chosen by a repository.
   "dirty": true,
   "changed_during_run": false,
   "changed_count": 3,
+  "changed_files": ["core/a.py", "core/b.py", "api/c.py"],
+  "changed_files_truncated": false,
+  "changed_files_altered": 0,
   "scope": {"requested": ["auto"], "coverage": "partial", "uncovered": [],
             "uncovered_repo_wide": false},
   "packages": ["core", "api"],
@@ -1459,9 +1462,6 @@ otherwise; [Declaration policy](#declaration-policy)) and, planned (#58), `wrapp
 them always prints them; they are absent only in records written by an older version.
 
 ### Changed files in the result
-
-> **Planned, not yet implemented (issue #59).** Specified ahead of the code, as the
-> first interface was; the implementing pull request removes this note.
 
 A run result (also a record and a dry run) has three fields next to `changed_count`, so that
 a caller can record what a check covered and notice a pass on an empty or unrelated change.

@@ -69,6 +69,15 @@ _FAIL = ("step_failed", "interrupted", "incomplete")
 _NOTHING = ("no_declaration", "not_enabled")
 
 
+def _check_listed(files: list[str], count: int | None) -> None:
+    if count is not None and len(files) > count:
+        raise ValueError("changed_files lists more than changed_count")
+    if any(len(name.encode("utf-8", errors="strict")) > 512 for name in files):
+        raise ValueError("a changed file is over 512 bytes")
+    if sum(len(name.encode("utf-8")) for name in files) > 16384:
+        raise ValueError("changed_files is over 16384 bytes")
+
+
 class RunResult(_Model):
     schema_version: Literal[1]
     run_id: Annotated[str, Field(pattern=rf"^{RUN_ID_PATTERN}$")]
@@ -94,6 +103,10 @@ class RunResult(_Model):
     dirty: bool | None
     changed_during_run: bool
     changed_count: Annotated[int, Field(ge=0)] | None
+    # The three below are absent in records written before they existed (None, then).
+    changed_files: Annotated[list[str], Field(max_length=200)] | None = None
+    changed_files_truncated: bool | None = None
+    changed_files_altered: Annotated[int, Field(ge=0, le=200)] | None = None
     scope: _Scope | None
     packages: list[Name]
     missing: list[Name]
@@ -124,6 +137,13 @@ class RunResult(_Model):
                 raise ValueError("nothing is declared")
         elif self.dirty is None or self.changed_count is None or self.scope is None:
             raise ValueError("dirty, changed_count and scope are required")
+        if "changed_files" in self.model_fields_set:
+            if (self.changed_files is None) != (self.changed_count is None):
+                raise ValueError("changed_files is null exactly when changed_count is")
+            if self.changed_files_truncated is None or self.changed_files_altered is None:
+                raise ValueError("changed_files needs changed_files_truncated and _altered")
+            if self.changed_files is not None:
+                _check_listed(self.changed_files, self.changed_count)
         if self.reason in ("no_changes", "no_steps") and self.steps:
             raise ValueError("no step can have run")
         return self

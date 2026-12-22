@@ -26,7 +26,7 @@ it on Python 3.12 and 3.13; `uv sync --python 3.12` switches the local environme
 | `gateway` | every child process, the clock and signal handlers |
 | `cli`, `output`, `errors` | command line, the JSON form of output, the error types |
 | `config`, `duration`, `yamlio` | user config, durations, strict YAML |
-| `tree`, `hardgit`, `changes` | working tree and repo id, hardened git, changed files |
+| `tree`, `hardgit`, `changes` | working tree and repo id, hardened git, changed files (`changes.shown_paths`: the bounded `changed_files` text of the result, D42) |
 | `select` | changed files to packages, run order |
 | `runner` | one step: environment, timeout, signals, session |
 | `declaration`, `declschema` | opt-in and loading of `.verifyctl.yaml`, its shape |

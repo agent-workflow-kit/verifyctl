@@ -54,6 +54,8 @@ _UNSAFE = re.compile(
     "]"
 )
 
+UNSAFE = _UNSAFE  # also used for the path text of ``changes.shown_paths``
+
 
 class _Removed:
     """The removed spans, held as machine integers: escape-heavy output has very many."""

@@ -9,16 +9,26 @@ the names in the directory), because ``git status`` is told to ignore submodules
 from __future__ import annotations
 
 import os
+import re
 import stat
 from collections.abc import Iterable
 from dataclasses import dataclass
 
 from .errors import ErrorCode, VerifyctlError
 from .hardgit import RepoGit
+from .logs import UNSAFE
 from .tree import WorkTree
 
 BASE_FILE_LIMIT = 256 * 1024
 SHALLOW_WALK_LIMIT = 1000  # commits looked at when HEAD moved past a pinned base
+
+MAX_SHOWN_PATHS = 200
+MAX_SHOWN_BYTES = 16384  # of path text in all
+MAX_SHOWN_PATH_BYTES = 512
+
+# What a path shows as U+FFFD: what step logs clean (which includes the lone surrogates that
+# ``surrogateescape`` makes of invalid bytes), and also tab, newline and carriage return.
+_PATH_UNSAFE = re.compile("[\t\n\r]|" + UNSAFE.pattern)
 
 Entries = dict[bytes, tuple[bytes, bytes]]  # path -> (mode, object name)
 
@@ -236,3 +246,43 @@ def write_changed_files(file: str, paths: Iterable[bytes]) -> None:
     fd = os.open(file, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     with os.fdopen(fd, "wb") as handle:
         handle.writelines(path + b"\0" for path in paths)
+
+
+@dataclass(frozen=True)
+class ShownPaths:
+    """The ``changed_files`` fields of a result (interface.md, Changed files in the result)."""
+
+    files: list[str]
+    truncated: bool
+    altered: int  # of the listed paths
+
+
+def _shown(path: bytes) -> tuple[str, bool]:
+    """``path`` as JSON-safe text, and whether it differs from the bytes on disk.
+
+    Each invalid byte and each control, invisible or bidirectional character becomes one
+    U+FFFD, one for one (no sequence is removed); text over 512 bytes is cut at a character.
+    """
+    text = _PATH_UNSAFE.sub("\ufffd", path.decode("utf-8", errors="surrogateescape"))
+    encoded = text.encode("utf-8")
+    if len(encoded) > MAX_SHOWN_PATH_BYTES:
+        text = encoded[:MAX_SHOWN_PATH_BYTES].decode("utf-8", errors="ignore")
+        return text, True
+    return text, text.encode("utf-8", errors="surrogateescape") != path
+
+
+def shown_paths(paths: Iterable[bytes]) -> ShownPaths:
+    """The first paths of the sorted list that fit 200 paths and 16384 bytes of text."""
+    files: list[str] = []
+    altered = 0
+    size = 0
+    truncated = False
+    for path in paths:
+        text, changed = _shown(path)
+        size += len(text.encode("utf-8"))
+        if len(files) == MAX_SHOWN_PATHS or size > MAX_SHOWN_BYTES:
+            truncated = True
+            break
+        files.append(text)
+        altered += changed
+    return ShownPaths(files, truncated, altered)

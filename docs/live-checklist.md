@@ -37,8 +37,8 @@ prerequisite is missing is skipped with the reason (`-rs`).
 | 2026-12-21 | Linux 5.15 (x86_64) | 2.34.1 | 3.13.6 | 10 passed, 2 skipped (git 2.54 hooks, reftable), after merging main |
 | 2026-12-21 | Linux 5.15 (x86_64) | 2.56.1 (system package, `/usr/bin/git`) | 3.12.8 | `make verify` 2119 passed, 1 skipped; `make live` 12 passed, 0 skipped (config-hooks and reftable tests ran); before any change |
 | 2026-12-21 | Linux 5.15 (x86_64) | 2.56.1 (system package) | 3.13.6 | `make verify` 2124 passed, 1 skipped; `make live` 16 passed, 0 skipped, with the reftable fix (D30) and the two new live tests |
-| 2026-12-21 | Linux 5.15 (x86_64) | 2.56.1 (system package) | 3.13.6 | `make verify` 2153 passed, 1 skipped; `make live` 16 passed, 0 skipped, final, after review round 1 (killed-`verifyctl` test now asserts the `stale_step` refusal) |
-| 2026-12-21 | Linux 5.15 (x86_64) | 2.56.1 (system package) | 3.12.8 | `make verify` 2124 passed, 1 skipped; `make live` 16 passed, 0 skipped, final |
+| 2026-12-21 | Linux 5.15 (x86_64) | 2.56.1 (system package) | 3.12.8 | `make verify` 2153 passed, 1 skipped; `make live` 16 passed, 0 skipped, final, after review round 2 (including the garbled-ref-name validation) |
+| 2026-12-21 | Linux 5.15 (x86_64) | 2.56.1 (system package) | 3.13.6 | `make verify` 2153 passed, 1 skipped; `make live` 16 passed, 0 skipped, final, after review round 2 (including the garbled-ref-name validation) |
 
 ### Findings of the git 2.56.1 run
 

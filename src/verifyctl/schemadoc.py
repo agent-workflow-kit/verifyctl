@@ -20,15 +20,19 @@ def _root() -> Traversable:
     packaged = resources.files("verifyctl").joinpath("schemas")
     if packaged.is_dir():
         return packaged
-    checkout = Path(__file__).resolve().parents[2] / "schemas"
-    if checkout.is_dir():
-        return checkout
-    raise VerifyctlError(ErrorCode.INTERNAL, "this installation has no schemas")
+    # Only a source checkout (its root holds pyproject.toml) may stand in for the packaged copy:
+    # a stray ``schemas/`` beside an installed package is not ours.
+    top = Path(__file__).resolve().parents[2]
+    if (top / "pyproject.toml").is_file() and (top / "schemas").is_dir():
+        return top / "schemas"
+    raise VerifyctlError(ErrorCode.INTERNAL, "this installation lacks its schemas")
 
 
 def _walk(directory: Traversable, prefix: str) -> list[str]:
     found: list[str] = []
     for entry in directory.iterdir():
+        if isinstance(entry, Path) and entry.is_symlink():
+            continue  # a link may lead out of the tree
         if entry.is_dir():
             found += _walk(entry, f"{prefix}{entry.name}/")
         elif entry.name.endswith(SUFFIX):

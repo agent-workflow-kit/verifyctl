@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import importlib.util
 import json
+import sys
 import zipfile
 from pathlib import Path
 from typing import Any
@@ -12,6 +14,8 @@ from hatchling.build import build_wheel
 
 from tests import schema_util
 from verifyctl import __version__, cli, schemadoc
+from verifyctl.errors import ErrorCode, VerifyctlError
+from verifyctl.output import SCHEMA_VERSION
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -121,8 +125,116 @@ def test_the_installed_copy_is_the_one_read(
         archive.extractall(tmp_path)
     packaged = tmp_path / "verifyctl"
     assert (packaged / "schemas" / "cli" / "run.json").is_file()
+    # A file only the packaged copy has: the checkout at ROOT must not be what is read.
+    (packaged / "schemas" / "zzz.json").write_text('{"packaged": true}\n')
     monkeypatch.setattr(
         schemadoc.resources, "files", lambda package: packaged
     )  # as an installed package resolves
-    assert schemadoc.names() == schema_util.names()
+    assert schemadoc._root() == packaged / "schemas"
+    assert schemadoc.names() == sorted([*schema_util.names(), "zzz"])
+    assert json.loads(schemadoc.read("zzz")) == {"packaged": True}
     assert json.loads(schemadoc.read("cli/run")) == schema_util.load("cli/run")
+
+
+def _no_package(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setattr(schemadoc.resources, "files", lambda package: tmp_path / "absent")
+
+
+def test_a_symlink_never_lists_or_reads_outside_the_tree(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "secret.json").write_text("{}")
+    root = tmp_path / "pkg" / "schemas"
+    root.mkdir(parents=True)
+    (root / "ok.json").write_text("{}")
+    (root / "dir").symlink_to(outside, target_is_directory=True)
+    (root / "file.json").symlink_to(outside / "secret.json")
+    monkeypatch.setattr(schemadoc.resources, "files", lambda package: tmp_path / "pkg")
+    assert schemadoc.names() == ["ok"]
+    with pytest.raises(VerifyctlError) as caught:
+        schemadoc.read("dir/secret")
+    assert caught.value.code is ErrorCode.USAGE
+
+
+def test_a_stray_schemas_directory_is_not_a_checkout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Without a packaged copy, ``schemas/`` two levels above the module counts only beside a
+    ``pyproject.toml``: an installation lacking its schemas is an internal error."""
+    site = tmp_path / "lib" / "site-packages"
+    (site / "verifyctl").mkdir(parents=True)
+    (tmp_path / "lib" / "schemas").mkdir()  # a stray directory
+    _no_package(monkeypatch, tmp_path)
+    monkeypatch.setattr(schemadoc, "__file__", str(site / "verifyctl" / "schemadoc.py"))
+    with pytest.raises(VerifyctlError) as caught:
+        schemadoc.names()
+    assert caught.value.code is ErrorCode.INTERNAL
+    assert "lacks its schemas" in caught.value.message
+    (tmp_path / "lib" / "pyproject.toml").write_text("")  # now it is a source checkout
+    assert schemadoc.names() == []
+
+
+def test_an_unparseable_schema_file_is_internal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root = tmp_path / "pkg" / "schemas"
+    root.mkdir(parents=True)
+    (root / "broken.json").write_text("{not json")
+    monkeypatch.setattr(schemadoc.resources, "files", lambda package: tmp_path / "pkg")
+    document, _ = verify(capsys, "schema", "broken", code=1)
+    assert document["error"]["code"] == "internal"
+    assert document["error"]["message"] == "schema 'broken' is not valid JSON"
+
+
+def _versions(node: Any) -> list[Any]:
+    if isinstance(node, dict):
+        own = (
+            [node["properties"]["schema_version"]["const"]]
+            if (
+                isinstance(node.get("properties"), dict)
+                and isinstance(node["properties"].get("schema_version"), dict)
+                and "const" in node["properties"]["schema_version"]
+            )
+            else []
+        )
+        return own + [v for child in node.values() for v in _versions(child)]
+    if isinstance(node, list):
+        return [v for child in node for v in _versions(child)]
+    return []
+
+
+def test_every_schema_version_const_is_the_one_constant() -> None:
+    found = {name: _versions(schema_util.load(name)) for name in schema_util.names()}
+    assert any(found.values())
+    for name, versions in found.items():
+        assert all(v == SCHEMA_VERSION for v in versions), name
+
+
+def _caller() -> Any:
+    spec = importlib.util.spec_from_file_location("caller", ROOT / "examples/caller/caller.py")
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules["caller"] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_the_example_caller_tells_an_error_envelope_from_a_result(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    caller = _caller()
+    assert cli.main(["--json", "schema", "nope"]) == 2
+    envelope = json.loads(capsys.readouterr().out)
+    assert caller.Caller.schema_for(None, "schema", envelope) == "cli/error"
+    assert caller.Caller.schema_for(None, "run", {"schema_version": 1, "dry_run": True}) == (
+        "cli/run-dry-run"
+    )
+
+
+def test_the_example_caller_reports_a_verifyctl_that_cannot_list_schemas(tmp_path: Path) -> None:
+    caller = _caller()
+    for exe in (str(tmp_path / "missing"), "false"):
+        with pytest.raises(caller.SchemasUnreadable):
+            caller.schemas_of_installed(exe)

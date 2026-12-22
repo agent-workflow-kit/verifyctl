@@ -142,7 +142,7 @@ class Caller:
         print(f"  !! DISCREPANCY: {text}")
 
     def schema_for(self, command: str, doc: dict[str, Any]) -> str:
-        if "error" in doc and len(doc) == 1:
+        if "error" in doc and set(doc) == {"schema_version", "error"}:
             return "cli/error"
         if command == "run":
             return "cli/run-dry-run" if doc.get("dry_run") else "cli/run"
@@ -635,6 +635,10 @@ def _raise_interrupt(signum: int, _frame: Any) -> None:
     raise KeyboardInterrupt(f"signal {signum}")
 
 
+class SchemasUnreadable(Exception):
+    """``verifyctl schema`` failed or printed something that is not JSON."""
+
+
 def schemas_of_installed(verifyctl: str) -> dict[str, Any]:
     """The schemas of the version under test, read through its own ``schema`` command."""
 
@@ -644,7 +648,11 @@ def schemas_of_installed(verifyctl: str) -> dict[str, Any]:
         )
         return json.loads(done.stdout)
 
-    return {name: ask(name) for name in ask("--list")["schemas"]}
+    try:
+        return {name: ask(name) for name in ask("--list")["schemas"]}
+    except (subprocess.CalledProcessError, OSError, json.JSONDecodeError) as exc:
+        detail = getattr(exc, "stderr", None) or exc
+        raise SchemasUnreadable(f"cannot read the schemas of {verifyctl}: {detail}") from exc
 
 
 def schemas_of_directory(directory: Path) -> dict[str, Any]:
@@ -682,11 +690,15 @@ def main() -> int:
                 file=sys.stderr,
             )
             return 2
-        schemas = (
-            schemas_of_directory(ns.schemas.resolve())
-            if ns.schemas
-            else schemas_of_installed(ns.verifyctl)
-        )
+        try:
+            schemas = (
+                schemas_of_directory(ns.schemas.resolve())
+                if ns.schemas
+                else schemas_of_installed(ns.verifyctl)
+            )
+        except SchemasUnreadable as exc:
+            print(exc, file=sys.stderr)
+            return 2
     work: Path = ns.work.resolve()
     if work.exists() and any(work.iterdir()):
         print(f"{work} is not empty", file=sys.stderr)

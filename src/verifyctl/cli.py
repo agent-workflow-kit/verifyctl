@@ -20,7 +20,7 @@ from verifyctl.duration import parse_duration
 from verifyctl.errors import ErrorCode, ExitCode, VerifyctlError
 from verifyctl.gateway import SubprocessGateway, SystemClock, signal_handlers
 from verifyctl.hardgit import HardGit, RepoGit
-from verifyctl.output import printable, render_json
+from verifyctl.output import SCHEMA_VERSION, printable, render_json
 from verifyctl.statedir import state_root
 
 PROG = "verifyctl"
@@ -61,7 +61,7 @@ def _prune(args: argparse.Namespace) -> Result:
         except VerifyctlError as error:  # what was removed is still to be reported
             warnings.append(f"{records.LOG} could not be written: {error.message}")
     payload = {
-        "schema_version": 1,
+        "schema_version": SCHEMA_VERSION,
         "dry_run": args.dry_run,
         "removed": [{"run_id": run_id, "repo": repo} for run_id, repo in pruned.removed],
         "kept": pruned.kept,
@@ -99,7 +99,7 @@ def _last(args: argparse.Namespace) -> Result:
     if record is None:
         raise VerifyctlError(ErrorCode.NOT_FOUND, f"no clean pass of tier {args.tier} for {repo}")
     payload = {
-        "schema_version": 1,
+        "schema_version": SCHEMA_VERSION,
         **{k: record[k] for k in ("repo", "tier", "run_id", "commit", "started", "finished")},
         "coverage": "all",
         "dirty": False,
@@ -114,11 +114,21 @@ def _last(args: argparse.Namespace) -> Result:
 def _schema(args: argparse.Namespace) -> Result:
     if args.list:
         found = schemadoc.names()
-        payload = {"schema_version": 1, "verifyctl_version": __version__, "schemas": found}
+        payload = {
+            "schema_version": SCHEMA_VERSION,
+            "verifyctl_version": __version__,
+            "schemas": found,
+        }
         return Result(payload, "\n".join(found), ExitCode.OK)
     text = schemadoc.read(args.name)
     # The document itself, not an envelope: its `$id` and `$schema` say what it is.
-    return Result(json.loads(text), text.rstrip("\n"), ExitCode.OK)
+    try:
+        document = json.loads(text)
+    except ValueError as error:
+        raise VerifyctlError(
+            ErrorCode.INTERNAL, f"schema {args.name!r} is not valid JSON"
+        ) from error
+    return Result(document, text.rstrip("\n"), ExitCode.OK)
 
 
 def _not_implemented(command: str) -> Handler:

@@ -640,8 +640,11 @@ Errors go to stderr. With `--json`, a command that has no result also prints an 
 stdout ([`schemas/cli/error.json`](../schemas/cli/error.json)):
 
 ```json
-{"error": {"code": "refused", "reason": "busy", "message": "another run holds this tree"}}
+{"schema_version": 1, "error": {"code": "refused", "reason": "busy",
+ "message": "another run holds this tree"}}
 ```
+
+The envelope carries `schema_version` first, like every result.
 
 A command that cannot write its output (a closed pipe or stdout, a full disk), or is interrupted
 while writing it, exits 1. A character that stdout or stderr cannot encode is printed as `?`;
@@ -875,33 +878,45 @@ the break.
 **Versions.** A JSON document of the interface carries its own `schema_version` (an integer,
 `1` today) as the first key: every `--json` result and error envelope, and `record.json`. It
 changes only with a breaking change to that document. The version of the tool (`--version`,
-`schema --list`) says which additive fields can exist. The other documents are versioned by
+`schema --list`) says which additive fields can exist. `schema NAME` prints a bare JSON Schema, not
+a result: it has no `schema_version`, and its version is the tool's (its `$id` and `--version`). A
+`log.jsonl` line is read with the schema of the major that wrote it. The other documents are versioned by
 what they are: the declaration by its `version` key, the config by the tool's own version (it has
 no version key: a key a version does not know is rejected, so a new key needs a new
-`verifyctl`), and each `log.jsonl` line by its `event` (a log outlives upgrades and mixes
-versions, so a line has no `schema_version`; fields added to it are optional in its schema).
+`verifyctl`; the declaration `version` bumps only for a breaking change to the declaration),
+and each `log.jsonl` line by its `event` (a log outlives upgrades and mixes versions, so a line has
+no `schema_version`; fields added to it are optional in its schema; a new `event` is additive and
+readers skip a line with an `event` they do not know).
 
 **Breaking** (a major version, a `!` commit, a new `schema_version` of the document): removing,
 renaming or retyping a field; making an optional field required or null where it was not; changing
-what a field, an exit code or a `reason` means, or the exit code of a result; a new value of an
-enum that a caller must act on (a new `result`, a new error `code`, a new `status`, a new
-`source`); tightening what a caller may send (a flag value, a declaration or config the tool
-used to accept and now rejects); removing or renaming a command or flag.
+what a field, an exit code or a `reason` means, or the exit code of a result; a new exit code for
+an outcome that already has one; a new value of an enum that a caller acts on per value (a new
+`result`, a new error `code`, a new `status`, a new `source`, a new `reason` of `not_declared`,
+which the caller table treats value by value); tightening what a caller may send (a flag value, a
+declaration or config the tool used to accept and now rejects); removing or renaming a command
+or flag. A rejection that fixes a defect or a security hole is allowed in a minor or patch
+release and is called out in the release notes: it is not a breaking change.
 
 **Additive** (a minor version, a `feat`): a new command; a new optional flag; a new field in a
-document; a new `reason` or error `reason` for a result that already is not a pass (`fail`,
-`not_declared`, a refused error), because callers are told below to treat a `reason` they do not
-know as the failure it belongs to; a new value of a field that documents itself as open (the
-`x-untrusted` texts); a new schema file; a looser validation. A pass never gets a new `reason`,
-and no existing outcome changes its exit code.
+document; a new `reason` of `fail`, or a new error `reason` of a refusal, because the caller acts
+the same on every such value (not a pass; read the message); a new exit code that belongs to a new
+command or a new optional flag; a new value of a field that documents itself as open (the
+`x-untrusted` texts); a new schema file; a looser validation; a new key in the declaration or the
+config, which is additive for the tool but is rejected by an older `verifyctl` (`extra=forbid`),
+so a file that uses it needs the newer tool. A pass never gets a new `reason`, and no existing
+outcome changes its exit code.
+
+The test for both lists is whether callers must act per value: a value they treat alike (not a
+pass) can be added, one they act on separately cannot.
 
 **What callers must do.**
 
 - Ignore fields they do not know. Never reject a document for an extra key.
 - Read `schema_version` and refuse (treat as an error, not as a pass) a document whose major is
   higher than the one the caller was written for.
-- Take `result: pass` with exit code 0 as the only pass. Treat any `result`, `reason`, `status`
-  or exit code not listed in the interface as not a pass.
+- Take `result: pass` with exit code 0 as the only pass. Treat any `result`, `code`, `reason`,
+  `status` or exit code not listed in the interface as not a pass, and read its message.
 - Read the exit code first, then the document; a document is not needed to know failure.
 
 **The shipped schemas stay strict.** They keep `additionalProperties: false`. They describe the
@@ -921,8 +936,9 @@ schema could not catch drift in the tool's own output. Consequences:
   and ignores the rest, as above.
 
 Deviations from the design guide section 13, recorded here: the guide does not say what is
-additive; the rule that a new `reason` of a non-pass is additive, and that callers must treat an
-unknown one as not a pass, is this tool's; the guide asks for no installed copy of the schemas,
+additive; the rule that a new `reason` of `fail` or of a refusal is additive (a new `reason` of
+`not_declared` is not, as callers act on it per value), and that callers must treat any unknown
+value as not a pass, is this tool's; the guide asks for no installed copy of the schemas,
 the `schema` command is this tool's.
 
 ## Locking

@@ -298,7 +298,7 @@ instead of trusting it.
 | 1 | internal error (including git missing or older than 2.34) | report it |
 
 **Errors without a result.** A command that has no result prints an error envelope instead,
-`{"error": {"code": ..., "message": ...}}` (see [`docs/interface.md`](docs/interface.md#errors)).
+`{"schema_version": 1, "error": {"code": ..., "message": ...}}` (see [`docs/interface.md`](docs/interface.md#errors)).
 Tell it from a result by the `error` key, then read `error.code`; `error.reason` is present only
 for `refused` (exit 20). Exit 12 is therefore either a result (`fail`) or the envelope with
 `code` `interrupted`, when the run was interrupted before its first step started (for instance

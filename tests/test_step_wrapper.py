@@ -6,10 +6,10 @@ line on real repositories.
 
 from __future__ import annotations
 
+import json
 import os
 import signal
 import stat
-import json
 import time
 from collections.abc import Iterator
 from pathlib import Path
@@ -21,9 +21,8 @@ from tests import schema_util
 from tests.proc_util import Tracker, needs_proc, needs_subreaper, needs_waitid
 from tests.run_util import ID, configure, project, record_dirs, verify
 from tests.test_runner import ANNOUNCE, GRACE, SLEEPER, Output, context, py
-from verifyctl import cli
+from verifyctl import cli, declaration
 from verifyctl import config as config_module
-from verifyctl import declaration
 from verifyctl.errors import ErrorCode, VerifyctlError
 from verifyctl.gateway import SubprocessGateway, SystemClock
 from verifyctl.runner import Interrupts, Step, StepCause, StepRunner, StepStatus
@@ -274,9 +273,7 @@ def test_a_wrapper_applies_to_a_user_config_declaration_and_every_tier(
     wrapper = script(tmp_path, "w", MARK)
     project(tmp_path, monkeypatch, None)
     declared = {"version": 1, "full": [{"run": ["sh", "-c", "echo hi"]}]}
-    configure(
-        {ID: {"enabled": True, "declaration": declared, "step_wrapper": [wrapper, "--"]}}
-    )
+    configure({ID: {"enabled": True, "declaration": declared, "step_wrapper": [wrapper, "--"]}})
     document, _ = verify(capsys, "run", "--tier", "full", "--scope", "all")
     assert document["declaration"]["source"] == "user_config"
     assert document["declaration"]["wrapped"] is True
@@ -388,6 +385,7 @@ def test_the_wrapper_gets_the_step_environment_and_dir(
 
 # --- the runner: real processes ---
 
+
 @pytest.fixture
 def tree(tmp_path: Path) -> Path:
     path = tmp_path / "tree"
@@ -473,9 +471,7 @@ def test_sigterm_to_the_run_stops_a_wrapped_step(
     wrapper = script(tree.parent, "w", CHILD)
     code = ANNOUNCE + f"spawn({SLEEPER!r})\nannounce()\ntime.sleep(60)\n"
     output.on("proc", 2, lambda: os.kill(os.getpid(), signal.SIGTERM))
-    result = wrapped_runner(interrupts, [wrapper, "--"]).run(
-        step(py(code)), context(tree), output
-    )
+    result = wrapped_runner(interrupts, [wrapper, "--"]).run(step(py(code)), context(tree), output)
     assert result.status is StepStatus.INTERRUPTED
     assert output.running() == []
 
@@ -488,9 +484,7 @@ def test_a_background_process_left_by_a_wrapped_step_is_stopped(
 ) -> None:
     wrapper = script(tree.parent, "w", EXEC)
     code = ANNOUNCE + f"spawn({SLEEPER!r})\nannounce()\n"
-    result = wrapped_runner(interrupts, [wrapper, "--"]).run(
-        step(py(code)), context(tree), output
-    )
+    result = wrapped_runner(interrupts, [wrapper, "--"]).run(step(py(code)), context(tree), output)
     assert result.status is StepStatus.PASS
     assert len(output.procs) == 2 and output.running() == []
 

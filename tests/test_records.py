@@ -57,8 +57,38 @@ def test_a_run_id_collision_takes_a_new_id(root: Path) -> None:
         first.write(result(first.run_id))
     with records.create_run(root, REPO, NOW, suffix=lambda: next(suffixes)) as second:
         pass
-    assert (first.run_id[-6:], second.run_id[-6:]) == ("aaaaaa", "bbbbbb")
+    assert (first.run_id[-6:], second.run_id[-6:]) == ("aaaaaa", "aaaaab")
     assert read(first)["run_id"] == first.run_id
+
+
+def test_a_run_started_in_the_same_second_gets_a_larger_id(root: Path) -> None:
+    # The id breaks ties between runs of one second (find_last, prune): a later run must not
+    # sort before an earlier one because its random suffix happened to be smaller.
+    suffixes = iter(["mmmmmm", "aaaaaa"])
+    with records.create_run(root, REPO, NOW, suffix=lambda: next(suffixes)) as first:
+        pass
+    with records.create_run(root, REPO, NOW, suffix=lambda: next(suffixes)) as second:
+        pass
+    assert (first.run_id[-6:], second.run_id[-6:]) == ("mmmmmm", "mmmmmn")
+    with records.create_run(root, REPO, NOW, suffix=lambda: "aaaaaa") as third:
+        pass
+    assert third.run_id[-6:] == "mmmmmo"
+
+
+def test_many_runs_of_one_second_are_ordered_as_made(root: Path) -> None:
+    ids = []
+    for _ in range(60):
+        with records.create_run(root, REPO, NOW) as run:
+            ids.append(run.run_id)
+    assert ids == sorted(ids)
+    assert len(set(ids)) == 60
+
+
+def test_a_run_of_another_second_is_not_held_to_the_ids_of_this_one(root: Path) -> None:
+    with records.create_run(root, REPO, NOW, suffix=lambda: "zzzzzz"):
+        pass
+    with records.create_run(root, REPO, NOW + timedelta(seconds=1), suffix=lambda: "aaaaaa") as run:
+        assert run.run_id.endswith("aaaaaa")
 
 
 @pytest.mark.parametrize("kind", ["file", "symlink"])
@@ -71,13 +101,12 @@ def test_something_else_of_the_name_counts_as_a_collision(root: Path, kind: str)
         taken.write_text("keep")
     else:
         taken.symlink_to(root.parent)
-    suffixes = iter(["aaaaaa", "bbbbbb"])
-    with records.create_run(root, REPO, NOW, suffix=lambda: next(suffixes)) as run:
-        assert run.run_id.endswith("bbbbbb")
+    with records.create_run(root, REPO, NOW, suffix=lambda: "aaaaaa") as run:
+        assert run.run_id.endswith("aaaaab")
 
 
 def test_collisions_do_not_loop_for_ever(root: Path) -> None:
-    with records.create_run(root, REPO, NOW, suffix=lambda: "aaaaaa"):
+    with records.create_run(root, REPO, NOW, suffix=lambda: "zzzzzz"):
         pass
     with pytest.raises(VerifyctlError) as raised:
         records.create_run(root, REPO, NOW, suffix=lambda: "aaaaaa")

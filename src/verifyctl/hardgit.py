@@ -509,6 +509,31 @@ class RepoGit:
         """False also for a commit that is not in this clone."""
         return self._read("merge-base", "--is-ancestor", commit, head).returncode == 0
 
+    def reaches(self, head: str, target: str, limit: int) -> bool:
+        """Whether ``target`` is ``head`` or lies below it, looking at ``limit`` commits at most.
+
+        Reads each commit itself and never the history below ``target``, so it also works
+        where that history is cut (a shallow clone: ``is_ancestor`` would walk into the cut).
+        A commit that cannot be read, or the limit, answers False.
+        """
+        queue = [head]
+        seen: set[str] = set()
+        while queue and len(seen) < limit:
+            name = queue.pop()
+            if name == target:
+                return True
+            if name in seen:
+                continue
+            seen.add(name)
+            done = self._read("cat-file", "commit", name)
+            if done.returncode != 0:
+                continue
+            for line in done.stdout.split(b"\n\n", 1)[0].split(b"\n"):
+                parent = line.removeprefix(b"parent ")
+                if line.startswith(b"parent ") and _OBJECT_NAME.fullmatch(parent):
+                    queue.append(parent.decode("ascii"))
+        return False
+
     # listings (all NUL-terminated records)
 
     def ls_tree(self, commit: str) -> bytes:

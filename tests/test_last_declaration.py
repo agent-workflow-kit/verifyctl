@@ -79,7 +79,12 @@ def test_nothing_declared_has_a_null_digest(
 ) -> None:
     project(tmp_path, monkeypatch, None)
     document, _ = verify(capsys, "run", "--tier", "full", code=10)
-    assert document["declaration"] == {"source": "none", "differs_from_base": None, "digest": None}
+    assert document["declaration"] == {
+        "source": "none",
+        "differs_from_base": None,
+        "digest": None,
+        "read_from": None,
+    }
 
 
 def test_a_dry_run_shows_the_digest_a_run_would_record(

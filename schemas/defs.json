@@ -81,6 +81,20 @@
             }
           ]
         },
+        "read_from": {
+          "description": "Which file ran: base under declaration_policy base_only, working_tree for a committed file otherwise; null for a user-config declaration or nothing declared; absent only in records written before it existed (interface.md, Declaration policy).",
+          "anyOf": [
+            {
+              "enum": [
+                "working_tree",
+                "base"
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "digest": {
           "description": "sha256 of the effective declaration (interface.md, Declaration digest); null when nothing was declared; absent only in records written before it existed.",
           "anyOf": [

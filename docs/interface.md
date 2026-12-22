@@ -9,11 +9,11 @@ stable anchor and is not renamed.
 **Status: stable (1.0).** The interface is frozen; changes follow
 [Schema evolution](#schema-evolution).
 
-**Post-1.0 additions for callers that run from a hook** (issues #55 to #60 and #64) are specified
-here before they are implemented. Each such section starts with a "Planned" note naming its
-issue; until the note is gone the installed `verifyctl` does not have the feature, and the
-unchanged parts of this document are what 1.0 does. Every addition is additive under
-[Schema evolution](#schema-evolution); none changes an existing exit code, `reason` or enum.
+**Post-1.0 additions for callers that run from a hook** (issues #55 to #60 and #64) are in this
+document and in the installed `verifyctl`: `decide`, `--summary`, `declaration_policy`,
+`step_wrapper`, `changed_files`, `show-run` and `--deadline`. Every addition is additive under
+[Schema evolution](#schema-evolution); none changes an existing exit code, `reason` or enum
+(`deadline` is a new `reason` of `fail`, which the policy lists as additive).
 
 ## Concepts
 

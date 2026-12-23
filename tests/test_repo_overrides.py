@@ -48,7 +48,9 @@ def test_a_repo_value_replaces_the_global_one(tmp_path: Path) -> None:
 
 
 def test_extra_drop_env_only_adds_and_has_no_duplicates(tmp_path: Path) -> None:
-    loaded = load({"drop_env": ["A", "B"], "repos": {ID: {"extra_drop_env": ["B", "C", "C"]}}}, tmp_path)
+    loaded = load(
+        {"drop_env": ["A", "B"], "repos": {ID: {"extra_drop_env": ["B", "C", "C"]}}}, tmp_path
+    )
     assert loaded.drop_env_for(ID) == ["A", "B", "C"]
     assert loaded.drop_env == ["A", "B"]  # the global list is untouched
 
@@ -201,7 +203,7 @@ ENV = json.dumps(
         "lite": [
             {
                 "name": "env",
-                "run": ["sh", "-c", "echo \"[${GLOBAL_V-gone}][${EXTRA_V-gone}][${KEPT_V-gone}]\""],
+                "run": ["sh", "-c", 'echo "[${GLOBAL_V-gone}][${EXTRA_V-gone}][${KEPT_V-gone}]"'],
             }
         ],
     }
@@ -219,9 +221,7 @@ def test_extra_drop_env_is_withheld_from_steps_with_the_global_list_still_applie
     document, _ = verify(capsys, "run", "--tier", "lite")
     assert Path(document["steps"][0]["log"]).read_text() == "[gone][e][k]\n"
     digest_before = document["declaration"]["digest"]
-    configure(
-        {ID: {"enabled": True, "extra_drop_env": ["EXTRA_V"]}}, drop_env=["GLOBAL_V"]
-    )
+    configure({ID: {"enabled": True, "extra_drop_env": ["EXTRA_V"]}}, drop_env=["GLOBAL_V"])
     document, _ = verify(capsys, "run", "--tier", "lite")
     assert Path(document["steps"][0]["log"]).read_text() == "[gone][gone][k]\n"
     assert document["declaration"]["digest"] != digest_before  # the effective drop_env counts

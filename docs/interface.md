@@ -18,7 +18,7 @@ document and in the installed `verifyctl`: `decide`, `--summary`, `declaration_p
 **Further post-1.0 additions** (issues #69, #72 to #77 and #79) are specified the same way: each
 has a "Planned" note naming its issue, which the implementing pull request removes. They are the
 [repository binding and `repo_defaults`](#binding-an-entry-to-its-repository) (#69, done),
-[hooks](#hooks) (#72), [labels](#labels) (#73, done), the [`runs`](#runs) command (#74, done),
+[hooks](#hooks) (#72, done), [labels](#labels) (#73, done), the [`runs`](#runs) command (#74, done),
 [`validate --probe`](#validate) (#75), [parallel packages](#parallel-packages) (#76),
 [`globs`](#globs) (#77, done) and the [per-repo overrides](#config) (#79). Each is additive: a new
 optional key, flag, field or command, or a new `reason` of `fail`; none changes what an existing
@@ -291,7 +291,7 @@ parent is called, as `locate` reads it). Two common dirs
   `clone` that gives no common dir stays fail closed, also an inode of 0, which is no identity. This also tightens a
   damaged `local/` clone, which used to match nothing (see the release note in D46).
 - **`repo_defaults`.** A top-level `repo_defaults` mapping holds `declaration_policy`,
-  `step_wrapper` and `require_clone` (and `hooks` from #72), with the same values as the
+  `step_wrapper` and `require_clone` (and `hooks`), with the same values as the
   per-repo keys; any other key is `invalid_config`.
   Inheritance is **per key**: an entry that sets `step_wrapper` still gets the default
   `declaration_policy`, and one that sets `hooks.pre_run` still gets the default `post_run`. This
@@ -794,9 +794,6 @@ attaches a short caller-chosen label to the run, so that a result, a record and 
 
 #### Hooks
 
-> **Planned, not yet implemented (issue #72).** Specified ahead of the code; the implementing
-> pull request removes this note.
-
 A **hook** is a command of the user that runs before the first step (`pre_run`) or after the last
 (`post_run`) of a [`run`](#run) or [`decide`](#decide), for example to tell a person or to write
 the run to a journal. `verifyctl` knows nothing of any caller's own hooks ([Calling from a
@@ -866,11 +863,18 @@ hook is the user's own command, with the caller's full permissions.
   counted, as no step started: a broken hook of the user's must not trap a worker. That makes
   "make `pre_run` fail" one more way to get an `allow` for a session that can break the hook (it
   can if it can write the hook's inputs; see below), listed with the others under `decide`.
+  A warning on stderr says so (not when the hook was interrupted, which is its own error, nor
+  when it left a process behind, which has its own warning), as for `post_run`, with the status and the exit code but no log
+  text and no argv: `hook pre_run did not pass: fail (exit 3); see show-run RUN_ID --log hook:pre_run`.
+  `post_run`, if configured, still runs after it, with `VERIFYCTL_RESULT` `fail` and
+  `VERIFYCTL_REASON` `hook_failed`, unless the hook left a process behind (see below).
 - **`post_run` does not pass:** the result, `reason` and exit code are **unchanged**; the failure
   is in the record's `hooks.post_run` and a warning on stderr. A post-run hook never changes what
   was recorded about the steps.
 - **A signal or the deadline:** a running hook is stopped as a step is; a `post_run` that has not
-  started is not started (its status stays `not_run`). A signal during `post_run` stops the hook
+  started is not started (its status stays `not_run`); the same holds when a hook (or a step) left
+  a process behind that could not be stopped: its lock entry stays for the next run to find and no
+  `post_run` starts. A signal during `post_run` stops the hook
   and changes nothing else: the result was final when the final record was written.
 - **Counted against `--deadline`:** yes; the time is wall time from the command line.
 
@@ -884,7 +888,8 @@ both null. It is not in the [digest](#declaration-digest). A dry run runs no hoo
 plus `kill_grace` plus 7 seconds for each, included in `total_s`.
 `show-run RUN_ID --log hook:pre_run` (or `hook:post_run`) reads a hook's log; the file is opened
 as `hook-pre_run.log` or `hook-post_run.log`, by constructed name, as for a step's; a run with no
-such hook or no log for it is `not_found` (exit 10), as a step with no log.
+such hook or no log for it is `not_found` (exit 10), as a step with no log; a name that is neither
+`pre_run` nor `post_run` (`--log hook:bogus`) is a usage error.
 
 **What it does not protect.** A hook runs with the caller's permissions and is only as safe as
 the command the user wrote and the environment it inherits. **A hook that reads or executes
@@ -1284,7 +1289,7 @@ The record directory stays private; this command is the supported way to read it
   command reads no config), with the same fixed header line as the summary and the window and
   cut rules of the [failure summary](#failure-summary). With `--json` the document is
   [`schemas/cli/show-run-log.json`](../schemas/cli/show-run-log.json) (`schema_version`, `run_id`,
-  `position`, `name`, `header`, `tail`, `bytes`; `name` and `tail` `x-untrusted`); without it, the header line
+  `position` (an integer, or null for a `hook:` selector), `name`, `header`, `tail`, `bytes`; `name` and `tail` `x-untrusted`); without it, the header line
   and then the tail as plain text.
 - **Unknown id:** exit 10 with the error envelope `code` `not_found`, as `last` does for no
   pass; so is a pruned run.
@@ -1664,7 +1669,7 @@ file. New untracked files do not count. It does not change `result`. If the stat
 ### Why a step did not pass
 
 `steps[].status` and `steps[].cause` are the whole machine-readable account; the exit code of
-the run is 12 for all of them (`reason` `step_failed`, `interrupted` or `deadline`).
+the run is 12 for all of them (`reason` `step_failed`, `interrupted`, `deadline` or, for a configured `pre_run` that did not pass, `hook_failed`).
 
 | `status` | `cause` | `exit_code`, `signal` | Meaning | The caller should |
 |---|---|---|---|---|
@@ -1994,8 +1999,7 @@ would run.
 pass ([Why a step did not pass](#why-a-step-did-not-pass)). A record written by an earlier
 version has no `cause`.
 
-A run that has the features below also prints, always in a version that has them and absent
-only in older records: `labels` ([Labels](#labels), #73), `hooks` ([Hooks](#hooks), #72, with
+A run that has the features below also prints, always in a version that has them (the schema does not require them, like `labels`: an older record re-serialised may omit them): `labels` ([Labels](#labels), #73), `hooks` ([Hooks](#hooks), #72, with
 `pre_run` and `post_run` each null or a step-like object), and, **only for a run whose declaration
 set `parallel_packages`**, `concurrency` ([Parallel packages](#parallel-packages), #76). A dry
 run also has `selection`: one entry per declared package, in the serial order of the whole
@@ -2054,16 +2058,15 @@ read back; a caller that needs `changed_files` after it lost stdout reads it wit
 A dry run says how long the real run can take, so that a caller can set its own time limit:
 
 ```json
-"time_bound": {"steps_s": 600, "stop_s": 51, "lock_wait_s": 60, "total_s": 711}
+"time_bound": {"steps_s": 600, "stop_s": 51, "hooks_s": 0, "lock_wait_s": 60, "total_s": 711}
 ```
 
 All are seconds. `steps_s` is the sum of the timeouts of the steps that would run, `stop_s` is
 `kill_grace` (the repository's, #79) plus 7 seconds for each of them (SIGTERM and the grace, 5 seconds for the output to
 close and, once more, up to 2 seconds to release a group that cannot be killed: Step execution), `lock_wait_s` the wait in force (`--wait` or `lock_wait`; 0 when
-nothing is declared, because that run takes no lock) and `total_s` their sum. With a configured
-[hook](#hooks) there is also `hooks_s`, in the sum (#72): for each configured hook that would run,
-its `hook_timeout` plus `kill_grace` plus 7 seconds; the field is present in a version that has it
-and is 0 when none is configured. For a run that [runs packages in parallel](#parallel-packages) the bound is still this
+nothing is declared, because that run takes no lock) and `total_s` their sum. [Hooks](#hooks) add `hooks_s`, in the sum (#72): for each configured hook that would run,
+its `hook_timeout` plus `kill_grace` plus 7 seconds; `hooks_s` is always present (in a version that
+has it) and is 0 when no hook would run. For a run that [runs packages in parallel](#parallel-packages) the bound is still this
 serial sum, which it never exceeds. It is the worst
 case, every step running to its timeout, and holds for a run that is not interrupted. It does not
 include the git calls that find the working tree and its changes, which are each limited to 60
@@ -2107,7 +2110,10 @@ declaration or config the tool used to accept and now rejects); removing or rena
 or flag. A rejection that fixes a defect or a security hole is allowed in a minor or patch
 release and is called out in the release notes: it is not a breaking change.
 
-**Additive** (a minor version, a `feat`): a new command; a new optional flag; a new field in a
+**Additive** (a minor version, a `feat`): a value outside the old domain of a field that only a new opt-in selector
+returns, which a caller never sends unless it asks (`show-run --log hook:NAME` returns `position` null; #72); a new `reason`
+of `fail` that occurs only when the user configured the feature (`hook_failed`, only with a hook; like `deadline`
+with `--deadline`); a new command; a new optional flag; a new field in a
 document; a new `reason` of `fail`, because the caller acts the same on every such value (not a
 pass; read the message); a new exit code that belongs to a new
 command or a new optional flag; a new value of a field that documents itself as open (the
@@ -2299,7 +2305,7 @@ Config is read strictly, and every refusal is `invalid_config`:
   first absolute. A `clone`, `git_bin`, `mask_env`, `drop_env` or `extra_drop_env` value that cannot be encoded as UTF-8 (it holds a
   lone surrogate) is refused.
 - **`repo_defaults`:** only `declaration_policy`, `step_wrapper` (as for an entry) and
-  `require_clone` (a boolean); other keys, `null` and a `hooks` key (until #72) are refused.
+  `require_clone` (a boolean); other keys and `null` are refused. `hooks` is a mapping of `pre_run` and `post_run`, as for an entry.
 - **Merge:** each file is validated on its own, also where a later one overrides it. That a
   `local/` id has a `clone` is checked after the merge.
 
@@ -2400,7 +2406,7 @@ tests against real `git worktree add` worktrees under a root outside the reposit
 ## Hooks, audit and TUI
 
 `verifyctl` has [hooks](#hooks) of its own since #72 (user-configured `pre_run` and `post_run`
-commands); until that issue is implemented it has none. It has no `audit.jsonl` as it takes
+commands). It has no `audit.jsonl` as it takes
 no external action, no `--actor` or `--decision-id`, no scheduled command and no TUI (the
 [`runs`](#runs) command is the non-interactive browse view);
 [Calling from a hook](#calling-from-a-hook) is about being called from someone else's. See [`design.md`](design.md#deviations-from-the-design-guide).

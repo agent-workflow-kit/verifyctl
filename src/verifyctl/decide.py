@@ -13,6 +13,7 @@ import argparse
 import os
 import re
 import sys
+from collections.abc import Callable
 from dataclasses import dataclass
 from enum import Enum
 from typing import Any
@@ -54,6 +55,9 @@ class Row:
 ROWS: dict[tuple[str, str | None], Row] = {
     ("pass", None): Row("pass", Count.NEVER, "the check passed"),
     ("fail", "step_failed"): Row("step_failed", Count.IF_STARTED, "a step failed"),
+    ("fail", "hook_failed"): Row(
+        "hook_failed", Count.IF_STARTED, "the pre-run hook did not pass; no step ran"
+    ),
     ("fail", "interrupted"): Row("interrupted", Count.IF_STARTED, "the check was interrupted"),
     ("fail", "deadline"): Row("deadline", Count.IF_STARTED, "the check ran out of time"),
     ("not_declared", "no_declaration"): Row(
@@ -277,9 +281,14 @@ def _error_row(error: BaseException) -> str:
     return "internal"
 
 
-def _outcome(document: dict[str, Any], warnings: list[str], release: Any = None) -> run.Outcome:
+def _outcome(
+    document: dict[str, Any],
+    warnings: list[str],
+    release: Any = None,
+    post: Callable[[], run.PostRun] | None = None,
+) -> run.Outcome:
     kwargs: dict[str, Any] = {} if release is None else {"release": release}
-    return run.Outcome(document, "", ExitCode.OK, tuple(warnings), **kwargs)
+    return run.Outcome(document, "", ExitCode.OK, tuple(warnings), post=post, **kwargs)
 
 
 def execute(args: argparse.Namespace) -> run.Outcome:
@@ -324,7 +333,9 @@ def execute(args: argparse.Namespace) -> run.Outcome:
     except BaseException:
         outcome.release()
         raise
-    return _outcome(document, [*warnings, *outcome.warnings], outcome.release)
+    # The hook that follows the run is called by the command line, after ``--output``: the
+    # document of ``decide`` has no field for it, and only its warnings matter.
+    return _outcome(document, [*warnings, *outcome.warnings], outcome.release, outcome.post)
 
 
 def _failed(

@@ -765,6 +765,7 @@ def test_a_dry_run_gives_the_bound_on_the_time_a_run_can_take(
     assert document["time_bound"] == {
         "steps_s": 120,
         "stop_s": 2 * (4 + 5 + 2),
+        "hooks_s": 0,
         "lock_wait_s": 20,
         "total_s": 120 + 22 + 20,
     }
@@ -781,6 +782,7 @@ def test_the_time_bound_of_a_run_that_has_no_step_is_the_lock_wait(
     assert document["time_bound"] == {
         "steps_s": 0,
         "stop_s": 0,
+        "hooks_s": 0,
         "lock_wait_s": 20,  # the real run takes the lock before it looks for changes
         "total_s": 20,
     }
@@ -791,7 +793,13 @@ def test_the_time_bound_of_an_undeclared_tree_is_zero(
 ) -> None:
     project(tmp_path, monkeypatch, None)  # nothing declared: the real run takes no lock
     document, _ = verify(capsys, "run", "--tier", "lite", "--dry-run", code=10)
-    assert document["time_bound"] == {"steps_s": 0, "stop_s": 0, "lock_wait_s": 0, "total_s": 0}
+    assert document["time_bound"] == {
+        "steps_s": 0,
+        "stop_s": 0,
+        "hooks_s": 0,
+        "lock_wait_s": 0,
+        "total_s": 0,
+    }
 
 
 def test_a_dry_run_with_a_missing_tier_lists_the_steps_that_would_run(

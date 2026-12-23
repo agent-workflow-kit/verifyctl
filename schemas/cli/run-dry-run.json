@@ -237,6 +237,7 @@
       "required": [
         "steps_s",
         "stop_s",
+        "hooks_s",
         "lock_wait_s",
         "total_s"
       ],
@@ -257,7 +258,12 @@
           "minimum": 0
         },
         "total_s": {
-          "description": "The sum of the three.",
+          "description": "The sum of steps_s, stop_s, hooks_s and lock_wait_s.",
+          "type": "number",
+          "minimum": 0
+        },
+        "hooks_s": {
+          "description": "For each configured hook that would run, its hook_timeout plus kill_grace plus 7 s; 0 when none is configured (#72).",
           "type": "number",
           "minimum": 0
         }

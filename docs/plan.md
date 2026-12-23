@@ -67,7 +67,7 @@ to land with the code):
 | 4 | #73 (done) | `--label`, `labels` | none |
 | 5 | #74 (done) | `runs` | after #73 for `--label` filtering (done) |
 | 6 | #77 (done) | `globs`, dry-run `selection` | none; changes `declaration`, `select` and the digest |
-| 7 | #72 | hooks, `hook_failed`, `hooks_s` | after #69 (`repo_defaults`); uses the runner and the lock entry; touches `run`, `decide`, `show-run` |
+| 7 | #72 (done) | hooks, `hook_failed`, `hooks_s` | after #69 (`repo_defaults`); uses the runner and the lock entry; touches `run`, `decide`, `show-run` |
 | 8 | #75 | `validate --probe`, in one pull request | after #77 (`glob_unmatched`) and #72 (hook lookups): the whole feature is one change |
 | 9 | #76 | parallel packages, with the append-only lock form defined first | last and the largest; after #72 and #79; may be cut or deferred if the single-thread supervision rewrite is not safe |
 

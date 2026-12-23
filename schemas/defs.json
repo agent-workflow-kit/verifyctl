@@ -23,6 +23,7 @@
         "interrupted",
         "deadline",
         "incomplete",
+        "hook_failed",
         "no_declaration",
         "not_enabled",
         "no_changes",
@@ -331,6 +332,122 @@
         "x-untrusted": true
       },
       "description": "The caller's labels of the run (#73); values are masked; {} when none"
+    },
+    "hook": {
+      "description": "A hook as it ran (interface.md, Hooks): a step's fields without package, name and argv (the argv is the user's own and is not echoed). status not_run: not started.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "status",
+        "exit_code",
+        "signal",
+        "duration_s",
+        "log",
+        "truncated",
+        "cause"
+      ],
+      "properties": {
+        "status": {
+          "enum": [
+            "pass",
+            "fail",
+            "timeout",
+            "error",
+            "interrupted",
+            "not_run"
+          ]
+        },
+        "exit_code": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "signal": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "duration_s": {
+          "anyOf": [
+            {
+              "type": "number",
+              "minimum": 0
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "log": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "x-untrusted": true
+        },
+        "truncated": {
+          "type": "boolean"
+        },
+        "cause": {
+          "description": "Why the step ended other than by its own exit, timeout or interruption: not_started (the command or dir could not be used), not_stopped (processes of the step could not be stopped, or its exit status was lost; the next run in the tree is refused stale_step). Null otherwise. not_stopped can go with any status. Absent only in records written before it existed.",
+          "anyOf": [
+            {
+              "enum": [
+                "not_started",
+                "not_stopped"
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "hooks": {
+      "description": "The hooks of the run (#72): null where not configured. In record.json only when a hook is configured.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "pre_run",
+        "post_run"
+      ],
+      "properties": {
+        "pre_run": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/hook"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "post_run": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/hook"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
     }
   }
 }

@@ -30,6 +30,7 @@ from verifyctl.output import SCHEMA_VERSION, well_formed
 from verifyctl.runner import (
     DRAIN_S,
     KILL_WAIT,
+    HookRun,
     Interrupts,
     Step,
     StepCause,
@@ -55,11 +56,23 @@ UNDECLARED_REASON = {
 
 
 @dataclass(frozen=True)
+class PostRun:
+    """What ``Outcome.post`` found: the ``hooks`` object of the result, with ``post_run``, and the
+    warnings of the hook."""
+
+    hooks: dict[str, Any]
+    warnings: tuple[str, ...]
+
+
+@dataclass(frozen=True)
 class Outcome:
     payload: dict[str, Any]
     human: str
     exit_code: ExitCode
     warnings: tuple[str, ...] = ()
+    # The ``post_run`` hook, called once by the caller after everything that persists is done
+    # (``--output``, ``decide``'s counter); it never changes the result, reason or exit code.
+    post: Callable[[], PostRun] | None = None
     # Ends the run's signal handling. The caller calls it once the result has been delivered, so
     # that a signal between the record and the output cannot make the exit code disagree with it.
     release: Callable[[], None] = lambda: None
@@ -152,6 +165,8 @@ class _Run:
         self.read_from: str | None = None
         self.wrapped = False
         self.found: changes.Changes | None = None
+        # The hooks as the result shows them; null when none is configured (interface.md, Hooks).
+        self.hooks: dict[str, dict[str, Any] | None] = {"pre_run": None, "post_run": None}
         self.selection: Selection | None = None
         # The stored form: masked with the config's mask_env, like a step's output.
         try:
@@ -210,6 +225,7 @@ class _Run:
             "duration_s": round(self.clock.monotonic() - self.began, 3) if finished else None,
             "steps": steps,
             "labels": dict(self.labels),
+            "hooks": dict(self.hooks),
         }
 
 
@@ -321,7 +337,19 @@ def _time_bound(run: _Run, reason: str | None, planned: Sequence[Step]) -> dict[
     stop = len(planned) * (run.config.kill_grace_for(run.repo_id) + DRAIN_S + KILL_WAIT)
     undeclared = reason in UNDECLARED_REASON.values()  # the real run takes no lock
     wait = 0.0 if undeclared else run.config.lock_wait if run.args.wait is None else run.args.wait
-    return {"steps_s": steps, "stop_s": stop, "lock_wait_s": wait, "total_s": steps + stop + wait}
+    # Each hook that would run: its timeout, then what stopping it can take (interface.md, Hooks).
+    hooks = run.config.hooks_for(run.repo_id)
+    count = 0 if undeclared or not planned else sum(1 for h in (hooks.pre_run, hooks.post_run) if h)
+    hooks_s = count * (
+        run.config.hook_timeout + run.config.kill_grace_for(run.repo_id) + DRAIN_S + KILL_WAIT
+    )
+    return {
+        "steps_s": steps,
+        "stop_s": stop,
+        "hooks_s": hooks_s,
+        "lock_wait_s": wait,
+        "total_s": steps + stop + hooks_s + wait,
+    }
 
 
 def _plan(run: _Run, selection: Selection) -> list[Step]:
@@ -351,6 +379,55 @@ def _changed_during_run(repo: RepoGit, start: changes.Changes) -> bool:
         return True
 
 
+def _hook_json(result: StepResult | None, log: str | None, cut: bool) -> dict[str, Any]:
+    """A hook as the record shows it: a step's fields without package, name and argv."""
+    return {
+        "status": StepStatus.NOT_RUN.value if result is None else result.status.value,
+        "exit_code": None if result is None else result.exit_code,
+        "signal": None if result is None else result.signal,
+        "duration_s": None if result is None else result.duration_s,
+        "log": log,
+        "truncated": cut,
+        "cause": None if result is None or result.cause is None else result.cause.value,
+    }
+
+
+def _run_hook(
+    runner: StepRunner,
+    run: _Run,
+    lease: lock.Lease,
+    hook: HookRun,
+    argv: Sequence[str],
+    context: StepContext,
+    run_dir: records.RunDir,
+    secrets: tuple[str, ...],
+    warnings: list[str],
+) -> StepResult:
+    """One hook, as a step is run: its own session, the timeout, the stop, the leftover check,
+    the lock entry and a cleaned, masked, bounded log (``hook-<name>.log``). The outcome is
+    stored in ``run.hooks``; a hook that did not start (a signal came first) leaves it
+    ``not_run``."""
+    step = Step(
+        name=f"hook:{hook.name}", argv=argv, timeout_s=run.config.hook_timeout, package=None
+    )
+    log = StepLog(run.config.log_max_bytes_for(run.repo_id), secrets)
+    result = runner.run(
+        step, context, sink=log.write, observer=lock.LeaseObserver(lease, run.run_id), hook=hook
+    )
+    if result.status is StepStatus.NOT_RUN:
+        return result
+    saved_path, cut = None, False
+    try:
+        saved = log.save(run_dir.fd, os.path.abspath(run_dir.path), f"hook-{hook.name}.log")
+        saved_path, cut = saved.path, saved.truncated
+    except VerifyctlError as error:
+        warnings.append(f"hook {hook.name}: {error.message}")
+    run.hooks[hook.name] = _hook_json(result, saved_path, cut)
+    if result.error:
+        warnings.append(f"hook {hook.name}: {result.error}")
+    return result
+
+
 def _execute_steps(
     run: _Run,
     repo: RepoGit,
@@ -358,87 +435,132 @@ def _execute_steps(
     selection: Selection,
     found: changes.Changes,
     lease: lock.Lease,
+    stack: contextlib.ExitStack,
 ) -> Outcome:
     config, tier = run.config, run.tier
     root_state = state_root()
     plan = _plan(run, selection)
     warnings: list[str] = []
     steps = [_step_json(p, None, None, False) for p in selection.steps]
+    hooks = config.hooks_for(run.repo_id)
+    for name, argv in (("pre_run", hooks.pre_run), ("post_run", hooks.post_run)):
+        if argv:
+            run.hooks[name] = _hook_json(None, None, False)
 
     # The last check before the run exists: after this a record is written, and it must end
     # marked as not passed.
     _check(interrupts)
     run_dir = records.create_run(root_state, cast(str, run.repo_id), run.started_at)
+    # Closed with the run's signal handling (``Outcome.release``), after a ``post_run`` that
+    # writes into it.
+    stack.enter_context(run_dir)
     # From here a second signal must not raise: the record has to end as ``interrupted``.
     interrupts.abort_on_second = False
-    with run_dir:
-        run.run_id = run_dir.run_id
-        changed_file = os.path.join(os.path.abspath(run_dir.path), "changed-files")
-        changes.write_changed_files(changed_file, found.paths)
-        run_dir.write(run.document("fail", "incomplete", steps, finished=False))
+    run.run_id = run_dir.run_id
+    changed_file = os.path.join(os.path.abspath(run_dir.path), "changed-files")
+    changes.write_changed_files(changed_file, found.paths)
+    run_dir.write(run.document("fail", "incomplete", steps, finished=False))
 
-        context = StepContext(
-            tree=run.root,
-            run_id=run_dir.run_id,
-            tier=tier,
-            base_commit="" if found.base is None else found.base.merge_base,
-            changed_files=changed_file,
-            packages=selection.packages,
-        )
-        runner = StepRunner(
-            SubprocessGateway(),
-            run.clock,
-            interrupts,
-            env=os.environ,
-            kill_grace=config.kill_grace_for(run.repo_id),
-            drop_env=config.drop_env_for(run.repo_id),
-            wrapper=config.repo(run.repo_id).step_wrapper or (),
-        )
-        secrets = secret_values(os.environ, config.mask_env)
-        results: list[StepResult | None] = [None] * len(plan)
-        texts: dict[int, bytes] = {}  # the end of the log of a started failing step
-        for index, step in enumerate(plan):
-            if interrupts.count:
-                break  # the rest stay not_run
-            result, log_path, cut, text = _run_step(
-                runner,
-                run,
-                lease,
-                step,
-                context,
-                index + 1,
-                run_dir,
-                secrets,
-                warnings,
-                last=index + 1 == len(plan),
-            )
-            if text is not None:
-                texts[index] = text
-            results[index] = result
-            steps[index] = _step_json(selection.steps[index], result, log_path, cut)
-            if result.error:
-                warnings.append(f"step {step.name}: {result.error}")
-            if result.left_behind or index + 1 == len(plan):
-                # Nothing is left to stop: a deadline that expires from here on counts for nothing.
-                interrupts.stop_deadline()
-            if result.left_behind:
-                break  # its lock entry stays for the next run to find; the rest stay not_run
-            # After every step, the last one too: a signal during clean-up leaves the step as it
-            # was (it can be ``pass``), and the run still is not.
-            if index + 1 < len(plan):
-                _progress(run_dir, run, steps, warnings)
+    context = StepContext(
+        tree=run.root,
+        run_id=run_dir.run_id,
+        tier=tier,
+        base_commit="" if found.base is None else found.base.merge_base,
+        changed_files=changed_file,
+        packages=selection.packages,
+    )
+    runner = StepRunner(
+        SubprocessGateway(),
+        run.clock,
+        interrupts,
+        env=os.environ,
+        kill_grace=config.kill_grace_for(run.repo_id),
+        drop_env=config.drop_env_for(run.repo_id),
+        wrapper=config.repo(run.repo_id).step_wrapper or (),
+    )
+    secrets = secret_values(os.environ, config.mask_env)
 
-        started_any = any(r is not None and r.status is not StepStatus.NOT_RUN for r in results)
-        changed = _changed_during_run(repo, found) if started_any else False
-        # The result is final once the record is written: signals are read here, as late as
-        # possible, and later ones are counted but change nothing.
-        interrupted = interrupts.count > 0
-        by_deadline = interrupted and interrupts.deadline_hit
-        document = _finish(
-            run, selection, steps, interrupted=interrupted, changed=changed, deadline=by_deadline
+    # pre_run: after the first record, before the first step. A hook that does not pass means no
+    # step runs (``hook_failed``); a signal first is an interruption, not a failed hook.
+    hook_failed = left_behind = False
+    if hooks.pre_run:
+        pre = _run_hook(
+            runner,
+            run,
+            lease,
+            HookRun("pre_run", run.repo_id),
+            hooks.pre_run,
+            context,
+            run_dir,
+            secrets,
+            warnings,
         )
-        run_dir.write(document)
-        _after_record(run, root_state, document, warnings, lease)
+        hook_failed = pre.status not in (StepStatus.PASS, StepStatus.NOT_RUN)
+        left_behind = pre.left_behind
+        if hook_failed:
+            # Like a post_run: the status and the exit code, never log text or the argv.
+            # Not for an interruption (its own error) nor a left-behind hook (its warning).
+            if pre.status is not StepStatus.INTERRUPTED and not pre.left_behind:
+                exit_text = "" if pre.exit_code is None else f" (exit {pre.exit_code})"
+                warnings.append(
+                    f"hook pre_run did not pass: {pre.status.value}{exit_text}; "
+                    f"see show-run {run.run_id} --log hook:pre_run"
+                )
+            # Nothing is left to stop (a hook left behind keeps its lock entry).
+            interrupts.stop_deadline()
+        _progress(run_dir, run, steps, warnings)
+
+    results: list[StepResult | None] = [None] * len(plan)
+    texts: dict[int, bytes] = {}  # the end of the log of a started failing step
+    for index, step in enumerate(plan):
+        if interrupts.count or hook_failed:
+            break  # the rest stay not_run
+        result, log_path, cut, text = _run_step(
+            runner,
+            run,
+            lease,
+            step,
+            context,
+            index + 1,
+            run_dir,
+            secrets,
+            warnings,
+            last=index + 1 == len(plan),
+        )
+        if text is not None:
+            texts[index] = text
+        results[index] = result
+        steps[index] = _step_json(selection.steps[index], result, log_path, cut)
+        if result.error:
+            warnings.append(f"step {step.name}: {result.error}")
+        if result.left_behind or index + 1 == len(plan):
+            # Nothing is left to stop: a deadline that expires from here on counts for nothing.
+            interrupts.stop_deadline()
+        if result.left_behind:
+            left_behind = True
+            break  # its lock entry stays for the next run to find; the rest stay not_run
+        # After every step, the last one too: a signal during clean-up leaves the step as it
+        # was (it can be ``pass``), and the run still is not.
+        if index + 1 < len(plan):
+            _progress(run_dir, run, steps, warnings)
+
+    started_any = any(r is not None and r.status is not StepStatus.NOT_RUN for r in results)
+    changed = _changed_during_run(repo, found) if started_any else False
+    # The result is final once the record is written: signals are read here, as late as
+    # possible, and later ones are counted but change nothing.
+    interrupted = interrupts.count > 0
+    by_deadline = interrupted and interrupts.deadline_hit
+    document = _finish(
+        run,
+        selection,
+        steps,
+        interrupted=interrupted,
+        changed=changed,
+        deadline=by_deadline,
+        hook_failed=hook_failed,
+    )
+    run_dir.write(document)
+    _after_record(run, root_state, document, warnings, lease)
     if interrupted and not started_any and not by_deadline:
         # interface.md, Errors: interrupted before the first step started. The record is kept,
         # marked as not passed. (A deadline is answered with the record's own result.)
@@ -447,12 +569,52 @@ def _execute_steps(
     payload = document
     if run.args.summary is not None:
         payload = {**document, "summary": _summary_of(document, texts, secrets, run.args.summary)}
+    post = None
+    if hooks.post_run and not interrupted and not left_behind:
+        post = _post_run(
+            runner, run, lease, hooks.post_run, context, run_dir, secrets, document, interrupts
+        )
     return Outcome(
         payload,
         "\n".join(_summary(document, base_ref)),
         _exit_code(document, selection),
         tuple(warnings),
+        post=post,
     )
+
+
+def _post_run(
+    runner: StepRunner,
+    run: _Run,
+    lease: lock.Lease,
+    argv: Sequence[str],
+    context: StepContext,
+    run_dir: records.RunDir,
+    secrets: tuple[str, ...],
+    document: dict[str, Any],
+    interrupts: _Interrupts,
+) -> Callable[[], PostRun]:
+    """What is left after everything that persists is done (interface.md, Hooks, Order): run the
+    hook, then rewrite the record once to add ``hooks.post_run``. Nothing else changes: not the
+    result, the reason or the exit code, and a failure only becomes a warning."""
+
+    def post() -> PostRun:
+        warnings: list[str] = []
+        interrupts.resume_deadline()  # the hook counts against --deadline; the result is final
+        hook = HookRun("post_run", run.repo_id, document["result"], document["reason"] or "")
+        try:
+            result = _run_hook(runner, run, lease, hook, argv, context, run_dir, secrets, warnings)
+            if result.status not in (StepStatus.PASS, StepStatus.NOT_RUN):
+                warnings.append(f"hook post_run did not pass: {result.status.value}")
+            if result.status is not StepStatus.NOT_RUN:
+                run_dir.write({**document, "hooks": dict(run.hooks)})
+        except VerifyctlError as error:
+            warnings.append(f"hook post_run: {error.message}")
+        except Exception as error:  # the result is final and is not changed by what follows it
+            warnings.append(f"hook post_run: unexpected {type(error).__name__}")
+        return PostRun(dict(run.hooks), tuple(warnings))
+
+    return post
 
 
 def _summary_of(
@@ -544,6 +706,7 @@ def _finish(
     interrupted: bool,
     changed: bool,
     deadline: bool = False,
+    hook_failed: bool = False,
 ) -> dict[str, Any]:
     """The only place a result is decided after steps ran."""
     statuses = [step["status"] for step in steps]
@@ -551,6 +714,8 @@ def _finish(
     coverage = selection.coverage if reached and not interrupted else "partial"
     if interrupted:
         result, reason = "fail", "deadline" if deadline else "interrupted"
+    elif hook_failed:  # no step ran, so it cannot meet step_failed
+        result, reason = "fail", "hook_failed"
     elif not statuses or any(status != "pass" for status in statuses):
         result, reason = "fail", "step_failed"
     elif selection.unverified is not None:
@@ -712,4 +877,4 @@ def _decide_and_run(
     if not selection.steps:
         return _unrecorded(run, selection)
     assert lease is not None
-    return _execute_steps(run, repo, interrupts, selection, found, lease)
+    return _execute_steps(run, repo, interrupts, selection, found, lease, stack)

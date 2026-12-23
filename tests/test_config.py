@@ -669,7 +669,7 @@ def test_the_commented_examples_of_the_example_config_load(base: Path) -> None:
         "repos: {local/a/.git: {clone: /x}}",
         "repos: {local/x: {enabled: true}}",
         f"repos: {{{REMOTE}: {{clone: relative}}}}",
-        "repo_defaults: {hooks: {pre_run: [/x]}}",
+        "repo_defaults: {hooks: {pre_run: [x]}}",
         "repo_defaults: {require_clone: 1}",
         "mask_env: ['A=B']",
         "drop_env: ['']",

@@ -133,6 +133,12 @@ def _wrapper(value: list[str]) -> list[str]:
 Positive = Annotated[float, BeforeValidator(_positive)]
 LogMaxBytes = Annotated[int, BeforeValidator(_byte_count), Field(ge=1024, le=MAX_LOG_BYTES)]
 Encodable = AfterValidator(_encodable)
+# An absolute-first argv: the step wrapper and each hook (interface.md, Step wrapper, Hooks).
+Argv = Annotated[
+    list[Annotated[str, AfterValidator(_wrapper_entry), Encodable]],
+    Field(min_length=1, max_length=64),
+    AfterValidator(_wrapper),
+]
 EnvName = Annotated[str, AfterValidator(_env_name), Encodable]
 
 
@@ -160,6 +166,13 @@ class StepTimeoutOverride(_Model):
     full: Positive | None = None
 
 
+class Hooks(_Model):
+    """User config only (interface.md, Hooks). Per key; a key that is absent is not configured."""
+
+    pre_run: Argv | None = None
+    post_run: Argv | None = None
+
+
 class RepoEntry(_Model):
     enabled: bool = False
     # Which file of a committed declaration runs (interface.md, Declaration policy).
@@ -170,14 +183,7 @@ class RepoEntry(_Model):
     # to its repository); required for local/ ids.
     clone: Annotated[str, Encodable, AfterValidator(_clone)] | None = None
     # User config only (interface.md, Step wrapper): the argv put in front of every step.
-    step_wrapper: (
-        Annotated[
-            list[Annotated[str, AfterValidator(_wrapper_entry), Encodable]],
-            Field(min_length=1, max_length=64),
-            AfterValidator(_wrapper),
-        ]
-        | None
-    ) = None
+    step_wrapper: Argv | None = None
     step_timeout: StepTimeoutOverride = Field(default_factory=StepTimeoutOverride)
     # User config only (interface.md, Config, per-repo overrides, #79): replace the global value
     # of the same name for this repository, with its validation. Not inherited from
@@ -186,22 +192,18 @@ class RepoEntry(_Model):
     kill_grace: Positive | None = None
     # Names added to the global ``drop_env`` for this repository, never removed from it.
     extra_drop_env: list[EnvName] | None = None
+    # User config only (interface.md, Hooks, #72); the effective value is ``Config.hooks_for``.
+    hooks: Hooks | None = None
 
 
 class RepoDefaults(_Model):
     """Per key defaults of the entries that set none of that key (interface.md, Binding an entry
-    to its repository). ``hooks`` is added by the hooks issue (#72)."""
+    to its repository)."""
 
     declaration_policy: Literal["working_tree", "base_only"] | None = None
-    step_wrapper: (
-        Annotated[
-            list[Annotated[str, AfterValidator(_wrapper_entry), Encodable]],
-            Field(min_length=1, max_length=64),
-            AfterValidator(_wrapper),
-        ]
-        | None
-    ) = None
+    step_wrapper: Argv | None = None
     require_clone: bool = False
+    hooks: Hooks | None = None
 
 
 class Config(_Model):
@@ -210,6 +212,7 @@ class Config(_Model):
     step_timeout: StepTimeouts = Field(default_factory=StepTimeouts)
     kill_grace: Positive = 10.0
     lock_wait: Annotated[float, BeforeValidator(_wait)] = 60.0
+    hook_timeout: Positive = 60.0
     log_max_bytes: LogMaxBytes = 5 * 1024 * 1024
     retention: Annotated[float, BeforeValidator(_retention)] = 30 * 86400.0
     max_attempts: Annotated[int, Field(ge=1, le=20)] = 3
@@ -249,6 +252,15 @@ class Config(_Model):
                 or "working_tree",
                 "step_wrapper": found.step_wrapper or defaults.step_wrapper,
             }
+        )
+
+    def hooks_for(self, repo_id: str | None) -> Hooks:
+        """The hooks that apply: the entry's own per key, else the default's, never disabled."""
+        own = self.repo(repo_id).hooks or Hooks()
+        default = self.repo_defaults.hooks or Hooks()
+        # Built without validation: both parts were validated, and None means "not configured".
+        return Hooks.model_construct(
+            pre_run=own.pre_run or default.pre_run, post_run=own.post_run or default.post_run
         )
 
     def log_max_bytes_for(self, repo_id: str | None) -> int:

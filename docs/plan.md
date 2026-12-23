@@ -71,8 +71,8 @@ to land with the code):
 | 8 | #75 | `validate --probe`, in one pull request | after #77 (`glob_unmatched`) and #72 (hook lookups): the whole feature is one change |
 | 9 | #76 | parallel packages, with the append-only lock form defined first | last and the largest; after #72 and #79; may be cut or deferred if the single-thread supervision rewrite is not safe |
 
-Issues #69, #72 and #76 are the ones that touch behaviour of a run and need a live check; issues
-#73, #74, #75 and #77 are small and independent of each other. #78 and #79 share config code and
+Issues #69, #72 and #76 are the ones that touch behaviour of a run and need a live check; the
+issues numbered 73, 74, 75 and 77 are small and independent of each other. #78 and #79 share config code and
 the precedence rules, so they are not run in parallel; #69, #72 and #79 all add keys to the
 config schema. Once any of these is used, mixing `verifyctl` versions on one state directory is
 not supported (records written with a new feature carry fields an earlier 1.x rejects; the

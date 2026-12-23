@@ -1291,7 +1291,7 @@ Lists stored runs, newest first, so that a caller or a person can pick a run id 
   `schema_version`, not of its directory or not usable is **skipped and counted** in `skipped`,
   with one warning on stderr; a `runs/<repo key>` that is not usable is skipped with a warning
   too. A listing never fails because of one bad record.
-- **Output.** With `--json`, [`schemas/cli/runs.json`](../schemas/cli/runs.json):
+- **Output.** With `--json`, `schemas/cli/runs.json` (the schema lands with #74):
   `schema_version`, `repo` (the id that was listed, or null), `runs` (each with `run_id`,
   `started`, `finished`, `tier`, `result`, `reason`, `commit`, `tree`, `dirty`, `changed_count`,
   `duration_s`, `declaration_digest`, `labels`), `truncated` and `skipped`. `tree` and the label

@@ -1,0 +1,171 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "verifyctl/cli/runs.json",
+  "title": "verifyctl runs",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "repo",
+    "runs",
+    "truncated",
+    "skipped"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": 1
+    },
+    "repo": {
+      "anyOf": [
+        {
+          "$ref": "../defs.json#/$defs/repo_id"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "runs": {
+      "type": "array",
+      "maxItems": 200,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "run_id",
+          "started",
+          "finished",
+          "tier",
+          "result",
+          "reason",
+          "commit",
+          "tree",
+          "dirty",
+          "changed_count",
+          "duration_s",
+          "declaration_digest",
+          "labels"
+        ],
+        "properties": {
+          "run_id": {
+            "$ref": "../defs.json#/$defs/run_id"
+          },
+          "started": {
+            "$ref": "../defs.json#/$defs/time"
+          },
+          "finished": {
+            "anyOf": [
+              {
+                "$ref": "../defs.json#/$defs/time"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "tier": {
+            "$ref": "../defs.json#/$defs/tier"
+          },
+          "result": {
+            "enum": [
+              "pass",
+              "fail"
+            ]
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "$ref": "../defs.json#/$defs/reason"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "commit": {
+            "anyOf": [
+              {
+                "$ref": "../defs.json#/$defs/sha"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "tree": {
+            "description": "The working tree root the run was made in, shown as a changed path is (interface.md, Changed files in the result): invalid and control characters replaced, cut at 512 bytes.",
+            "type": "string",
+            "maxLength": 512,
+            "x-untrusted": true
+          },
+          "dirty": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "changed_count": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "duration_s": {
+            "anyOf": [
+              {
+                "type": "number",
+                "minimum": 0
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "declaration_digest": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^sha256:[0-9a-f]{64}$"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "labels": {
+            "description": "The labels of the run, shown as a changed path is; {} when it had none (interface.md, Labels).",
+            "type": "object",
+            "maxProperties": 8,
+            "propertyNames": {
+              "pattern": "^[a-z][a-z0-9_.-]{0,31}$"
+            },
+            "additionalProperties": {
+              "type": "string",
+              "maxLength": 1024,
+              "x-untrusted": true
+            }
+          }
+        }
+      }
+    },
+    "truncated": {
+      "description": "True when more run directories were left unexamined or unlisted: the limit was reached with more to look at, or 2000 were opened. The directories left can include ones that hold no record (interface.md, runs).",
+      "type": "boolean"
+    },
+    "skipped": {
+      "description": "Stored runs that were opened and could not be used (damaged, of a newer schema_version, not of their directory, not a plain file of this user).",
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 2000
+    }
+  }
+}

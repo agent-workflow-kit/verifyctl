@@ -303,7 +303,7 @@
       "$ref": "../defs.json#/$defs/hooks"
     },
     "concurrency": {
-      "description": "The most packages that ran at the same time (1 to 16; 1 when max_parallel is 1). Only for a run whose declaration set parallel_packages, in record.json too (#76).",
+      "description": "The limit in force: the most packages that may run at the same time (1 to 16; 1 when max_parallel is 1). Only for a run whose declaration set parallel_packages, in record.json too (#76).",
       "type": "integer",
       "minimum": 1,
       "maximum": 16

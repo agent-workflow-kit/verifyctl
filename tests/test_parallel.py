@@ -785,3 +785,50 @@ def test_a_step_that_could_not_be_stopped_starts_no_more_and_keeps_its_lock_entr
     (lock_file,) = (state_root() / "locks").iterdir()
     left = lock.parse_entries(lock_file.read_bytes())
     assert [e.session_id for e in left] == [fake.children[0].pid]  # b's entry ended, a's stays
+
+
+# --- the deadline while some steps have ended (Scheduler._last) ---
+
+
+@needs_proc
+def test_the_deadline_stays_armed_while_a_sibling_ends_and_another_still_runs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    marks = marks_dir(tmp_path)
+    packages = {
+        "a": {"steps": [step("a", f"touch {marks}/a")]},
+        "b": {"steps": [step("b", f"touch {marks}/up; sleep 60", timeout="120s")]},
+    }
+    repo = go(tmp_path, monkeypatch, packages, max_parallel=2, kill_grace="1s")
+    code, document = finish(start_run(repo, "--deadline", "3s"))
+    assert (marks / "a").exists()
+    assert statuses(document) == ["pass", "interrupted"]
+    assert code == 12 and document["reason"] == "deadline"
+
+
+@needs_proc
+def test_the_deadline_stays_armed_while_a_dependent_waits_for_the_last_running_step(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    packages = {
+        "a": {"steps": [step("a", "true")]},
+        "b": {"steps": [step("b", "sleep 60", timeout="120s")], "depends_on": ["a"]},
+    }
+    repo = go(tmp_path, monkeypatch, packages, max_parallel=2, kill_grace="1s")
+    code, document = finish(start_run(repo, "--deadline", "3s"))
+    assert statuses(document) == ["pass", "interrupted"]
+    assert code == 12 and document["reason"] == "deadline"
+
+
+@needs_proc
+def test_a_deadline_that_expires_while_the_last_step_is_cleaned_up_counts_for_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The step exits at once and leaves a process that ignores SIGTERM: clean-up takes the whole
+    # 3 s grace, and the 1 s deadline expires in the middle of it.
+    script = '(trap "" TERM; sleep 30) & exit 0'
+    packages = {"a": {"steps": [step("a", script)]}}
+    repo = go(tmp_path, monkeypatch, packages, max_parallel=2, kill_grace="3s")
+    code, document = finish(start_run(repo, "--deadline", "1s"))
+    assert statuses(document) == ["pass"]
+    assert code == 0 and document["result"] == "pass" and document["reason"] is None

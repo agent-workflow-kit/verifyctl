@@ -1095,7 +1095,8 @@ does not print a committed file of a repository that is not enabled. It exits 0 
 declaration and 10 without one; in both cases the JSON result is printed. Without one,
 `source` is `none`, `declaration` is null and `reason` is `no_declaration` or `not_enabled`
 (null with a declaration).
-A package with only `globs` has no `paths` key in the output. The JSON form carries the declared
+A package with only `globs` has no `paths` key in the output. A declaration that sets
+`parallel_packages: true` prints it as `parallel_packages: true`; one that does not has no such key. The JSON form carries the declared
 text as JSON escapes it (a glob with a bidirectional or zero-width character shows as a `\u`
 escape); the human form is cleaned, as the dry-run `selection` is (U+FFFD).
 Schema: [`schemas/cli/show-declaration.json`](../schemas/cli/show-declaration.json).

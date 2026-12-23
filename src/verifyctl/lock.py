@@ -84,7 +84,7 @@ class Entry:
         """``None`` for anything that is not exactly an entry: it is then discarded."""
         try:
             doc = json.loads(data.decode("ascii"))
-        except (UnicodeDecodeError, ValueError):
+        except (UnicodeDecodeError, ValueError, RecursionError):
             return None
         if not isinstance(doc, dict) or set(doc) != {
             "run_id",
@@ -124,7 +124,7 @@ def _parse_end(data: bytes) -> int | None:
     """The session of an end line; ``None`` for anything that is not exactly one."""
     try:
         doc = json.loads(data.decode("ascii"))
-    except (UnicodeDecodeError, ValueError):
+    except (UnicodeDecodeError, ValueError, RecursionError):
         return None
     if not isinstance(doc, dict) or set(doc) != {"run_id", "session_id", "ended"}:
         return None
@@ -145,8 +145,8 @@ def parse_entries(data: bytes) -> list[Entry]:
     come before it. Whatever else is there (a torn last line, a fragment) is ignored."""
     found: list[Entry] = []
     for line in data.split(b"\n"):
-        if not line:
-            continue
+        if not line or len(line) > _MAX_ENTRY:
+            continue  # one entry is short: a longer line is never one (and is not parsed)
         entry = Entry.parse(line)
         if entry is not None:
             found.append(entry)
@@ -154,7 +154,12 @@ def parse_entries(data: bytes) -> list[Entry]:
         ended = _parse_end(line)
         if ended is not None:
             found = [e for e in found if e.session_id != ended]
-    return found
+    # An interrupted compaction leaves a live entry twice: each session once, the last copy.
+    once: dict[int, Entry] = {}
+    for e in found:
+        once.pop(e.session_id, None)  # re-inserted below: it takes the place of the last copy
+        once[e.session_id] = e
+    return list(once.values())
 
 
 def _unusable(message: str, why: str) -> VerifyctlError:

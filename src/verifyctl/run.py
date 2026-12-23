@@ -700,7 +700,7 @@ class _Scheduler:
                     loop.add(self._unit(number))
 
     def run(self) -> None:
-        loop = Loop()
+        loop = Loop(closing=self.runner.closing)
         try:
             while True:
                 self._start(loop)

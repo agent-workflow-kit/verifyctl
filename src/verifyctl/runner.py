@@ -11,12 +11,13 @@ left in the session, read what is left in the pipe, reap.
 
 from __future__ import annotations
 
+import contextlib
 import os
 import re
 import select
 import signal
 import time
-from collections.abc import Callable, Generator, Iterable, Mapping, Sequence
+from collections.abc import Callable, Generator, Iterable, Iterator, Mapping, Sequence
 from contextlib import AbstractContextManager
 from dataclasses import dataclass, replace
 from enum import StrEnum
@@ -326,7 +327,9 @@ class Loop:
     readable or the time gone by; it reads and looks at its clock itself, so a task resumed early
     does no harm."""
 
-    def __init__(self) -> None:
+    def __init__(self, closing: Callable[[], AbstractContextManager[None]] | None = None) -> None:
+        # ``closing``: entered around ``close``; the runner's one kills every step at once first.
+        self._closing = closing
         self._tasks: dict[int, tuple[Task, Wait, float]] = {}
         self._next = 0
 
@@ -380,12 +383,13 @@ class Loop:
         """End every task that is left: each kills its step's session (the ``finally`` of the
         task). Every one is closed even if another raises; the first error is raised."""
         error: BaseException | None = None
-        for number in list(self._tasks):
-            task = self._tasks.pop(number)[0]
-            try:
-                task.close()
-            except BaseException as raised:
-                error = error or raised
+        with self._closing() if self._closing is not None else contextlib.nullcontext():
+            for number in list(self._tasks):
+                task = self._tasks.pop(number)[0]
+                try:
+                    task.close()
+                except BaseException as raised:
+                    error = error or raised
         if error is not None:
             raise error
 
@@ -421,6 +425,20 @@ class StepRunner:
         self._drain_s = drain_s
         # interface.md, Step wrapper: an absolute first entry, put in front of every step.
         self._wrapper = tuple(wrapper)
+        self._running: set[Child] = set()  # the steps of ``task`` that have started, not released
+        self._hurry_until: float | None = None  # set while a ``Loop`` closes: one wait for all
+
+    @contextlib.contextmanager
+    def closing(self) -> Iterator[None]:
+        """Around ``Loop.close``: SIGKILL every running step's session at once, and let releasing
+        them wait ``KILL_WAIT`` in all, not for each (interface.md: not per step)."""
+        for child in tuple(self._running):
+            child.signal_group(signal.SIGKILL)
+        self._hurry_until = self._clock.monotonic() + KILL_WAIT
+        try:
+            yield
+        finally:
+            self._hurry_until = None
 
     def run(
         self,
@@ -475,6 +493,7 @@ class StepRunner:
             return self._not_started(began, "the command holds text that cannot be passed on")
 
         ended: StepStatus | None = None
+        self._running.add(child)
         try:
             if observer is not None:
                 observer.started(StepProcess(child.pid, child.start_time(), boot_id()))
@@ -489,6 +508,7 @@ class StepRunner:
             yield from self._drain(output, drain_by)
         finally:
             code, gone = self._release(child, observer)
+            self._running.discard(child)
 
         duration = self._clock.monotonic() - began
         exit_code = code if code is not None and code >= 0 else None
@@ -614,6 +634,8 @@ class StepRunner:
         """
         child.signal_group(signal.SIGKILL)
         deadline = self._clock.monotonic() + KILL_WAIT
+        if self._hurry_until is not None:
+            deadline = min(deadline, self._hurry_until)
         while (not child.wait_exited(0) or child.group_alive()) and (
             self._clock.monotonic() < deadline
         ):

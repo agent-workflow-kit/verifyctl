@@ -185,9 +185,9 @@ def test_a_kill_at_any_point_of_a_compaction_leaves_every_live_entry_whole() -> 
     states.append(live + after_append[len(live) :])  # fully overwritten, not yet truncated
     states.append(live)  # truncated
     for data in states:
-        found = {(e.session_id, e.run_id) for e in lock.parse_entries(data)}
-        assert {(100, RUN), (101, OTHER), (102, RUN)} <= found
-        assert found <= {(100, RUN), (101, OTHER), (102, RUN)}  # nothing is invented
+        found = sorted((e.session_id, e.run_id) for e in lock.parse_entries(data))
+        # each live step once (a list, not a set: a duplicate must show), nothing invented
+        assert found == [(100, RUN), (101, OTHER), (102, RUN)]
 
 
 # --- the next run ---
@@ -268,4 +268,54 @@ def test_a_legacy_file_of_one_entry_is_still_read(state: str, tree: str) -> None
     path.write_bytes(entry(7).to_json())
     path.chmod(0o600)
     lock.acquire(state, tree, 0, NEVER).close()  # its step is not there: discarded
+    assert path.read_bytes() == b""
+
+
+def test_a_duplicated_entry_is_read_once_and_the_last_copy_wins() -> None:
+    first, last = lock.Entry(RUN, 100, 1, "a"), lock.Entry(OTHER, 100, 2, "b")
+    data = first.to_json() + b"\n" + line(200) + last.to_json() + b"\n" + line(200)
+    assert lock.parse_entries(data) == [last, entry(200)]
+
+
+def test_a_line_longer_than_an_entry_is_skipped_and_never_recurses() -> None:
+    deep = b"[" * 500_000
+    assert lock.parse_entries(b"x\n" + deep + b"\n" + line(5)) == [entry(5)]
+    assert lock.Entry.parse(deep) is None
+    assert lock._parse_end(deep) is None
+
+
+@needs_proc
+def test_duplicated_crash_state_refuses_with_each_session_once(state: str, tree: str) -> None:
+    one, two = sleeper(), sleeper()
+    path = lock_path(state, tree)
+    path.parent.mkdir(parents=True)
+    lines = [
+        lock.Entry(RUN, c.pid, c.start_time(), boot_id()).to_json() + b"\n" for c in (one, two)
+    ]
+    path.write_bytes(lines[0] + lines[1] + lines[0] + lines[1])
+    path.chmod(0o600)
+    ids = sorted([one.pid, two.pid])
+    with pytest.raises(VerifyctlError) as caught:
+        lock.acquire(state, tree, 0, NEVER)
+    assert caught.value.details == {
+        "holder": {"run_id": RUN, "session_id": ids[0], "session_ids": ids, "alive": True}
+    }
+    assert "1 more" in caught.value.message
+    two.signal_group(signal.SIGKILL)
+    two.wait(30)
+    path.write_bytes(lines[0] + lines[0])  # a single live step, duplicated
+    with pytest.raises(VerifyctlError) as caught:
+        lock.acquire(state, tree, 0, NEVER)
+    assert caught.value.details == {"holder": {"run_id": RUN, "session_id": one.pid, "alive": True}}
+    assert "more" not in caught.value.message
+    one.signal_group(signal.SIGKILL)
+    one.wait(30)
+
+
+def test_a_hostile_lock_file_does_not_fail_the_run(state: str, tree: str) -> None:
+    path = lock_path(state, tree)
+    path.parent.mkdir(parents=True)
+    path.write_bytes(b"x\n" + b"[" * 500_000)
+    path.chmod(0o600)
+    lock.acquire(state, tree, 0, NEVER).close()
     assert path.read_bytes() == b""

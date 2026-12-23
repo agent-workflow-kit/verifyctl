@@ -6,6 +6,7 @@ from __future__ import annotations
 import os
 import signal
 import sys
+import time
 from pathlib import Path
 from typing import Any
 
@@ -217,6 +218,26 @@ def test_an_error_in_one_task_propagates_and_closing_kills_the_others(tmp_path: 
     assert len(loop) == 0
     quiet, bad = gateway.children
     assert signal.SIGKILL in quiet.signals and signal.SIGKILL in bad.signals  # no session left
+
+
+def test_closing_a_loop_of_unkillable_steps_waits_once_for_all_not_once_each(
+    tmp_path: Path,
+) -> None:
+    """interface.md: kill_grace plus up to 7 s in all, not per step. Three steps whose first
+    process survives SIGKILL are each left to the 2 s of ``KILL_WAIT``; together that is 2 s."""
+    gateway = FakeGateway(lambda spec: FakeResult(running=True, unkillable=True))
+    runner = make_runner(gateway, Interrupts())
+    loop = Loop(closing=runner.closing)
+    for name in ("a", "b", "c"):
+        loop.add(runner.task(py_step(name, 60.0), context(tmp_path)))
+    loop.step()
+    assert len(gateway.children) == 3
+    began = time.monotonic()
+    loop.close()
+    elapsed = time.monotonic() - began
+    assert all(signal.SIGKILL in child.signals for child in gateway.children)
+    assert elapsed < 3.5  # one wait of about 2 s; one each would be 6 s
+    assert len(loop) == 0
 
 
 def test_a_step_that_cannot_start_does_not_disturb_the_others(tmp_path: Path) -> None:

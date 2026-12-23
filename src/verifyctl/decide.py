@@ -20,7 +20,7 @@ from typing import Any
 from verifyctl import counter, records, run, tree
 from verifyctl.config import load_config
 from verifyctl.counter import Counters, TreeId, Unusable
-from verifyctl.errors import ErrorCode, ExitCode, VerifyctlError
+from verifyctl.errors import DeadlineExpired, ErrorCode, ExitCode, VerifyctlError
 from verifyctl.gateway import SubprocessGateway, SystemClock
 from verifyctl.hardgit import HardGit
 from verifyctl.output import SCHEMA_VERSION, printable
@@ -54,6 +54,7 @@ ROWS: dict[tuple[str, str | None], Row] = {
     ("pass", None): Row("pass", Count.NEVER, "the check passed"),
     ("fail", "step_failed"): Row("step_failed", Count.IF_STARTED, "a step failed"),
     ("fail", "interrupted"): Row("interrupted", Count.IF_STARTED, "the check was interrupted"),
+    ("fail", "deadline"): Row("deadline", Count.IF_STARTED, "the check ran out of time"),
     ("not_declared", "no_declaration"): Row(
         "no_declaration", Count.NEVER, "nothing to run: no declaration for this tree"
     ),
@@ -96,6 +97,7 @@ ERRORS: dict[str, Row] = {
         "git_unavailable", Count.NEVER, "the run could not start: git is not usable"
     ),
     "interrupted": Row("interrupted", Count.NEVER, "the check was interrupted before any step"),
+    "deadline": Row("deadline", Count.NEVER, "the check ran out of time before any step"),
     "internal": Row("internal", Count.NEVER, "the run ended with an internal error"),
 }
 UNKNOWN_ERROR = ERRORS["internal"]
@@ -204,6 +206,15 @@ def _identify(args: argparse.Namespace, config: Any) -> TreeId | None:
         return None
 
 
+def _wait_s(args: argparse.Namespace) -> float:
+    """How long the counter lock may be waited for: its own bound, or less when the deadline
+    leaves less (interface.md, Deadline)."""
+    at = run.deadline_at(args)
+    if at is None:
+        return counter.LOCK_WAIT_S
+    return max(0.0, min(counter.LOCK_WAIT_S, at - SystemClock().monotonic()))
+
+
 def _started(payload: dict[str, Any]) -> bool:
     return any(step["status"] != "not_run" for step in payload["steps"])
 
@@ -240,6 +251,8 @@ def _document(
 
 
 def _error_row(error: BaseException) -> str:
+    if isinstance(error, DeadlineExpired):
+        return "deadline"
     if isinstance(error, VerifyctlError):
         return error.reason.value if error.reason is not None else error.code.value
     if isinstance(error, KeyboardInterrupt):
@@ -273,7 +286,7 @@ def execute(args: argparse.Namespace) -> run.Outcome:
     reset_failed = False
     if args.reset and counters is not None:
         try:
-            counters.clear()
+            counters.clear(_wait_s(args))
         except Unusable as error:
             warnings.append(f"--reset: {error}")
             reset_failed = True
@@ -329,7 +342,7 @@ def _count(
     if facts.result == "pass":
         if counters is not None and not args.no_count:
             try:
-                counters.clear()
+                counters.clear(_wait_s(args))
             except Unusable as error:
                 warnings.append(str(error))  # a pass is a pass; the counter is stale at worst
         return decision_for(facts, cap, args.partial, None, wrote=False)
@@ -341,7 +354,7 @@ def _count(
         if args.no_count:
             verdict = counter.judge(counters.peek(), digest, cap)
         else:
-            verdict = counters.count(digest, cap)
+            verdict = counters.count(digest, cap, _wait_s(args))
     except Unusable as error:
         warnings.append(str(error))
         return unavailable()

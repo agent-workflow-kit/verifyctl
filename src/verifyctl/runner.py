@@ -123,14 +123,51 @@ class Interrupts:
 
     One instance covers a whole run, so a signal between two steps counts too. A SIGHUP that
     was ignored on entry (as under ``nohup``) stays ignored.
+
+    With ``deadline_at`` (a time of ``clock``) the deadline counts as one more signal, the first,
+    from the moment it is looked at and found past (``count`` is read all the time). A signal that
+    came first keeps the reason a signal; one that comes after is a second signal.
+    ``stop_deadline`` ends it for a run that has nothing left to stop.
     """
 
-    def __init__(self) -> None:
-        self.count = 0
+    def __init__(self, clock: Clock | None = None, deadline_at: float | None = None) -> None:
+        self._signals = 0
+        self._clock = clock
+        self._deadline_at = deadline_at
+        self._deadline_hit = False
+        self._deadline_off = False
         self._handlers: AbstractContextManager[None] | None = None
 
+    @property
+    def count(self) -> int:
+        self._look()
+        return self._signals + (1 if self._deadline_hit else 0)
+
+    @property
+    def deadline_hit(self) -> bool:
+        """Whether the deadline is what stopped the run (a signal that came first says no)."""
+        self._look()
+        return self._deadline_hit
+
+    def _look(self) -> None:
+        if (
+            self._deadline_at is None
+            or self._clock is None
+            or self._deadline_hit
+            or self._deadline_off
+            or self._signals
+        ):
+            return
+        if self._clock.monotonic() >= self._deadline_at:
+            self._deadline_hit = True
+
+    def stop_deadline(self) -> None:
+        """No later expiry counts (the last step ended): one that was already seen stays."""
+        self._deadline_off = True
+
     def _note(self, _signum: int) -> None:
-        self.count += 1
+        self._look()
+        self._signals += 1
 
     def __enter__(self) -> Interrupts:
         signums = [signal.SIGINT, signal.SIGTERM]
@@ -267,9 +304,14 @@ class StepRunner:
         # TODO(#11): the log writer (bounded buffer, cleaning, masking) is this sink.
         sink: Callable[[bytes], object] = _discard,
         observer: StepObserver | None = None,
+        *,
+        last: bool = False,
     ) -> StepResult:
         """Run ``step`` and return once its processes are stopped. ``sink`` gets the raw output,
-        stdout and stderr joined. If it raises, the step is killed and the error propagates."""
+        stdout and stderr joined. If it raises, the step is killed and the error propagates.
+
+        ``last``: nothing follows this step, so a ``--deadline`` that expires after its first
+        process exited on its own counts for nothing (the clean-up reads must not latch it)."""
         if self._interrupts.count:
             return StepResult(StepStatus.NOT_RUN)
         began = self._clock.monotonic()
@@ -287,6 +329,8 @@ class StepRunner:
             assert child.stdout is not None
             output = _Output(child.stdout, sink)
             ended = self._watch(child, output, began + step.timeout_s)
+            if last and ended is None:
+                self._interrupts.stop_deadline()
             # Counted from here, where the first process exited or was told to.
             drain_by = self._clock.monotonic() + self._kill_grace + self._drain_s
             self._stop(child, output)

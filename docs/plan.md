@@ -41,7 +41,7 @@ D45); every issue is a `feat` and additive. Dependencies decide the order:
 | 4 | #58 (done) | tainted definition, `step_wrapper`, digest key | after #57 (same config and digest code) |
 | 5 | #59 | `changed_files` in the result | none |
 | 6 | #64 | `show-run` | #56 (log-tail helper) |
-| 7 | #60 | `--deadline`, reason `deadline`, the hooks and worktree section | #55 for `decide`; verifies against a real second worktree |
+| 7 | #60 (done) | `--deadline`, reason `deadline`, the hooks and worktree section | #55 for `decide`; verifies against a real second worktree |
 | 8 | #61, #62, #63 | docs and examples only: a suggest-a-declaration guide (no detecting command), a cookbook, a feed for a policy tool; they live in `docs/hooks.md` and `examples/hooks/` | the code above |
 
 Issues #55 to #58 form the first release group, then #59, #64, #60 and the docs; #57 and #58 share the

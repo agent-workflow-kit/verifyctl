@@ -92,3 +92,11 @@ class VerifyctlError(Exception):
         if self.details is not None:
             error["details"] = dict(self.details)
         return {"schema_version": SCHEMA_VERSION, "error": error}
+
+
+class DeadlineExpired(VerifyctlError):
+    """``--deadline`` ran out before any step started: the ``interrupted`` error, naming the
+    deadline (interface.md, Deadline). It adds no code or reason; ``decide`` tells it apart."""
+
+    def __init__(self) -> None:
+        super().__init__(ErrorCode.INTERRUPTED, "interrupted: the --deadline expired")

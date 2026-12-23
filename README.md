@@ -238,7 +238,7 @@ repos:
 | 1 | internal or unexpected error, including git missing or older than 2.34 |
 | 2 | usage error, invalid config or declaration, bad base, not a working tree |
 | 10 | `run`: `not_declared` (`no_declaration`, `not_enabled`, `no_steps`); `show-declaration`: nothing declared; `last`: no clean pass found |
-| 12 | `run`: `fail` (a step failed, timed out or could not start, or the run was interrupted) |
+| 12 | `run`: `fail` (a step failed, timed out or could not start, or the run was interrupted or its `--deadline` expired) |
 | 20 | refused: `busy`, `stale_step` (an earlier step of the tree is still running) or `untrusted_tree` |
 | 22 | `run`: `not_declared`, `no_changes` |
 | 23 | `run`: `not_declared`, `tier_missing` |
@@ -309,7 +309,7 @@ declaration (do not write `last --repo X && skip`); it is the caller's job to tr
 | Exit | Meaning | The caller should |
 |---|---|---|
 | 0 | `pass` | go on |
-| 12 | `fail`: a step failed, timed out, could not start, or the run was interrupted (`reason` `step_failed` covers all of the first three: read `steps[].status` (`fail`, `timeout`, `error`) and `steps[].cause`, below) | fix and run again |
+| 12 | `fail`: a step failed, timed out, could not start, or the run was interrupted or its `--deadline` expired (`reason` `step_failed` covers all of the first three: read `steps[].status` (`fail`, `timeout`, `error`) and `steps[].cause`, below) | fix and run again |
 | 10 | `not_declared`: `no_declaration`, `not_enabled` or `no_steps` (for `last`: no clean pass) | not a pass; verified nothing. Fall back to its own instructions |
 | 22 | `not_declared`, `no_changes` | not a pass; the call was wrong: fix `--base` or use `--scope all` |
 | 23 | `not_declared`, `tier_missing` | not a pass; the steps that ran passed, but the packages in `missing` were not verified: report them |
@@ -337,8 +337,8 @@ an error envelope `not_found` (exit 10). The table of all of them is in
 `{"schema_version": 1, "error": {"code": ..., "message": ...}}` (see [`docs/interface.md`](docs/interface.md#errors)).
 Tell it from a result by the `error` key, then read `error.code`; `error.reason` is present only
 for `refused` (exit 20). Exit 12 is therefore either a result (`fail`) or the envelope with
-`code` `interrupted`, when the run was interrupted before its first step started (for instance
-SIGTERM while waiting for the lock). `message` is free text: show it, do not parse it.
+`code` `interrupted`, when the run was interrupted (or its `--deadline` expired) before its record was
+written (for instance SIGTERM while waiting for the lock). `message` is free text: show it, do not parse it.
 
 **Timeouts and stopping.** Set the caller's timeout above the most a run can take. Ask for it
 with the same flags and `--dry-run`: `time_bound.total_s` is the sum of the timeouts of the steps
@@ -390,7 +390,10 @@ and treat repeated `usage` as a broken hook. `--no-count` answers without touchi
 A hook that was killed before it read the result finds the run id in `--output`, or in the newest
 `run` line of `log.jsonl` in the state directory, and reads the stored result with
 `verifyctl show-run RUN_ID [--json]`; `show-run RUN_ID --log STEP [--bytes N]` prints a bounded,
-cleaned and masked tail of one step's log. It needs no working tree. Planned: `--deadline` (#60).
+cleaned and masked tail of one step's log. It needs no working tree. `--deadline DURATION` on `run`
+and `decide` stops the whole command like a SIGTERM at that time, counted from the accepted
+command line: after a step started the result is `fail` with reason `deadline` (exit 12), and
+`decide` counts it; before that `decide` allows and counts nothing.
 See [`docs/interface.md`](docs/interface.md#decide) and
 [`show-run`](docs/interface.md#show-run).
 

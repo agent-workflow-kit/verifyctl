@@ -24,6 +24,7 @@ from tests.run_util import (
     stored,
     touch,
     verify,
+    without_empty_labels,
 )
 from verifyctl import cli, logs, run
 from verifyctl.output import SCHEMA_VERSION
@@ -75,7 +76,9 @@ def test_a_pass_is_recorded_and_logged(
     assert Path(step["log"]).read_text() == "hello\n"
     assert (Path(step["log"]).stat().st_mode & 0o777) == 0o600
     # The record is the result, and the run is on the public log.
-    assert stored(document["run_id"]) == {k: v for k, v in document.items() if k != "_exit"}
+    assert document["labels"] == {}  # printed, but not stored (an older reader must read it)
+    printed = {k: v for k, v in document.items() if k != "_exit"}
+    assert stored(document["run_id"]) == without_empty_labels(printed)
     (line,) = (state_root() / "log.jsonl").read_text().splitlines()
     entry = json.loads(line)
     assert (entry["event"], entry["run_id"], entry["result"]) == ("run", document["run_id"], "pass")

@@ -84,6 +84,11 @@ def stored(run_id: str, repo_id: str = ID) -> dict[str, Any]:
     return json.loads(path.read_text(encoding="ascii"))
 
 
+def without_empty_labels(document: dict[str, Any]) -> dict[str, Any]:
+    """The stored form of a printed result: an empty ``labels`` is printed but not stored."""
+    return {k: v for k, v in document.items() if k != "labels" or v}
+
+
 def touch(repo: Path, name: str = "change.txt") -> None:
     """Make the tree dirty with a file that belongs to no package."""
     (repo / name).parent.mkdir(parents=True, exist_ok=True)

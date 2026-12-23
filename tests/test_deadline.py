@@ -17,7 +17,16 @@ from typing import Any
 import pytest
 
 from tests import schema_util
-from tests.run_util import project, record_dirs, state_root, statuses, stored, touch, verify
+from tests.run_util import (
+    project,
+    record_dirs,
+    state_root,
+    statuses,
+    stored,
+    touch,
+    verify,
+    without_empty_labels,
+)
 from verifyctl import cli, counter, errors, run
 from verifyctl.gateway import SystemClock
 from verifyctl.runner import Interrupts
@@ -174,7 +183,7 @@ def test_the_deadline_between_two_steps_is_deadline_and_the_next_step_is_not_run
     document.pop("_exit")
     assert json.loads(out.read_text()) == document
     record = stored(document["run_id"])
-    assert record == document and record["finished"] is not None
+    assert record == without_empty_labels(document) and record["finished"] is not None
     schema_util.assert_valid("cli/run", record)
 
 
@@ -334,7 +343,7 @@ def test_a_deadline_after_the_record_and_before_any_step_ends_the_record_as_dead
     assert not (repo / "a.txt").exists()
     (directory,) = record_dirs()
     document.pop("_exit")
-    assert json.loads((directory / "record.json").read_text()) == document
+    assert json.loads((directory / "record.json").read_text()) == without_empty_labels(document)
 
 
 def test_the_summary_of_a_deadline_before_any_step_is_null(

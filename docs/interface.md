@@ -1374,7 +1374,7 @@ Lists stored runs, newest first, so that a caller or a person can pick a run id 
   error). `--tier` and `--result` (`pass` or `fail`) filter by the record. A listed `result` can
   also be `not_declared`: a `tier_missing` run whose steps ran is recorded so (every other
   `not_declared` outcome writes no record), and it is listed with its `reason`, but `--result` has
-  no such value. `runs` has listed `not_declared` since 1.12; its schema did not say so, and was
+  no such value. `runs` has listed `not_declared` since it was added in 1.13; its schema did not say so, and was
   corrected to match (a defect fix, see [Schema evolution](#schema-evolution)). Each `--label` must match a label exactly (all must; `KEY=VALUE` as for
   [`run`](#labels), a repeated key is a usage error). `--repo` must have the form of a repo id (else a
   usage error); a `--limit` that is not a whole number from 1 to 200 is a usage error.

@@ -66,7 +66,7 @@ to land with the code):
 | 3 | #79 (done) | per-repo `log_max_bytes`, `kill_grace`, `extra_drop_env` (D54); `max_parallel` lands with #76 | after #69 and #78 (same config code and schema) |
 | 4 | #73 | `--label`, `labels` | none |
 | 5 | #74 | `runs` | after #73 for `--label` filtering (works without) |
-| 6 | #77 | `globs`, dry-run `selection` | none; changes `declaration`, `select` and the digest |
+| 6 | #77 (done) | `globs`, dry-run `selection` | none; changes `declaration`, `select` and the digest |
 | 7 | #72 | hooks, `hook_failed`, `hooks_s` | after #69 (`repo_defaults`); uses the runner and the lock entry; touches `run`, `decide`, `show-run` |
 | 8 | #75 | `validate --probe`, in one pull request | after #77 (`glob_unmatched`) and #72 (hook lookups): the whole feature is one change |
 | 9 | #76 | parallel packages, with the append-only lock form defined first | last and the largest; after #72 and #79; may be cut or deferred if the single-thread supervision rewrite is not safe |

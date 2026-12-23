@@ -145,8 +145,9 @@ full:
 ```
 
 Multiple packages ([`examples/multi-package.verifyctl.yaml`](examples/multi-package.verifyctl.yaml)):
-each package has `paths`, optional `depends_on` and its own tiers; top-level steps are repo-wide
-(abridged here, see the file for the full version).
+each package has `paths` (a package with only `globs` has no `paths` key in `show-declaration`),
+optional `depends_on` and its own tiers; top-level steps are repo-wide (abridged here, see the file
+for the full version).
 
 ```yaml
 version: 1
@@ -167,6 +168,11 @@ packages:
 
 The linked multi-package example file also declares a `web/` package, which needs a `web/`
 directory; adapt or remove that package.
+
+For many sibling directories of one shape, a package can use `globs` (alone or beside `paths`):
+`*` matches within one path component and a whole component `**` matches any number of them, for
+example `globs: ["plugins/*/src", "**/tests"]`. A pattern made only of `*` and `**` is refused, and
+`run --dry-run` shows in `selection` what each package matched.
 
 An empty list (`lite: []`) says there is deliberately nothing to run; a missing tier says nothing
 and is reported (`tier_missing`).

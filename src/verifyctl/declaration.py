@@ -20,6 +20,7 @@ from verifyctl.declschema import (
     FILE_NAME,
     Declaration,
     DeclarationError,
+    Package,
     Step,
     parse_declaration,
 )
@@ -252,6 +253,18 @@ def _steps_form(
     ]
 
 
+def _package_form(config: Config, repo_id: str | None, package: Package) -> dict[str, Any]:
+    form: dict[str, Any] = {
+        "paths": sorted(package.paths),
+        "depends_on": sorted(package.depends_on),
+        "lite": _steps_form(config, repo_id, "lite", package.lite),
+        "full": _steps_form(config, repo_id, "full", package.full),
+    }
+    if package.globs:  # only when present: a declaration without globs keeps its digest
+        form["globs"] = sorted(package.globs)  # str order is the order of the UTF-8 bytes
+    return form
+
+
 def digest(loaded: Loaded, config: Config, repo_id: str | None) -> str | None:
     """interface.md, Declaration digest: the SHA-256 of the canonical form of the effective
     declaration of ``loaded``, as ``sha256:<hex>``; ``None`` when nothing is declared.
@@ -271,12 +284,7 @@ def digest(loaded: Loaded, config: Config, repo_id: str | None) -> str | None:
         "lite": _steps_form(config, repo_id, "lite", declared.lite),
         "full": _steps_form(config, repo_id, "full", declared.full),
         "packages": {
-            name: {
-                "paths": sorted(package.paths),
-                "depends_on": sorted(package.depends_on),
-                "lite": _steps_form(config, repo_id, "lite", package.lite),
-                "full": _steps_form(config, repo_id, "full", package.full),
-            }
+            name: _package_form(config, repo_id, package)
             for name, package in declared.packages.items()
         },
     }

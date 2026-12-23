@@ -404,40 +404,19 @@ def test_a_clone_with_a_broken_git_config_matches_nothing(repo: Path, tmp_path: 
     assert repo_id(repo, {"local/notes": {"clone": str(broken)}}) == "github.com/example/shop"
 
 
-def test_git_that_cannot_run_is_not_a_clone_that_matches_nothing(
-    repo: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    hard = hard_git()
-    found = tree.locate(str(repo), hard)
-
-    def unavailable(*args: object, **kwargs: object) -> None:
-        raise VerifyctlError(ErrorCode.GIT_UNAVAILABLE, "gone")
-
-    monkeypatch.setattr(tree, "locate", unavailable)
-    with pytest.raises(VerifyctlError) as caught:
-        tree.repo_id(found, hard, load({"local/notes": {"clone": str(repo)}}))
-    assert caught.value.code is ErrorCode.GIT_UNAVAILABLE
-
-
-def test_a_clone_owned_by_another_user_matches_nothing(repo: Path, tmp_path: Path) -> None:
-    second = make_repo(tmp_path / "second")
-    hard = hard_git()
-    found = tree.locate(str(repo), hard)
-    settings = load({"local/notes": {"clone": str(second)}, "local/mine": {"clone": str(repo)}})
-    asked: list[str] = []
-
-    def owner_of(path: str) -> int:
-        asked.append(path)
-        return os.geteuid() + path.startswith(str(second))
-
-    assert tree.repo_id(found, hard, settings, owner_of=owner_of) == "local/mine"
-    assert str(second) in asked
-
-
-@pytest.mark.parametrize("state", ["emptied", "plain subdirectory"])
-def test_a_clone_that_is_not_a_tree_root_matches_nothing(repo: Path, state: str) -> None:
+def test_a_clone_below_a_tree_root_gives_no_repo_id(repo: Path) -> None:
+    """It exists and has no git dir to derive: a binding that cannot be checked fails closed."""
+    git(repo, "remote", "add", "origin", "https://github.com/example/shop")
     nested = repo / "vendor" / "dep"
-    nested.mkdir(parents=True)  # a deinitialized submodule, or a removed nested repository
-    if state == "plain subdirectory":
-        (nested / "file").write_text("x")
+    nested.mkdir(parents=True)
+    (nested / "file").write_text("x")
     assert repo_id(repo, {"local/dep": {"clone": str(nested)}}) is None
+
+
+def test_an_emptied_clone_counts_as_missing(repo: Path) -> None:
+    """A deinitialized submodule or an unmounted mount point is an empty directory (R2)."""
+    git(repo, "remote", "add", "origin", "https://github.com/example/shop")
+    nested = repo / "vendor" / "dep"
+    nested.mkdir(parents=True)
+    assert repo_id(repo, {"local/dep": {"clone": str(nested)}}) == "github.com/example/shop"
+    assert repo_id(repo, {}) == "github.com/example/shop"

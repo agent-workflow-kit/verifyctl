@@ -35,6 +35,7 @@ class Report:
     payload: dict[str, Any]
     human: str
     declared: bool = True  # show-declaration: there is an effective declaration
+    warnings: tuple[str, ...] = ()  # for stderr
 
 
 Warnings = list[tuple[str, str]]  # (code, message), schemas/cli/validate.json
@@ -108,16 +109,32 @@ def _declaration_warnings(declared: Declaration, root: str, origin: str) -> Warn
 # --- warnings about the repository and the config ---
 
 
-def _clone_warnings(config: Config, git: HardGit) -> Warnings:
+def _clone_warnings(config: Config) -> Warnings:
     return [
         (
             "clone_missing",
             f"repos.{key[:_MAX_SHOWN]}.clone does not name a usable working tree root"
-            " (missing, not a root, or refused)",
+            " (missing, or no git directory can be derived from it)",
         )
         for key, entry in config.repos.items()
-        if entry.clone is not None and tree.clone_common_dir(entry.clone, git) is None
+        if entry.clone is not None
+        and tree.bound_common_dir(entry.clone)[0] is not tree.Binding.FOUND
     ]
+
+
+def _require_clone_warnings(config: Config) -> Warnings:
+    """``require_clone`` with no entry bound: every entry counts as absent."""
+    if (
+        config.require_clone
+        and config.repos
+        and all(e.clone is None for e in config.repos.values())
+    ):
+        text = (
+            "repo_defaults.require_clone is on and no entry has a clone: "
+            "every entry counts as absent"
+        )
+        return [("not_enabled", text)]
+    return []
 
 
 def _mask_warnings(config: Config) -> Warnings:
@@ -163,7 +180,8 @@ def _filter_warnings(found: tree.WorkTree, git: HardGit) -> Warnings:
 def _check_tree(config: Config, start: str) -> tuple[str | None, Source, Warnings]:
     git = _git(config)
     found = tree.locate(start, git)
-    repo_id = tree.repo_id(found, git, config)
+    identity = tree.identify(found, git, config)
+    repo_id = identity.repo_id
     loaded = declaration.load_at_head(found.root, config, repo_id, found.git(git))
 
     warnings: Warnings = []
@@ -186,9 +204,12 @@ def _check_tree(config: Config, start: str) -> tuple[str | None, Source, Warning
             code, why = "not_enabled", "user config does not enable this repository"
         warnings.append((code, f"{declaration.FILE_NAME} is not used: {why}"))
     if repo_id is None:
-        text = "this working tree has no repo id; only a local/ entry with a clone can name it"
+        text = "this working tree has no repo id; no entry with a clone is bound to it"
+        if identity.note is not None:
+            text += f"; {identity.note}"
         warnings.append(("no_repo_id", text))
-    warnings += _clone_warnings(config, git)
+    warnings += _clone_warnings(config)
+    warnings += _require_clone_warnings(config)
     if repo_id is not None and repo_id.startswith("local/"):
         remote = tree.origin_id(found, git)
         if remote is not None and remote in config.repos:
@@ -208,7 +229,7 @@ def validate(config_flag: str | None, tree_flag: str | None) -> Report:
     repo_id: str | None = None
     source = Source.NONE
     if tree.find_root(start) is None:
-        warnings = _mask_warnings(config)
+        warnings = _require_clone_warnings(config) + _mask_warnings(config)
     else:
         repo_id, source, warnings = _check_tree(config, start)
     payload = {
@@ -293,7 +314,8 @@ def show_declaration(config_flag: str | None, tree_flag: str | None) -> Report:
     config = load_config(config_flag)
     git = _git(config)
     found = tree.locate(tree_flag or ".", git)
-    repo_id = tree.repo_id(found, git, config)
+    identity = tree.identify(found, git, config)
+    repo_id = identity.repo_id
     # The file of a repository that is not enabled is not read.
     loaded = declaration.load_at_head(found.root, config, repo_id, found.git(git))
     reason: NotDeclared | None = loaded.reason
@@ -313,4 +335,5 @@ def show_declaration(config_flag: str | None, tree_flag: str | None) -> Report:
     lines = [f"repo: {repo_id or 'none'}", f"tree: {found.root}", f"source: {source}"]
     if document is not None:
         lines += _step_lines(document)
-    return Report(payload, "\n".join(map(printable, lines)), document is not None)
+    notes = () if identity.note is None else (f"no repo id: {identity.note}",)
+    return Report(payload, "\n".join(map(printable, lines)), document is not None, notes)

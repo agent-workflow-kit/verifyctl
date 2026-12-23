@@ -330,6 +330,7 @@ By case (design.md, D46, lists the attack cases, including the `commondir` rewri
 | The same, with `require_clone` | `not_enabled` / `no_declaration` | |
 | A bound `clone` that exists but cannot be read | no repo id for every tree that matched no entry (fail closed) | `validate` says which entry |
 | A repository with no remote and a `local/` entry | unchanged | the entry's `clone` already binds it |
+| A `clone` that names a bare repository itself | no repo id (fail closed) | not supported in this release: bind a worktree or a normal clone (#85 allows a bare repository) |
 
 It does **not** protect against a session that can write the user config, the state directory,
 the wrapper, a hook or the binding's target; a session that can write the common git dir of the

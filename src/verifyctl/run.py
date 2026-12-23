@@ -154,9 +154,12 @@ class _Run:
         self.found: changes.Changes | None = None
         self.selection: Selection | None = None
         # The stored form: masked with the config's mask_env, like a step's output.
-        self.labels = labels.masked(
-            getattr(args, "labels", None) or {}, secret_values(os.environ, config.mask_env)
-        )
+        try:
+            self.labels = labels.masked(
+                getattr(args, "labels", None) or {}, secret_values(os.environ, config.mask_env)
+            )
+        except ValueError as error:  # a key that holds a secret; the text repeats nothing
+            raise VerifyctlError(ErrorCode.USAGE, str(error)) from None
 
     def document(
         self,

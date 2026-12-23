@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 from typing import Any
 
 import pytest
 
 from tests import schema_util
-from tests.record_util import REPO, add_run, result, runs_dir
+from tests.record_util import add_run, result
 from tests.run_util import project, state_root, stored, touch, verify
 from tests.test_decide import FAIL, counter_files, decide_cmd
 from verifyctl import cli, labels, records
@@ -81,11 +82,15 @@ def test_invalid_labels_are_refused(given: list[str]) -> None:
         labels.parse(given)
 
 
-def test_an_error_never_repeats_the_value() -> None:
+def test_an_error_never_repeats_the_value_or_the_key() -> None:
     for given in (["k=" + SECRET + "\n"], ["k=" + SECRET, "k=other"], [SECRET]):
         with pytest.raises(ValueError) as caught:
             labels.parse(given)
         assert SECRET not in str(caught.value)
+    for given in (["abcdefghij1234=v", "abcdefghij1234=w"], ["abcdefghij1234= v"]):
+        with pytest.raises(ValueError) as caught:
+            labels.parse(given)
+        assert "abcdefghij1234" not in str(caught.value)
 
 
 def test_masking_replaces_a_secret_value_and_keeps_the_rest() -> None:
@@ -240,15 +245,52 @@ def test_decide_echoes_labels_with_a_run_and_without(
     assert "labels" not in stored(plain["run_id"])
 
 
-def test_decide_echoes_labels_when_the_config_is_invalid(
+def test_decide_echoes_no_label_when_the_config_is_invalid(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    project(tmp_path, monkeypatch, PASS)
-    path = Path(__import__("os").environ["XDG_CONFIG_HOME"]) / "verifyctl" / "config.yaml"
+    # No mask_env is known, so a secret could not be masked: nothing is echoed.
+    monkeypatch.setenv("MY_TEST_SECRET", SECRET)
+    project(tmp_path, monkeypatch, PASS, mask_env=["MY_TEST_SECRET"])
+    path = Path(os.environ["XDG_CONFIG_HOME"]) / "verifyctl" / "config.yaml"
     path.write_text("not: [valid\n")
-    document, _ = decide_cmd(capsys, "--tier", "lite", "--label", "a=b")
+    document, err = decide_cmd(
+        capsys, "--tier", "lite", "--label", f"tok={SECRET}", "--label", "a=b"
+    )
     assert document["result"] is None
-    assert document["labels"] == {"a": "b"}
+    assert document["labels"] == {}
+    assert SECRET not in json.dumps(document) and SECRET not in err
+
+
+def test_decide_labels_equal_the_stored_labels_of_a_run_that_started(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("MY_TEST_SECRET", SECRET)
+    touch(project(tmp_path, monkeypatch, PASS, mask_env=["MY_TEST_SECRET"]))
+    document, err = decide_cmd(
+        capsys, "--tier", "lite", "--label", f"tok={SECRET}", "--label", "a=b"
+    )
+    assert document["result"] == "pass"
+    assert document["labels"] == {"tok": MASK, "a": "b"}
+    assert stored(document["run_id"])["labels"] == document["labels"]
+    assert SECRET not in json.dumps(document) and SECRET not in err
+
+
+@pytest.mark.parametrize("command", ["run", "decide"])
+def test_a_key_holding_a_secret_is_a_usage_error_that_repeats_nothing(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    command: str,
+) -> None:
+    key = "abcdefghij1234"  # fits the key pattern
+    monkeypatch.setenv("MY_TEST_SECRET", key)
+    touch(project(tmp_path, monkeypatch, PASS, mask_env=["MY_TEST_SECRET"]))
+    capsys.readouterr()
+    assert cli.main(["--json", command, "--tier", "lite", "--label", f"{key}=v"]) == 2
+    captured = capsys.readouterr()
+    assert json.loads(captured.out)["error"]["code"] == "usage"
+    assert key not in captured.out and key not in captured.err
+    assert not (state_root() / "runs").exists()
 
 
 # --- no effect ---
@@ -286,6 +328,23 @@ def test_labels_are_not_in_the_log_line_nor_the_step_environment(
     log = state_root() / records.LOG
     assert value not in log.read_text()
     assert "label" not in log.read_text()
+    for line in log.read_text().splitlines():
+        assert "labels" not in json.loads(line)
+
+
+def test_a_label_combines_with_deadline_and_output(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    touch(project(tmp_path, monkeypatch, PASS))
+    out = tmp_path / "out.json"
+    document, _ = verify(
+        capsys, "run", "--tier", "lite", "--label", "a=b", "--deadline", "5m", "--output", str(out)
+    )
+    assert document["result"] == "pass"
+    assert document["labels"] == {"a": "b"}
+    assert json.loads(out.read_text())["labels"] == {"a": "b"}
+    plain, _ = decide_cmd(capsys, "--tier", "lite", "--label", "c=d", "--deadline", "5m")
+    assert plain["labels"] == {"c": "d"}
 
 
 def test_the_digest_of_a_run_does_not_depend_on_labels(
@@ -326,13 +385,29 @@ def test_record_labels_are_checked() -> None:
         assert schema_util.errors("cli/run", document), bad
 
 
+def test_a_stored_label_with_a_trailing_newline_is_refused_by_the_model() -> None:
+    for bad in ({"a\n": "b"}, {"a": "b\n"}):
+        with pytest.raises(ValueError):
+            RunResult.model_validate(result(labels=bad))
+        assert records.parse_record(json.dumps(result(labels=bad)).encode()) is None
+
+
+def test_the_decide_schema_requires_labels(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    touch(project(tmp_path, monkeypatch, PASS))
+    document, _ = decide_cmd(capsys, "--tier", "lite")
+    assert not schema_util.errors("cli/decide", document)
+    del document["labels"]
+    assert schema_util.errors("cli/decide", document)
+
+
 def test_an_empty_labels_object_is_not_written(tmp_path: Path) -> None:
     root = tmp_path / "state"
     path = add_run(root, __import__("datetime").timedelta(hours=1), labels={})
     assert "labels" not in json.loads((path / "record.json").read_text())
     path = add_run(root, __import__("datetime").timedelta(hours=2), labels={"a": "b"})
     assert json.loads((path / "record.json").read_text())["labels"] == {"a": "b"}
-    assert runs_dir(root).is_dir() and REPO
 
 
 def _show(capsys: pytest.CaptureFixture[str], run_id: str) -> dict[str, Any]:

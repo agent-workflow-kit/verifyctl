@@ -221,9 +221,14 @@ def _started(payload: dict[str, Any]) -> bool:
 
 
 def _labels(args: argparse.Namespace, config: Any) -> dict[str, str]:
-    """The labels as ``run`` stores them. With an unusable config no ``mask_env`` is known."""
-    secrets = () if config is None else secret_values(os.environ, config.mask_env)
-    return labels.masked(getattr(args, "labels", None) or {}, secrets)
+    """The labels as ``run`` stores them. With an unusable config no ``mask_env`` is known, so
+    nothing is echoed: a secret could not be masked. A key that holds a secret is a usage error
+    (``ValueError`` from ``labels.masked``), as for ``run``."""
+    if config is None:
+        return {}
+    return labels.masked(
+        getattr(args, "labels", None) or {}, secret_values(os.environ, config.mask_env)
+    )
 
 
 def _document(
@@ -284,7 +289,10 @@ def execute(args: argparse.Namespace) -> run.Outcome:
     except VerifyctlError:
         config = None  # ``run`` reports it; the cap is then the default
     cap = _cap(args, config)
-    echo = _labels(args, config)
+    try:
+        echo = _labels(args, config)
+    except ValueError as error:
+        raise VerifyctlError(ErrorCode.USAGE, str(error)) from None
     warnings: list[str] = []
 
     if args.output is not None:

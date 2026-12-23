@@ -13,7 +13,7 @@ from verifyctl.logs import clean_and_mask
 
 MAX_LABELS = 8
 MAX_VALUE = 128
-STORED_MAX_VALUE = 1024  # the bound in the schemas: masking can lengthen a value
+STORED_MAX_VALUE = 1024  # the schemas' bound: headroom over MAX_VALUE (masking never lengthens)
 
 KEY = re.compile(r"[a-z][a-z0-9_.-]{0,31}")
 VALUE = re.compile(rf"[\x20-\x7e]{{1,{MAX_VALUE}}}")
@@ -34,11 +34,11 @@ def parse(given: Sequence[str] | None) -> dict[str, str]:
             )
         if VALUE.fullmatch(value) is None or value != value.strip(" "):
             raise ValueError(
-                f"--label {key}: the value must be 1 to {MAX_VALUE} printable ASCII characters"
+                f"--label {position}: the value must be 1 to {MAX_VALUE} printable ASCII characters"
                 " without a leading or trailing space"
             )
         if key in found:
-            raise ValueError(f"--label {key}: given more than once")
+            raise ValueError(f"--label {position}: the key was given before")
         found[key] = value
     if len(found) > MAX_LABELS:
         raise ValueError(f"--label: at most {MAX_LABELS} labels")
@@ -46,8 +46,12 @@ def parse(given: Sequence[str] | None) -> dict[str, str]:
 
 
 def masked(labels: Mapping[str, str], secrets: Iterable[str]) -> dict[str, str]:
-    """``labels`` with every value masked like step output; this is the stored form."""
+    """``labels`` with every value masked like step output; this is the stored form. A key is
+    never masked: ``ValueError`` (without the key) if it holds a secret, as it would be stored."""
     needles = tuple(secrets)
+    for position, key in enumerate(labels, 1):
+        if clean_and_mask(key.encode("ascii"), needles).decode("utf-8") != key:
+            raise ValueError(f"--label {position}: the key must not hold a configured secret")
     return {
         key: clean_and_mask(value.encode("ascii"), needles).decode("utf-8")
         for key, value in labels.items()

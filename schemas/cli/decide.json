@@ -24,7 +24,8 @@
     "cap",
     "exhausted",
     "counted",
-    "summary"
+    "summary",
+    "labels"
   ],
   "properties": {
     "schema_version": {

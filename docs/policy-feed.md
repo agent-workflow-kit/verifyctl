@@ -180,9 +180,9 @@ since 1.0:
   `cap` and `exhausted` of a decision. A new optional field may appear.
 - Ignore fields you do not know. Read `schema_version`; refuse (as an error, not as a pass) a
   document whose major is higher than the one you were written for.
-- A new `reason` of `fail`, a new `code` of `decide`, and a new `status` of a step are additive;
-  an unknown value is **not a pass**. A new `result` or a new `reason` of `not_declared` is a
-  breaking change.
+- A new `reason` of `fail` and a new `code` of `decide` are additive; an unknown value is **not a
+  pass**. A new `result`, a new `status` of a step or a new `reason` of `not_declared` is a
+  breaking change (the schema evolution policy in `docs/interface.md` is normative).
 - The shipped schemas are strict (`additionalProperties: false`) and describe the exact output of
   their version. Validate with `verifyctl schema cli/run` (or `cli/decide`, `cli/last`,
   `cli/show-run-log`, `cli/runs`) **of the version you run**, never a copy from another version,

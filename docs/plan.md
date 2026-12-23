@@ -63,7 +63,7 @@ to land with the code):
 |---|---|---|---|
 | 1 | #69 (done) | `clone` as a binding on any entry (structural comparison, fail closed), `repo_defaults` per key, `require_clone` (D46) | none; security work, so first; `repo_defaults` is where #72 adds `hooks` |
 | 2 | #78 | `VERIFYCTL_CONFIG` only, absolute path (D53) | none; touches `cli` and `config` |
-| 3 | #79 | per-repo `log_max_bytes`, `kill_grace`, `extra_drop_env` (D54); `max_parallel` lands with #76 | after #69 and #78 (same config code and schema) |
+| 3 | #79 (done) | per-repo `log_max_bytes`, `kill_grace`, `extra_drop_env` (D54); `max_parallel` lands with #76 | after #69 and #78 (same config code and schema) |
 | 4 | #73 | `--label`, `labels` | none |
 | 5 | #74 (done) | `runs` | after #73 for `--label` filtering (works without) |
 | 6 | #77 (done) | `globs`, dry-run `selection` | none; changes `declaration`, `select` and the digest |

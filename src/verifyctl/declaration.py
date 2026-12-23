@@ -271,8 +271,8 @@ def digest(loaded: Loaded, config: Config, repo_id: str | None) -> str | None:
 
     The form holds what a run executes: the source, each tier's steps in order (name, argv, dir
     and the timeout in force), each package's sorted paths and dependencies and the sorted
-    ``config.drop_env``. It holds no comment, key order or spacing of the file, and no package
-    order.
+    effective ``drop_env`` (``config.drop_env_for``). It holds no comment, key order or spacing of
+    the file, and no package order.
     """
     declared = loaded.declaration
     if declared is None:
@@ -280,7 +280,7 @@ def digest(loaded: Loaded, config: Config, repo_id: str | None) -> str | None:
     form: dict[str, Any] = {
         "version": _DIGEST_VERSION,
         "source": loaded.source.value,
-        "drop_env": sorted(set(config.drop_env)),
+        "drop_env": sorted(set(config.drop_env_for(repo_id))),
         "lite": _steps_form(config, repo_id, "lite", declared.lite),
         "full": _steps_form(config, repo_id, "full", declared.full),
         "packages": {

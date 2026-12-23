@@ -310,7 +310,7 @@ def _time_bound(run: _Run, reason: str | None, planned: Sequence[Step]) -> dict[
     output to close (the SIGKILL wait of 2 s lies inside that) and ``KILL_WAIT`` once more, for
     releasing a group that cannot be killed. Poll overshoot and the record are not counted."""
     steps = sum(step.timeout_s for step in planned)
-    stop = len(planned) * (run.config.kill_grace + DRAIN_S + KILL_WAIT)
+    stop = len(planned) * (run.config.kill_grace_for(run.repo_id) + DRAIN_S + KILL_WAIT)
     undeclared = reason in UNDECLARED_REASON.values()  # the real run takes no lock
     wait = 0.0 if undeclared else run.config.lock_wait if run.args.wait is None else run.args.wait
     return {"steps_s": steps, "stop_s": stop, "lock_wait_s": wait, "total_s": steps + stop + wait}
@@ -382,8 +382,8 @@ def _execute_steps(
             run.clock,
             interrupts,
             env=os.environ,
-            kill_grace=config.kill_grace,
-            drop_env=config.drop_env,
+            kill_grace=config.kill_grace_for(run.repo_id),
+            drop_env=config.drop_env_for(run.repo_id),
             wrapper=config.repo(run.repo_id).step_wrapper or (),
         )
         secrets = secret_values(os.environ, config.mask_env)
@@ -505,7 +505,7 @@ def _run_step(
             False,
             None,
         )
-    log = StepLog(run.config.log_max_bytes, secrets)
+    log = StepLog(run.config.log_max_bytes_for(run.repo_id), secrets)
     result = runner.run(
         step, context, sink=log.write, observer=lock.LeaseObserver(lease, run.run_id), last=last
     )

@@ -863,7 +863,8 @@ hook is the user's own command, with the caller's full permissions.
   counted, as no step started: a broken hook of the user's must not trap a worker. That makes
   "make `pre_run` fail" one more way to get an `allow` for a session that can break the hook (it
   can if it can write the hook's inputs; see below), listed with the others under `decide`.
-  A warning on stderr says so, as for `post_run`, with the status and the exit code but no log
+  A warning on stderr says so (not when the hook was interrupted, which is its own error, nor
+  when it left a process behind, which has its own warning), as for `post_run`, with the status and the exit code but no log
   text and no argv: `hook pre_run did not pass: fail (exit 3); see show-run RUN_ID --log hook:pre_run`.
   `post_run`, if configured, still runs after it, with `VERIFYCTL_RESULT` `fail` and
   `VERIFYCTL_REASON` `hook_failed`, unless the hook left a process behind (see below).

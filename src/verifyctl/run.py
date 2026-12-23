@@ -499,11 +499,13 @@ def _execute_steps(
         left_behind = pre.left_behind
         if hook_failed:
             # Like a post_run: the status and the exit code, never log text or the argv.
-            exit_text = "" if pre.exit_code is None else f" (exit {pre.exit_code})"
-            warnings.append(
-                f"hook pre_run did not pass: {pre.status.value}{exit_text}; "
-                f"see show-run {run.run_id} --log hook:pre_run"
-            )
+            # Not for an interruption (its own error) nor a left-behind hook (its warning).
+            if pre.status is not StepStatus.INTERRUPTED and not pre.left_behind:
+                exit_text = "" if pre.exit_code is None else f" (exit {pre.exit_code})"
+                warnings.append(
+                    f"hook pre_run did not pass: {pre.status.value}{exit_text}; "
+                    f"see show-run {run.run_id} --log hook:pre_run"
+                )
             # Nothing is left to stop (a hook left behind keeps its lock entry).
             interrupts.stop_deadline()
         _progress(run_dir, run, steps, warnings)

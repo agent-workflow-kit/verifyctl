@@ -680,6 +680,8 @@ def test_a_signal_during_pre_run_is_an_interruption_and_keeps_the_record(
     assert child.wait(timeout=60) == 12
     document = json.loads(child.stdout.read())
     assert document["error"]["code"] == "interrupted"
+    assert child.stderr is not None
+    assert "did not pass" not in child.stderr.read().decode()  # an interruption, not a failure
     assert not marks.exists()  # post_run is skipped on an interruption
     assert not (repo / "steps.txt").exists()
     record = only_record()
@@ -712,8 +714,10 @@ def test_a_pre_run_that_leaves_a_process_is_hook_failed_keeps_its_lock_entry_and
     repo = hooked(tmp_path, monkeypatch, pre="true", post=f"echo x > {marks}")
     called: list[str] = []
     stuck_hooks(monkeypatch, called)
-    document, _ = run(capsys, code=12)
+    document, err = run(capsys, code=12)
     assert called == ["hook:pre_run"]
+    assert "processes of the step could not be stopped" in err
+    assert "did not pass" not in err  # the left-behind warning already says it
     assert (document["result"], document["reason"]) == ("fail", "hook_failed")
     assert document["hooks"]["pre_run"]["cause"] == "not_stopped"
     assert document["hooks"]["post_run"]["status"] == "not_run"

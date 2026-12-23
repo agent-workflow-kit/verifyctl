@@ -1,0 +1,10 @@
+# User config for the hooks cookbook (docs/hooks.md). Hooks come from the user config only:
+# a committed declaration cannot set one. Each hook is an argv whose first entry is an absolute
+# path (no PATH lookup, no shell).
+hook_timeout: 60s
+repos:
+  github.com/example/demo:
+    enabled: true
+    hooks:
+      pre_run: [/opt/verifyctl-hooks/pre_run_disk_check.sh]
+      post_run: [/opt/verifyctl-hooks/post_run_journal.sh]

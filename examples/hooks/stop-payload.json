@@ -1,0 +1,6 @@
+{
+  "session_id": "example-session-1",
+  "cwd": "/path/to/the/working/tree",
+  "hook_event_name": "Stop",
+  "stop_hook_active": false
+}

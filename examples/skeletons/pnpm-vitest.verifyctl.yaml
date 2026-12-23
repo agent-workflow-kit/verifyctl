@@ -1,0 +1,22 @@
+# SKELETON: review before use. Nothing here was detected from your repository; it is a starting
+# point for a JavaScript or TypeScript project that uses pnpm and vitest. The `lint` and
+# `typecheck` entries assume package.json scripts of those names: remove or rename them to
+# match yours, and check each command by running it by hand first.
+#
+# Saving this as .verifyctl.yaml does not enable anything: the repository runs only if YOUR user
+# config enables it (or you put the declaration in your user config instead). See
+# docs/declaration-skeletons.md.
+version: 1
+lite:
+  - name: lint
+    run: [pnpm, run, lint]
+  - name: vitest
+    run: [pnpm, exec, vitest, run, --changed]
+full:
+  - name: lint
+    run: [pnpm, run, lint]
+  - name: typecheck
+    run: [pnpm, run, typecheck]
+  - name: vitest
+    run: [pnpm, exec, vitest, run]
+    timeout: 30m

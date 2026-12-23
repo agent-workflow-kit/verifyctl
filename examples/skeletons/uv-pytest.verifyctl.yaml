@@ -1,0 +1,19 @@
+# SKELETON: review before use. Nothing here was detected from your repository; it is a starting
+# point for a Python project that uses uv, ruff and pytest. Delete what you do not have and
+# check each command by running it by hand first.
+#
+# Saving this as .verifyctl.yaml does not enable anything: the repository runs only if YOUR user
+# config enables it (or you put the declaration in your user config instead). See
+# docs/declaration-skeletons.md.
+version: 1
+lite:                       # what a worker runs on its change: fast
+  - name: ruff
+    run: [uv, run, --frozen, ruff, check, .]
+  - name: pytest
+    run: [uv, run, --frozen, pytest, -q, -x]
+full:                       # what a lead runs at the end of an item: everything
+  - name: ruff
+    run: [uv, run, --frozen, ruff, check, .]
+  - name: pytest
+    run: [uv, run, --frozen, pytest]
+    timeout: 30m

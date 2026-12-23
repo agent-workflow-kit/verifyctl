@@ -489,6 +489,11 @@ commands and flags arrive in minor versions; what is breaking and what is additi
 
 - [`docs/interface.md`](docs/interface.md): the normative command line, files and JSON.
 - [`docs/design.md`](docs/design.md): decisions; [`docs/plan.md`](docs/plan.md): order of work.
+- [`docs/hooks.md`](docs/hooks.md): a cookbook for Stop-type hooks that call `decide`, and for
+  `verifyctl`'s own `pre_run` and `post_run` hooks;
+  [`docs/policy-feed.md`](docs/policy-feed.md): how a result feeds a policy tool;
+  [`docs/declaration-skeletons.md`](docs/declaration-skeletons.md): starting points for a
+  declaration (`examples/skeletons/`; nothing is detected or enabled for you).
 - [`schemas/`](schemas/) and [`examples/`](examples/), including a small
   [example caller](examples/caller/) (a lead and workers) that uses only the command line.
 - awkit [architecture](https://github.com/agent-workflow-kit/awkit-docs/blob/main/architecture.md)

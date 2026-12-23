@@ -44,6 +44,11 @@ D45); every issue is a `feat` and additive. Dependencies decide the order:
 | 7 | #60 (done) | `--deadline`, reason `deadline`, the hooks and worktree section | #55 for `decide`; verifies against a real second worktree |
 | 8 | #61, #62, #63 | docs and examples only: a suggest-a-declaration guide (no detecting command), a cookbook, a feed for a policy tool; they live in `docs/hooks.md` and `examples/hooks/` | the code above |
 
+The three docs issues are delivered by one pull request: [`hooks.md`](hooks.md) (#62),
+[`policy-feed.md`](policy-feed.md) (#63) and [`declaration-skeletons.md`](declaration-skeletons.md)
+(#61: examples only, no command), with the files under `examples/hooks/`, `examples/policy/`
+and `examples/skeletons/`.
+
 Issues #55 to #58 form the first release group, then #59, #64, #60 and the docs; #57 and #58 share the
 config and digest code, so they are not run in parallel. Each pull request removes the Planned
 note of its sections and changes the schemas listed in `design.md` (Schema changes to land with

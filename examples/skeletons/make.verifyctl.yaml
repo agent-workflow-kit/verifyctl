@@ -1,0 +1,15 @@
+# SKELETON: review before use. Nothing here was detected from your repository; it is a starting
+# point for a project whose Makefile already names its checks. Use the target names of YOUR
+# Makefile, and check each command by running it by hand first.
+#
+# Saving this as .verifyctl.yaml does not enable anything: the repository runs only if YOUR user
+# config enables it (or you put the declaration in your user config instead). See
+# docs/declaration-skeletons.md.
+version: 1
+lite:
+  - name: lint
+    run: [make, lint]
+full:
+  - name: verify
+    run: [make, verify]
+    timeout: 30m

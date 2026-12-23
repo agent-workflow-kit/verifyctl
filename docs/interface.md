@@ -18,7 +18,7 @@ document and in the installed `verifyctl`: `decide`, `--summary`, `declaration_p
 **Further post-1.0 additions** (issues #69, #72 to #77 and #79) are specified the same way: each
 has a "Planned" note naming its issue, which the implementing pull request removes. They are the
 [repository binding and `repo_defaults`](#binding-an-entry-to-its-repository) (#69, done),
-[hooks](#hooks) (#72), [labels](#labels) (#73), the [`runs`](#runs) command (#74),
+[hooks](#hooks) (#72), [labels](#labels) (#73, done), the [`runs`](#runs) command (#74),
 [`validate --probe`](#validate) (#75), [parallel packages](#parallel-packages) (#76),
 [`globs`](#globs) (#77, done) and the [per-repo overrides](#config) (#79). Each is additive: a new
 optional key, flag, field or command, or a new `reason` of `fail`; none changes what an existing
@@ -762,9 +762,6 @@ SIGINT or SIGHUP afterwards acts as a second signal.
 - `--deadline` with `--dry-run` is a usage error. There is no config key.
 
 #### Labels
-
-> **Planned, not yet implemented (issue #73).** Specified ahead of the code; the implementing
-> pull request removes this note.
 
 `--label KEY=VALUE` (on `run` and [`decide`](#decide); repeatable; a usage error with `--dry-run`)
 attaches a short caller-chosen label to the run, so that a result, a record and a

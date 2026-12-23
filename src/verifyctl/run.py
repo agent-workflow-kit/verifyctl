@@ -18,7 +18,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Literal, cast
 
-from verifyctl import changes, declaration, lock, records, select, summary, tree
+from verifyctl import changes, declaration, labels, lock, records, select, summary, tree
 from verifyctl.config import Config, load_config
 from verifyctl.declaration import NotDeclared, Source
 from verifyctl.declschema import Step as DeclaredStep
@@ -153,6 +153,10 @@ class _Run:
         self.wrapped = False
         self.found: changes.Changes | None = None
         self.selection: Selection | None = None
+        # The stored form: masked with the config's mask_env, like a step's output.
+        self.labels = labels.masked(
+            getattr(args, "labels", None) or {}, secret_values(os.environ, config.mask_env)
+        )
 
     def document(
         self,
@@ -202,6 +206,7 @@ class _Run:
             "finished": records.timestamp(now) if finished else None,
             "duration_s": round(self.clock.monotonic() - self.began, 3) if finished else None,
             "steps": steps,
+            "labels": dict(self.labels),
         }
 
 

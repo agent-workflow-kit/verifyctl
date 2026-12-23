@@ -25,7 +25,6 @@ from pydantic import (
     Field,
     PrivateAttr,
     ValidationError,
-    field_validator,
     model_validator,
 )
 
@@ -163,9 +162,11 @@ class StepTimeoutOverride(_Model):
 class RepoEntry(_Model):
     enabled: bool = False
     # Which file of a committed declaration runs (interface.md, Declaration policy).
-    declaration_policy: Literal["working_tree", "base_only"] = "working_tree"
+    # None: not set, so ``repo_defaults`` and then the built-in "working_tree" apply (``repo``)
+    declaration_policy: Literal["working_tree", "base_only"] | None = None
     declaration: Annotated[dict[str, Any], AfterValidator(_declaration)] | None = None
-    # ~/ expanded, not resolved
+    # ~/ expanded, not resolved. Binds the entry to a repository (interface.md, Binding an entry
+    # to its repository); required for local/ ids.
     clone: Annotated[str, Encodable, AfterValidator(_clone)] | None = None
     # User config only (interface.md, Step wrapper): the argv put in front of every step.
     step_wrapper: (
@@ -177,6 +178,22 @@ class RepoEntry(_Model):
         | None
     ) = None
     step_timeout: StepTimeoutOverride = Field(default_factory=StepTimeoutOverride)
+
+
+class RepoDefaults(_Model):
+    """Per key defaults of the entries that set none of that key (interface.md, Binding an entry
+    to its repository). ``hooks`` is added by the hooks issue (#72)."""
+
+    declaration_policy: Literal["working_tree", "base_only"] | None = None
+    step_wrapper: (
+        Annotated[
+            list[Annotated[str, AfterValidator(_wrapper_entry), Encodable]],
+            Field(min_length=1, max_length=64),
+            AfterValidator(_wrapper),
+        ]
+        | None
+    ) = None
+    require_clone: bool = False
 
 
 class Config(_Model):
@@ -201,21 +218,32 @@ class Config(_Model):
         ]
     )
     drop_env: list[EnvName] = Field(default_factory=list)
+    repo_defaults: RepoDefaults = Field(default_factory=RepoDefaults)
     repos: dict[Annotated[str, AfterValidator(_repo_id)], RepoEntry] = Field(default_factory=dict)
 
     _declaration_files: dict[str, str] = PrivateAttr(default_factory=dict)
 
-    @field_validator("repos")
-    @classmethod
-    def _clone_only_for_local_ids(cls, repos: dict[str, RepoEntry]) -> dict[str, RepoEntry]:
-        for key, entry in repos.items():
-            if entry.clone is not None and not _LOCAL_ID.fullmatch(key):
-                raise ValueError(f"{key[:_MAX_KEY_SHOWN]}: clone is allowed only for local/ ids")
-        return repos
+    @property
+    def require_clone(self) -> bool:
+        return self.repo_defaults.require_clone
 
     def repo(self, repo_id: str | None) -> RepoEntry:
-        """The entry of a repo id; the default (not enabled) without one."""
-        return (self.repos.get(repo_id) if repo_id else None) or RepoEntry()
+        """The effective entry of a repo id: its own values, then ``repo_defaults``, key by key,
+        then the built-ins. An entry without a ``clone`` counts as absent under ``require_clone``
+        (the default, not enabled, one): a tree never gets such an id from ``tree.identify``, and
+        this keeps a caller that names one from reaching it."""
+        found = self.repos.get(repo_id) if repo_id else None
+        if found is None or (self.require_clone and found.clone is None):
+            found = RepoEntry()
+        defaults = self.repo_defaults
+        return found.model_copy(
+            update={
+                "declaration_policy": found.declaration_policy
+                or defaults.declaration_policy
+                or "working_tree",
+                "step_wrapper": found.step_wrapper or defaults.step_wrapper,
+            }
+        )
 
     def step_timeout_s(self, repo_id: str | None, tier: Literal["lite", "full"]) -> float:
         """For a step with no ``timeout`` of its own."""

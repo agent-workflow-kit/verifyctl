@@ -108,7 +108,7 @@ def _declaration_warnings(declared: Declaration, root: str, origin: str) -> Warn
 # --- warnings about the repository and the config ---
 
 
-def _clone_warnings(config: Config, git: HardGit) -> Warnings:
+def _clone_warnings(config: Config) -> Warnings:
     return [
         (
             "clone_missing",
@@ -116,8 +116,24 @@ def _clone_warnings(config: Config, git: HardGit) -> Warnings:
             " (missing, not a root, or refused)",
         )
         for key, entry in config.repos.items()
-        if entry.clone is not None and tree.clone_common_dir(entry.clone, git) is None
+        if entry.clone is not None
+        and tree.bound_common_dir(entry.clone)[0] is not tree.Binding.FOUND
     ]
+
+
+def _require_clone_warnings(config: Config) -> Warnings:
+    """``require_clone`` with no entry bound: every entry counts as absent."""
+    if (
+        config.require_clone
+        and config.repos
+        and all(e.clone is None for e in config.repos.values())
+    ):
+        text = (
+            "repo_defaults.require_clone is on and no entry has a clone: "
+            "every entry counts as absent"
+        )
+        return [("not_enabled", text)]
+    return []
 
 
 def _mask_warnings(config: Config) -> Warnings:
@@ -163,7 +179,8 @@ def _filter_warnings(found: tree.WorkTree, git: HardGit) -> Warnings:
 def _check_tree(config: Config, start: str) -> tuple[str | None, Source, Warnings]:
     git = _git(config)
     found = tree.locate(start, git)
-    repo_id = tree.repo_id(found, git, config)
+    identity = tree.identify(found, git, config)
+    repo_id = identity.repo_id
     loaded = declaration.load_at_head(found.root, config, repo_id, found.git(git))
 
     warnings: Warnings = []
@@ -187,8 +204,11 @@ def _check_tree(config: Config, start: str) -> tuple[str | None, Source, Warning
         warnings.append((code, f"{declaration.FILE_NAME} is not used: {why}"))
     if repo_id is None:
         text = "this working tree has no repo id; only a local/ entry with a clone can name it"
+        if identity.note is not None:
+            text += f"; {identity.note}"
         warnings.append(("no_repo_id", text))
-    warnings += _clone_warnings(config, git)
+    warnings += _clone_warnings(config)
+    warnings += _require_clone_warnings(config)
     if repo_id is not None and repo_id.startswith("local/"):
         remote = tree.origin_id(found, git)
         if remote is not None and remote in config.repos:
@@ -208,7 +228,7 @@ def validate(config_flag: str | None, tree_flag: str | None) -> Report:
     repo_id: str | None = None
     source = Source.NONE
     if tree.find_root(start) is None:
-        warnings = _mask_warnings(config)
+        warnings = _require_clone_warnings(config) + _mask_warnings(config)
     else:
         repo_id, source, warnings = _check_tree(config, start)
     payload = {

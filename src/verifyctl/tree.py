@@ -7,6 +7,7 @@ result is passed to every command as ``--git-dir`` and ``--work-tree``.
 from __future__ import annotations
 
 import contextlib
+import enum
 import errno
 import os
 import re
@@ -236,32 +237,64 @@ def remote_id(url: str) -> str | None:
     return f"{host}{port}/{'/'.join(segments)}"
 
 
-def clone_common_dir(
-    clone: str, git: HardGit, owner_of: Callable[[str], int] = _owner
-) -> str | None:
-    """The common dir of the repository whose tree root ``clone`` is; ``None`` if it is none.
+class Binding(enum.Enum):
+    """What a ``clone`` path gives: nothing there, a git dir that cannot be read, or a git dir."""
 
-    A directory below a root does not count: a clone that stops being a repository would
-    otherwise name the one around it.
-    """
+    MISSING = "missing"
+    UNREADABLE = "unreadable"
+    FOUND = "found"
+
+
+# The device and inode of a directory: two spellings of one path (case folding, a bind mount,
+# normalisation) are the same directory and compare equal.
+DirId = tuple[int, int]
+
+
+def _dir_id(path: str) -> DirId | None:
     try:
-        found = locate(clone, git, owner_of=owner_of)
-    except VerifyctlError as error:
-        # INTERNAL: a clone git cannot read must not break every other repository
-        no_tree = (
-            ErrorCode.USAGE,
-            ErrorCode.NOT_A_WORK_TREE,
-            ErrorCode.REFUSED,
-            ErrorCode.INTERNAL,
-        )
-        if error.code in no_tree:
-            return None
-        raise
-    try:
-        same = found.root == real_path(clone)
-    except OSError:
+        found = os.stat(path)
+    except (OSError, ValueError):
         return None
-    return found.common_dir if same else None
+    return (found.st_dev, found.st_ino) if stat.S_ISDIR(found.st_mode) else None
+
+
+def _structural_common_dir(clone: str) -> str | None:
+    """The common git dir of the checkout at ``clone`` from its ``.git`` entry alone.
+
+    A ``.git`` directory is the common dir; a ``commondir`` file in it is ignored, so writing
+    one cannot shed a binding. A ``.git`` file is followed to its git dir and that dir's
+    ``commondir``. None of the health checks of ``locate`` is made: the tree being run has
+    passed them, and this only says which directory the clone is of.
+    """
+    dot_git = os.path.join(clone, ".git")
+    try:
+        mode = os.lstat(dot_git).st_mode
+        if stat.S_ISDIR(mode):
+            return dot_git
+        if not stat.S_ISREG(mode):  # a symlink has no back-pointer to check, as in locate
+            return None
+        pointer = _read_path(dot_git)
+        if not pointer.startswith("gitdir: "):
+            return None
+        git_dir = _resolve(clone, pointer.removeprefix("gitdir: "))
+        commondir_file = os.path.join(git_dir, "commondir")
+        if os.path.lexists(commondir_file):
+            return _resolve(git_dir, _read_path(commondir_file))
+        return git_dir
+    except (OSError, ValueError, VerifyctlError):
+        return None
+
+
+def bound_common_dir(clone: str) -> tuple[Binding, DirId | None]:
+    """The common git dir of the repository a ``clone`` path names (interface.md, Binding an
+    entry to its repository). ``MISSING`` when nothing exists at the path, ``UNREADABLE`` when
+    something does and no git dir can be derived from it (a directory with no ``.git``, a
+    malformed or dangling pointer): that must not read as "matches nothing"."""
+    if not os.path.exists(clone):
+        return Binding.MISSING, None
+    common = _structural_common_dir(clone)
+    found = None if common is None else _dir_id(common)
+    return (Binding.UNREADABLE, None) if found is None else (Binding.FOUND, found)
 
 
 def _inside(path: str, directory: str) -> bool:
@@ -350,22 +383,58 @@ def origin_id(tree: WorkTree, git: HardGit) -> str | None:
     return None if url is None else remote_id(url)
 
 
-def repo_id(
-    tree: WorkTree, git: HardGit, config: Config, *, owner_of: Callable[[str], int] = _owner
-) -> str | None:
-    """A ``local/`` entry of this repository, else the id of ``origin``, else ``None``."""
-    local = [
-        key
-        for key, entry in config.repos.items()
-        if key.startswith("local/")
-        and entry.clone is not None
-        and clone_common_dir(entry.clone, git, owner_of) == tree.common_dir
-    ]
-    if len(local) > 1:
-        raise VerifyctlError(
-            ErrorCode.INVALID_CONFIG,
-            f"repos.{local[0]} and repos.{local[1]}: both have a clone of this repository",
+@dataclass(frozen=True)
+class Identity:
+    """The repo id of a working tree, or why it has none that a caller should say."""
+
+    repo_id: str | None
+    note: str | None = None
+
+
+def _shown(key: str) -> str:
+    return key[:200]
+
+
+def identify(tree: WorkTree, git: HardGit, config: Config) -> Identity:
+    """interface.md, Repo identity, rule 1 (an entry with a ``clone``, ``local/`` first), else
+    rule 2 (``origin``), else none. A tree no binding matches gets no id when it could reach a
+    bound entry by its URL, or when a binding cannot be read."""
+    mine = _dir_id(tree.common_dir)
+    matched: list[str] = []
+    unreadable: list[str] = []
+    for key, entry in config.repos.items():
+        if entry.clone is None:
+            continue
+        state, found = bound_common_dir(entry.clone)
+        if state is Binding.UNREADABLE:
+            unreadable.append(key)
+        elif state is Binding.FOUND and found == mine:
+            matched.append(key)
+    local = [k for k in matched if k.startswith("local/")]
+    bound = [k for k in matched if not k.startswith("local/")]
+    for group in (local, bound):  # also when a local/ entry would win over the bound ones
+        if len(group) > 1:
+            raise VerifyctlError(
+                ErrorCode.INVALID_CONFIG,
+                f"repos.{_shown(group[0])} and repos.{_shown(group[1])}: "
+                "both have a clone of this repository",
+            )
+    if local or bound:
+        return Identity((local or bound)[0])
+    if unreadable:
+        return Identity(
+            None,
+            f"repos.{_shown(unreadable[0])}.clone exists but its git directory cannot be read",
         )
-    if local:
-        return local[0]
-    return origin_id(tree, git)
+    remote = origin_id(tree, git)
+    entry = None if remote is None else config.repos.get(remote)
+    if remote is not None and entry is not None:
+        if entry.clone is not None:
+            return Identity(None, f"repos.{_shown(remote)} is bound to another checkout")
+        if config.require_clone:
+            return Identity(None, f"repos.{_shown(remote)} has no clone and require_clone is on")
+    return Identity(remote)
+
+
+def repo_id(tree: WorkTree, git: HardGit, config: Config) -> str | None:
+    return identify(tree, git, config).repo_id

@@ -143,7 +143,8 @@
                 },
                 "clone": {
                   "type": "string",
-                  "pattern": "^~?/[^\u0000]*$"
+                  "pattern": "^~?/[^\u0000]*$",
+                  "description": "Binds the entry to the repository whose common git dir is that of the working tree here (required for local/ ids)."
                 },
                 "step_timeout": {
                   "type": "object",
@@ -224,7 +225,8 @@
                 },
                 "clone": {
                   "type": "string",
-                  "pattern": "^~?/[^\u0000]*$"
+                  "pattern": "^~?/[^\u0000]*$",
+                  "description": "Binds the entry to the repository whose common git dir is that of the working tree here (required for local/ ids)."
                 },
                 "step_timeout": {
                   "type": "object",
@@ -279,12 +281,41 @@
                 }
               }
             }
-          ],
-          "not": {
-            "required": [
-              "clone"
-            ]
-          }
+          ]
+        }
+      }
+    },
+    "repo_defaults": {
+      "description": "Per key defaults of every repos entry that does not set that key (interface.md, Binding an entry to its repository). User config only.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [],
+      "properties": {
+        "declaration_policy": {
+          "enum": [
+            "working_tree",
+            "base_only"
+          ]
+        },
+        "step_wrapper": {
+          "description": "Argv put in front of every step of the repository (interface.md, Step wrapper). User config only.",
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 64,
+          "items": {
+            "type": "string",
+            "pattern": "^[^\u0000]*$"
+          },
+          "prefixItems": [
+            {
+              "type": "string",
+              "pattern": "^/[^\u0000]*$"
+            }
+          ]
+        },
+        "require_clone": {
+          "description": "true: an entry without a clone counts as absent.",
+          "type": "boolean"
         }
       }
     }

@@ -17,7 +17,7 @@ unchanged parts of this document are what 1.0 does. Every addition is additive u
 
 **Further post-1.0 additions** (issues #69 and #72 to #79) are specified the same way: each has a
 "Planned" note naming its issue, which the implementing pull request removes. They are the
-[repository binding and `repo_defaults`](#binding-an-entry-to-its-repository) (#69),
+[repository binding and `repo_defaults`](#binding-an-entry-to-its-repository) (#69, done),
 [hooks](#hooks) (#72), [labels](#labels) (#73), the [`runs`](#runs) command (#74),
 [`validate --probe`](#validate) (#75), [parallel packages](#parallel-packages) (#76),
 [`globs`](#packages) (#77), [`VERIFYCTL_CONFIG`](#environment) (#78) and the
@@ -92,9 +92,10 @@ What follows from it:
    base_only`](#declaration-policy) with a `--base` the tainted session could not write. The
    policy and the wrapper are keyed by the repo id, which for an entry **without** a binding is
    derived from the tree's `.git/config` and which a tainted session can rewrite. Close that
-   with [a binding](#binding-an-entry-to-its-repository) (`clone` on the entry, and
-   `repo_defaults.require_clone`) and with `repo_defaults` for the wrapper and the policy;
-   until then check `repo` and `declaration.wrapped` in the result (see [Declaration
+   with [a binding](#binding-an-entry-to-its-repository) (`clone` on every entry that matters,
+   and `repo_defaults.require_clone`) and with `repo_defaults` for the wrapper and the policy.
+   What that does and does not protect is stated there; a caller that has not set them up
+   checks `repo` and `declaration.wrapped` in the result (see [Declaration
    policy](#declaration-policy), limits).
 5. Treat everything `verifyctl` prints from such a run as untrusted text; use the
    [failure summary](#failure-summary) to show it to a model.
@@ -169,9 +170,10 @@ How the wrapper composes with the rest of [Step execution](#step-execution):
   `.git/config`, which a tainted session can rewrite (for example with `git remote set-url`), as
   for `declaration_policy`: a run then uses the configuration of another repository, possibly one
   with no wrapper. Three things close this, and what is left is stated in
-  [Binding an entry to its repository](#binding-an-entry-to-its-repository): a binding, a
-  `repo_defaults.step_wrapper` that every enabled entry gets unless it sets its own, and
-  `repo_defaults.require_clone`. Until a caller has set them up, it checks `repo` and
+  [Binding an entry to its repository](#binding-an-entry-to-its-repository): a binding (the
+  tree of a bound entry has that entry's id whatever its config says), a
+  `repo_defaults.step_wrapper` that every entry gets unless it sets its own, and
+  `repo_defaults.require_clone`. A caller that has not set them up checks `repo` and
   `declaration.wrapped` in the result.
 - **Default wrapper.** `repo_defaults.step_wrapper` is the wrapper of every entry that sets none
   (an entry's own replaces it; it cannot be removed per entry). Everything above applies to the
@@ -183,7 +185,7 @@ Every working tree has one **repo id**, the key of its `repos:` entry. `run`, `v
 `show-declaration` derive it from the working tree; no flag overrides it there.
 
 1. **Local or bound entry.** If a `repos:` key that has a `clone` path (a `local/` key always has
-   one; on any other key it is a [binding](#binding-an-entry-to-its-repository), #69) names the
+   one; on any other key it is a [binding](#binding-an-entry-to-its-repository)) names the
    root of a working tree of the same repository (the same canonical git common dir), that key is
    the repo id. Two `local/` entries, or two bound entries, for one repository are
    `invalid_config`. Only a command that derives a repo id from a
@@ -229,17 +231,15 @@ wins over the remote id of the same repository (`validate` warns `remote_entry_s
 is the root of the main checkout or of a linked worktree (it may be a symlink to it); a leading
 `~/` is expanded.
 Because identity is the common git dir, a linked worktree always has the same repo id as its
-main checkout. A `clone` matches nothing (`validate` warns) when it does not exist or is not
-the root of a working tree (a directory below a root, also a submodule that was deinitialized,
-does not name the repository around it), when it would be [refused](#working-tree) as a working
-tree (not owned by the effective user, a `.git` symlink, a failed back-pointer) or when git
-fails on it with `internal`, so a broken clone does not stop commands in other repositories.
-`git_unavailable` is still reported.
+main checkout. A `clone` that does not exist matches nothing and only warns (`validate`: `clone_missing`), so a
+stale entry does not stop commands in other repositories. A `clone` that exists but whose common
+dir cannot be derived (no `.git`, so also a directory below a root or a deinitialized submodule;
+a `.git` that is a symlink, malformed or points nowhere) is a binding that cannot be checked:
+see Fail closed below. Its working tree is not run through the health checks of [Working
+tree](#working-tree) (owner, back-pointer): the tree that is run has passed them, and a match is
+the same directory.
 
 ### Binding an entry to its repository
-
-> **Planned, not yet implemented (issue #69).** Specified ahead of the code; the implementing
-> pull request removes this note.
 
 The remote id of rule 2 comes from `remote.origin.url` in the tree's own git config, which a
 session that can write the tree can rewrite (`git remote set-url`, `git config`). The run then
@@ -277,11 +277,14 @@ config only; a committed declaration has no key for either.
   repository already gets this, [D12](design.md).)
 - **Fail closed.** When rule 1 found no entry and **any** entry with a `clone` has a `clone` path
   that exists but whose common dir cannot be determined (a `.git` that is unreadable, malformed
-  or points nowhere), the tree has no repo id as above, whatever its remote says: a binding that
-  cannot be checked must not become a way round it. A `clone` that does not exist at all only
-  warns (`clone_missing`), as today, so a stale entry does not stop other repositories.
+  or points nowhere, or no `.git` at that path), the tree has no repo id as above, whatever its
+  remote says: a binding that cannot be checked must not become a way round it. A `clone` that
+  does not exist at all only warns (`clone_missing`, which `validate` also gives for the
+  unreadable one), so a stale entry does not stop other repositories. This also tightens a
+  damaged `local/` clone, which used to match nothing (see the release note in D46).
 - **`repo_defaults`.** A top-level `repo_defaults` mapping holds `declaration_policy`,
-  `step_wrapper`, `require_clone` and `hooks`, with the same values as the per-repo keys.
+  `step_wrapper` and `require_clone` (and `hooks` from #72), with the same values as the
+  per-repo keys; any other key is `invalid_config`.
   Inheritance is **per key**: an entry that sets `step_wrapper` still gets the default
   `declaration_policy`, and one that sets `hooks.pre_run` still gets the default `post_run`. This
   holds for every entry, enabled or holding a user-config declaration. A default wrapper or hook
@@ -322,7 +325,9 @@ It does **not** protect against a session that can write the user config, the st
 the wrapper, a hook or the binding's target; a session that can write the common git dir of the
 bound repository (every linked worktree can) and attach another tree to it by a back-pointer,
 which gives that tree this identity; or whoever controls the caller's environment
-(`XDG_CONFIG_HOME`, `HOME`, `VERIFYCTL_CONFIG`) and so the config file that is read. A variable
+(`XDG_CONFIG_HOME`, `HOME`, `VERIFYCTL_CONFIG`) and so the config file that is read.
+A tree that holds a copy of the bound git dir is another tree, and one that **replaces** its own
+git dir has no binding; both are the rows above. A variable
 that must be withheld from tainted code goes in the **global** `drop_env`, unless the entry is
 bound and `require_clone` is on (then `extra_drop_env` is reliable). A caller that moves or
 recreates the bound directory must set the new path.
@@ -582,12 +587,16 @@ from. In detail:
   [binding](#binding-an-entry-to-its-repository) the id comes from the tree's `.git/config`
   (`remote.origin.url`), which a tainted session can rewrite so that the tree maps to another
   repo id: an enabled entry of the user without `declaration_policy`, or a user-config
-  declaration of that entry. The policy is then not applied. A binding fixes the id of a tree by
-  its git dir, and `repo_defaults.declaration_policy` gives the policy to every entry that sets
-  none, so an entry reached by a rewritten id has it too; without them a caller checks the
-  `repo`, `declaration.digest` and `declaration.read_from` of the result against what it
-  expects. The default `--base` is `HEAD`, which the session can move: a caller passes a trusted
-  `--base` and pins the digest.
+  declaration of that entry. For an entry **with** a binding, the tree at the bound `clone` (or
+  a linked worktree of it) has that entry whatever its config says, and another tree never gets
+  it. A session that replaces its git dir still reaches an unbound entry, which gets
+  `repo_defaults.declaration_policy` unless `repo_defaults.require_clone` is on; so a binding on
+  every entry that matters, together with `require_clone`, is what makes the policy keyed by
+  something the session cannot rewrite. What stays out of reach of the binding is a session that
+  can write the user config, the state directory, the wrapper or the bound repository's own git
+  dir. Without a binding a caller checks the `repo`, `declaration.digest` and
+  `declaration.read_from` of the result against what it expects. The default `--base` is
+  `HEAD`, which the session can move: a caller passes a trusted `--base` and pins the digest.
 - **Default policy.** `repo_defaults.declaration_policy` is the policy of every entry that sets
   none; an entry may set `working_tree` explicitly to override a default of `base_only`, which is
   the user's own choice.
@@ -955,6 +964,10 @@ repository config defines a `filter.<name>`; see [Changed files](#changed-files)
 - `dependency_cycle` names every package of one cycle.
 - `remote_entry_shadowed`: the repo id is a `local/` one and `repos:` also has an entry for the id
   of `origin`.
+- `no_repo_id`: when a binding is the reason (an entry is bound to another checkout of the
+  repository, or an existing `clone` cannot be read) the message says so; `not_enabled` is given
+  with it when a committed `.verifyctl.yaml` exists, and also when `repo_defaults.require_clone`
+  is on and no entry has a `clone`.
 - `mask_value_short`: a variable named in `mask_env` is set and its value is not empty and has
   fewer than 8 characters. The message names the variable only.
 - `filters_blanked` is also given when the root `.gitattributes` cannot be read or is over 1 MiB.
@@ -2203,8 +2216,8 @@ in user config; the declaration file has no key for them, and an older `verifyct
 
 **Planned additions** (the implementing pull request of each removes its mention):
 
-- `clone` on any entry, a [binding](#binding-an-entry-to-its-repository), and the top-level
-  `repo_defaults` (`declaration_policy`, `step_wrapper`, `require_clone`, `hooks`) (#69, #72).
+- `repo_defaults.hooks` ([Hooks](#hooks), #72); the other `repo_defaults` keys and the binding
+  (`clone` on any entry) are done (#69).
 - `repos.<id>.hooks` (`pre_run`, `post_run`) and the top-level `hook_timeout` ([Hooks](#hooks), #72).
 - `max_parallel` (1 to 16, default 1), top level and per repo ([Parallel packages](#parallel-packages), #76; it lands with that issue, not with #79).
 - **Per-repo overrides (#79).** Four values may be set per repository, all user config only, with
@@ -2233,6 +2246,8 @@ Config is read strictly, and every refusal is `invalid_config`:
   integer from 1 to 20. `step_wrapper` is a list of 1 to 64 strings without NUL or surrogate, the
   first absolute. A `clone`, `git_bin`, `mask_env` or `drop_env` value that cannot be encoded as UTF-8 (it holds a
   lone surrogate) is refused.
+- **`repo_defaults`:** only `declaration_policy`, `step_wrapper` (as for an entry) and
+  `require_clone` (a boolean); other keys, `null` and a `hooks` key (until #72) are refused.
 - **Merge:** each file is validated on its own, also where a later one overrides it. That a
   `local/` id has a `clone` is checked after the merge.
 

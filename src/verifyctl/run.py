@@ -570,7 +570,9 @@ def _decide_and_run(
     found_tree = tree.locate(args.tree or ".", git)
     run.root = found_tree.root
     repo = found_tree.git(git)
-    run.repo_id = tree.repo_id(found_tree, git, config)
+    identity = tree.identify(found_tree, git, config)
+    run.repo_id = identity.repo_id
+    notes = () if identity.note is None else (f"no repo id: {identity.note}",)
     _check(interrupts)
 
     # 2. Is anything declared? Before change detection, the lock and the file are read.
@@ -581,8 +583,10 @@ def _decide_and_run(
         why = UNDECLARED_REASON[decision.reason]
         _check(interrupts)
         if args.dry_run:
-            return _dry_run(run, why, ExitCode.NOT_FOUND, ())
-        return _not_declared(run, why, ExitCode.NOT_FOUND, args.base)
+            outcome = _dry_run(run, why, ExitCode.NOT_FOUND, ())
+        else:
+            outcome = _not_declared(run, why, ExitCode.NOT_FOUND, args.base)
+        return dataclasses.replace(outcome, warnings=notes)
     # Under base_only the base commit decides whether a file is declared (before the lock).
     preloaded: declaration.Loaded | None = None
     pinned_base: str | None = None

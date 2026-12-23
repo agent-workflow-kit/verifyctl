@@ -156,6 +156,46 @@ def test_a_redirected_worktree_commondir_cannot_shed_the_binding(
     assert repo_id(main, repos) == A
 
 
+def separate_git_dir(clone: Path, git_dir: Path) -> None:
+    """Move the git dir of ``clone`` to ``git_dir`` and leave a ``.git`` file naming it."""
+    git_dir.parent.mkdir(parents=True, exist_ok=True)
+    shutil.move(str(clone / ".git"), str(git_dir))
+    git(clone, "config", "--file", str(git_dir / "config"), "core.worktree", str(clone))
+    (clone / ".git").write_text(f"gitdir: {git_dir}\n", encoding="utf-8")
+
+
+def test_a_separate_git_dir_under_a_worktrees_directory_matches_its_clone(
+    main: Path, tmp_path: Path
+) -> None:
+    """R2 T1: only a git dir with a ``commondir`` file is a linked worktree's (as ``locate``
+    reads it), so a plain separate git dir below a directory named ``worktrees`` is its own
+    common dir and its bound clone still matches."""
+    separate_git_dir(main, tmp_path / "store" / "worktrees" / "main-git")
+    kind, found = tree.bound_common_dir(str(main))
+    assert (kind, found) == (
+        tree.Binding.FOUND,
+        tree._dir_id(str(tmp_path / "store" / "worktrees" / "main-git")),
+    )
+    assert repo_id(main, bound(main)) == A
+
+
+def test_a_git_dir_copied_under_a_worktrees_directory_cannot_reach_another_entry(
+    main: Path, tmp_path: Path
+) -> None:
+    """R2 T1: the session repoints the bound clone's ``.git`` file at a copy placed in
+    ``X/worktrees/y`` with another URL. The copy has no ``commondir`` file, so it is its own
+    common dir for the clone and for ``locate`` alike: the tree stays the bound entry."""
+    separate_git_dir(main, tmp_path / "gitdir")
+    copy = tmp_path / "X" / "worktrees" / "y"
+    copy.parent.mkdir(parents=True)
+    shutil.copytree(tmp_path / "gitdir", copy)
+    git(main, "config", "--file", str(copy / "config"), "remote.origin.url", B_URL)
+    (main / ".git").write_text(f"gitdir: {copy}\n", encoding="utf-8")
+    repos = {**bound(main), **unbound_b()}
+    assert tree.bound_common_dir(str(main)) == (tree.Binding.FOUND, tree._dir_id(str(copy)))
+    assert repo_id(main, repos) == A
+
+
 # --- a tree that is not the bound one ---
 
 

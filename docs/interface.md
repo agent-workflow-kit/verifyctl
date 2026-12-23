@@ -258,9 +258,10 @@ config only; a committed declaration has no key for either.
 - **How a binding is compared.** The common git dir of a `clone` is found **structurally**, not
   with the health checks of [Working tree](#working-tree): `<clone>/.git` that is a directory is
   the common dir itself (a `commondir` file in it is ignored, so writing one cannot shed the
-  binding); a `.git` file is followed to its git dir, and when that dir is `<common>/worktrees/<x>`
-the common dir is `<common>`, taken from the path: the `commondir` file there is session-writable
-and is not read either. Two common dirs
+  binding); a `.git` file is followed to its git dir, and when that dir has a `commondir` file and is `<common>/worktrees/<x>`
+the common dir is `<common>`, taken from the path: the content of that file is session-writable
+and is not read either (a git dir with no `commondir` file is its own common dir, whatever its
+parent is called, as `locate` reads it). Two common dirs
   are the same when they are the same directory, by **device and inode** (as the lock key is), so
   a file system that spells a path another way (case folding, normalisation, a bind mount) still
   matches. The tree being run still has to pass every check of Working tree.

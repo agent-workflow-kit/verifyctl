@@ -265,9 +265,11 @@ def _structural_common_dir(clone: str) -> str | None:
     """The common git dir of the checkout at ``clone`` from its ``.git`` entry alone.
 
     A ``.git`` directory is the common dir; a ``commondir`` file in it is ignored, so writing
-    one cannot shed a binding. A ``.git`` file is followed to its git dir; one inside a
-    ``worktrees`` directory is a linked worktree's, and the common dir is the directory that
-    holds ``worktrees`` (its ``commondir`` file is session-writable and ignored too). None of
+    one cannot shed a binding. A ``.git`` file is followed to its git dir; one that has a
+    ``commondir`` file and sits inside a ``worktrees`` directory is a linked worktree's, as in
+    ``locate``, and the common dir is the directory that holds ``worktrees`` (the content of
+    that file is session-writable and ignored). Any other git dir, whatever its parent is
+    called, is its own common dir, so both functions say the same. None of
     the health checks of ``locate`` is made: the tree being run has passed them, and this only
     says which directory the clone is of.
     """
@@ -283,7 +285,10 @@ def _structural_common_dir(clone: str) -> str | None:
             return None
         git_dir = _resolve(clone, pointer.removeprefix("gitdir: "))
         parent = os.path.dirname(git_dir)
-        return os.path.dirname(parent) if os.path.basename(parent) == "worktrees" else git_dir
+        linked = os.path.lexists(os.path.join(git_dir, "commondir"))
+        if linked and os.path.basename(parent) == "worktrees":
+            return os.path.dirname(parent)
+        return git_dir
     except (OSError, ValueError, VerifyctlError):
         return None
 

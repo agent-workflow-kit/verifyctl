@@ -75,6 +75,7 @@ to land with the code):
 | 7 | #72 (done) | hooks, `hook_failed`, `hooks_s` | after #69 (`repo_defaults`); uses the runner and the lock entry; touches `run`, `decide`, `show-run` |
 | 8 | #75 (done) | `validate --probe`, in one pull request | after #77 (`glob_unmatched`) and #72 (hook lookups): the whole feature is one change |
 | 9 | #76 (done) | parallel packages: the append-only lock form first, then step tasks supervised by one `Loop` and the scheduler | last and the largest; after #72 and #79; built (single-thread supervision proved safe) |
+| 10 | #85 (done) | a bare repository as a bound `clone` (D46, cases 16 to 19); `tree` only | after #69 |
 
 Issues #69, #72 and #76 are the ones that touch behaviour of a run and need a live check; the
 issues numbered 73, 74, 75 and 77 are small and independent of each other. #78 and #79 share config code and

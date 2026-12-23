@@ -63,8 +63,9 @@ enable for one clone only, gets a local id `local/<name>` with a `clone:` path i
 That id comes from a file inside the tree (`remote.origin.url`), which a session that wrote the
 tree can rewrite so the tree maps to another entry. To close that, give each entry that matters a
 `clone:` path (it binds the entry to that checkout, whatever the tree's own config says), set
-`repo_defaults` (`declaration_policy`, `step_wrapper`) and `repo_defaults.require_clone: true`. A
-second clone of a bound repository then has no repo id (exit 10, which `decide` allows: check
+`repo_defaults` (`declaration_policy`, `step_wrapper`) and `repo_defaults.require_clone: true`. The
+`clone` may be a normal checkout, a linked worktree or a bare repository (its worktrees keep the
+entry; a bare repository is read only when it has no `.git` entry). A second clone of a bound repository then has no repo id (exit 10, which `decide` allows: check
 `repo` yourself). This does not protect against a session that can write your user config, the
 state directory, the wrapper or the bound repository's own git directory. See `docs/interface.md`,
 Binding an entry to its repository.

@@ -901,17 +901,58 @@ def test_an_unset_variable_changes_nothing(
     assert seen[0].config is None
 
 
-@pytest.mark.parametrize("command", ["validate", "show-run", "schema", "prune", "last"])
+@pytest.mark.parametrize("command", sorted(COMMANDS))
 def test_every_command_validates_the_variable(
     command: str,
     seen: list[argparse.Namespace],
     capsys: pytest.CaptureFixture[str],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setenv("VERIFYCTL_CONFIG", "")
-    assert cli.main(["--json", command]) == 2
-    assert error_of(capsys.readouterr().out)["code"] == "usage"
+    # COMMANDS holds a complete, valid argv for each command, so the usage error can only come
+    # from the variable.
+    monkeypatch.setenv("VERIFYCTL_CONFIG", "secret-name.yaml")
+    assert cli.main(["--json", *COMMANDS[command]]) == 2
+    out = capsys.readouterr().out
+    error = error_of(out)
+    assert error["code"] == "usage" and "VERIFYCTL_CONFIG" in error["message"]
+    assert "secret-name" not in out
     assert seen == []
+
+
+@pytest.mark.parametrize("command", ["validate", "show-declaration", "last", "show-run", "schema"])
+def test_commands_use_a_good_variable(
+    command: str,
+    seen: list[argparse.Namespace],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    path = tmp_path / "c.yaml"
+    path.write_text("{}\n")
+    monkeypatch.setenv("VERIFYCTL_CONFIG", str(path))
+    assert cli.main(COMMANDS[command]) == 0
+    assert seen[0].config == str(path)
+
+
+def test_version_with_a_bad_variable_is_a_usage_error(
+    seen: list[argparse.Namespace],
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("VERIFYCTL_CONFIG", "relative.yaml")
+    assert cli.main(["--json", "--version"]) == 2
+    error = error_of(capsys.readouterr().out)
+    assert error["code"] == "usage" and "VERIFYCTL_CONFIG" in error["message"]
+    assert seen == []
+
+
+def test_version_with_a_good_variable_prints_the_version(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "c.yaml"
+    path.write_text("{}\n")
+    monkeypatch.setenv("VERIFYCTL_CONFIG", str(path))
+    assert cli.main(["--version"]) == 0
+    assert capsys.readouterr().out == f"verifyctl {__version__}\n"
 
 
 @pytest.mark.parametrize("kind", ["empty", "relative", "dot", "missing", "directory", "dangling"])

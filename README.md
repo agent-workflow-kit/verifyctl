@@ -44,8 +44,9 @@ permissions. It is not a sandbox. So by default it runs **nothing**:
 
 - A `.verifyctl.yaml` committed in a repository is used only if **your user config enables that
   repository**. A repository cannot enable itself. Whoever chooses the config file (`--config`,
-  `VERIFYCTL_CONFIG`, `XDG_CONFIG_HOME`, or `HOME` when `XDG_CONFIG_HOME` is unset or relative) chooses what is
-  enabled; no other flag, environment variable, default or repository file can enable one.
+  `VERIFYCTL_CONFIG`, `XDG_CONFIG_HOME`, or `HOME` when `XDG_CONFIG_HOME` is unset or relative)
+  chooses what is enabled; no other flag, environment variable, default or repository file can
+  enable one.
 - A declaration written in your own user config needs no enable: it is yours.
 - There is no built-in, guessed or detected command.
 

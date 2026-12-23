@@ -13,7 +13,7 @@ import argparse
 import contextlib
 import dataclasses
 import os
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Generator, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Literal, cast
@@ -32,12 +32,14 @@ from verifyctl.runner import (
     KILL_WAIT,
     HookRun,
     Interrupts,
+    Loop,
     Step,
     StepCause,
     StepContext,
     StepResult,
     StepRunner,
     StepStatus,
+    Wait,
 )
 from verifyctl.select import PlannedStep, Selection, Unverified
 from verifyctl.statedir import state_root
@@ -168,6 +170,9 @@ class _Run:
         # The hooks as the result shows them; null when none is configured (interface.md, Hooks).
         self.hooks: dict[str, dict[str, Any] | None] = {"pre_run": None, "post_run": None}
         self.selection: Selection | None = None
+        # The limit in force for a run whose declaration set ``parallel_packages`` (interface.md,
+        # Parallel packages, #76); None for every other run, which then has no ``concurrency``.
+        self.concurrency: int | None = None
         # The stored form: masked with the config's mask_env, like a step's output.
         try:
             self.labels = labels.masked(
@@ -226,6 +231,8 @@ class _Run:
             "steps": steps,
             "labels": dict(self.labels),
             "hooks": dict(self.hooks),
+            # Only for a run that opted in, so that every other result is as it always was.
+            **({} if self.concurrency is None else {"concurrency": self.concurrency}),
         }
 
 
@@ -460,6 +467,11 @@ def _execute_steps(
     changed_file = os.path.join(os.path.abspath(run_dir.path), "changed-files")
     changes.write_changed_files(changed_file, found.paths)
     run_dir.write(run.document("fail", "incomplete", steps, finished=False))
+    # Several steps can run at once: the lock file takes the form that a kill cannot tear
+    # (before the first entry, hooks included). A run that does not is as it always was.
+    parallel = run.concurrency is not None and run.concurrency > 1
+    if parallel:
+        lease.several()
 
     context = StepContext(
         tree=run.root,
@@ -512,37 +524,48 @@ def _execute_steps(
 
     results: list[StepResult | None] = [None] * len(plan)
     texts: dict[int, bytes] = {}  # the end of the log of a started failing step
-    for index, step in enumerate(plan):
-        if interrupts.count or hook_failed:
-            break  # the rest stay not_run
-        result, log_path, cut, text = _run_step(
-            runner,
-            run,
-            lease,
-            step,
-            context,
-            index + 1,
-            run_dir,
-            secrets,
-            warnings,
-            last=index + 1 == len(plan),
-        )
-        if text is not None:
-            texts[index] = text
-        results[index] = result
-        steps[index] = _step_json(selection.steps[index], result, log_path, cut)
-        if result.error:
-            warnings.append(f"step {step.name}: {result.error}")
-        if result.left_behind or index + 1 == len(plan):
-            # Nothing is left to stop: a deadline that expires from here on counts for nothing.
-            interrupts.stop_deadline()
-        if result.left_behind:
-            left_behind = True
-            break  # its lock entry stays for the next run to find; the rest stay not_run
-        # After every step, the last one too: a signal during clean-up leaves the step as it
-        # was (it can be ``pass``), and the run still is not.
-        if index + 1 < len(plan):
-            _progress(run_dir, run, steps, warnings)
+    if parallel:
+        if not (interrupts.count or hook_failed):
+            scheduler = _Scheduler(
+                run, runner, lease, interrupts, plan, selection, context, run_dir, secrets, steps
+            )
+            scheduler.run()
+            results, texts = scheduler.results, scheduler.texts
+            left_behind = left_behind or scheduler.left_behind
+            warnings.extend(scheduler.warnings())
+    else:
+        for index, step in enumerate(plan):
+            if interrupts.count or hook_failed:
+                break  # the rest stay not_run
+            result, log_path, cut, text = _run_step(
+                runner,
+                run,
+                lease,
+                step,
+                context,
+                index + 1,
+                run_dir,
+                secrets,
+                warnings,
+                last=index + 1 == len(plan),
+            )
+            if text is not None:
+                texts[index] = text
+            results[index] = result
+            steps[index] = _step_json(selection.steps[index], result, log_path, cut)
+            if result.error:
+                warnings.append(f"step {step.name}: {result.error}")
+            if result.left_behind or index + 1 == len(plan):
+                # Nothing is left to stop: a deadline that expires from here on counts for nothing.
+                interrupts.stop_deadline()
+            if result.left_behind:
+                left_behind = True
+                break  # its lock entry stays for the next run to find; the rest stay not_run
+            # After every step, the last one too: a signal during clean-up leaves the step as it
+            # was (it can be ``pass``), and the run still is not.
+            if index + 1 < len(plan):
+                _progress(run_dir, run, steps, warnings)
+
 
     started_any = any(r is not None and r.status is not StepStatus.NOT_RUN for r in results)
     changed = _changed_during_run(repo, found) if started_any else False
@@ -581,6 +604,159 @@ def _execute_steps(
         tuple(warnings),
         post=post,
     )
+
+
+@dataclass(frozen=True)
+class _Work:
+    """What the scheduler starts: the steps (by index in the serial order) of the repo-wide list
+    or of one unit of packages, and the work that must have ended first."""
+
+    indices: tuple[int, ...]
+    after: tuple[int, ...]
+
+
+def _work(selection: Selection) -> list[_Work]:
+    """Repo-wide steps first, as today and serial; every package unit after them and after the
+    units of the packages it depends on (interface.md, Parallel packages)."""
+    by_package: dict[str | None, list[int]] = {}
+    for index, item in enumerate(selection.steps):
+        by_package.setdefault(item.package, []).append(index)
+    work: list[_Work] = []
+    if None in by_package:
+        work.append(_Work(tuple(by_package[None]), ()))
+    first = tuple(range(len(work)))
+    for unit in selection.schedule:
+        indices = tuple(i for name in unit.packages for i in by_package.get(name, ()))
+        work.append(_Work(indices, (*first, *(len(first) + n for n in unit.after))))
+    return work
+
+
+class _Scheduler:
+    """Runs the units of a run that runs packages in parallel (interface.md, Parallel packages):
+    at most ``concurrency`` at a time, one thread, every step a task of one ``Loop``. A step that
+    fails stops nothing; a signal or the deadline is seen by every running step (each stops its
+    own session) and starts no more; a step that could not be stopped starts no more either."""
+
+    def __init__(
+        self,
+        run: _Run,
+        runner: StepRunner,
+        lease: lock.Lease,
+        interrupts: _Interrupts,
+        plan: list[Step],
+        selection: Selection,
+        context: StepContext,
+        run_dir: records.RunDir,
+        secrets: tuple[str, ...],
+        steps: list[dict[str, Any]],
+    ) -> None:
+        self.run_state, self.runner, self.lease, self.interrupts = run, runner, lease, interrupts
+        self.plan, self.selection, self.context = plan, selection, context
+        self.run_dir, self.secrets, self.steps = run_dir, secrets, steps
+        assert run.concurrency is not None
+        self.limit = run.concurrency
+        self.work = _work(selection)
+        self.results: list[StepResult | None] = [None] * len(plan)
+        self.texts: dict[int, bytes] = {}
+        self.left_behind = False
+        self._notes: dict[int, list[str]] = {}  # by step: reported in the serial order
+        self._progress_notes: list[str] = []
+        self._started: set[int] = set()
+        self._ended: set[int] = set()
+        self._active: set[int] = set()
+
+    def warnings(self) -> list[str]:
+        """What the steps had to say, in the serial order of the steps whatever ended first."""
+        found = [text for index in sorted(self._notes) for text in self._notes[index]]
+        return found + self._progress_notes
+
+    def _stopped(self) -> bool:
+        """No step starts from here on."""
+        return self.interrupts.count > 0 or self.left_behind
+
+    def _pending(self) -> bool:
+        return not self._stopped() and any(
+            n not in self._started and w.indices for n, w in enumerate(self.work)
+        )
+
+    def _last(self, final: bool) -> bool:
+        """Nothing is left to stop once this step ends: it is the only one running, nothing is
+        waiting to start and it is the last of its unit (or none will follow)."""
+        return (final or self._stopped()) and len(self._active) == 1 and not self._pending()
+
+    def _start(self, loop: Loop) -> None:
+        moved = True
+        while moved and not self._stopped():
+            moved = False
+            for number, work in enumerate(self.work):
+                if number in self._started or not all(a in self._ended for a in work.after):
+                    continue
+                if not work.indices:  # a package without steps has ended as it starts
+                    self._started.add(number)
+                    self._ended.add(number)
+                    moved = True
+                elif len(self._active) < self.limit:
+                    self._started.add(number)
+                    self._active.add(number)
+                    loop.add(self._unit(number))
+
+    def run(self) -> None:
+        loop = Loop()
+        try:
+            while True:
+                self._start(loop)
+                if not self._active:
+                    return
+                loop.step()
+        finally:
+            loop.close()  # on an error: every step still running is killed
+
+    def _unit(self, number: int) -> Generator[Wait, None, None]:
+        indices = self.work[number].indices
+        try:
+            for position, index in enumerate(indices):
+                if self._stopped():
+                    return  # the rest stay not_run
+                yield from self._one(index, position == len(indices) - 1)
+        finally:
+            self._active.discard(number)
+            self._ended.add(number)
+
+    def _one(self, index: int, final: bool) -> Generator[Wait, None, None]:
+        run, step, notes = self.run_state, self.plan[index], self._notes.setdefault(index, [])
+        result: StepResult
+        if declaration.resolve_dir(run.root, step.dir) is None:
+            result = StepResult(
+                StepStatus.ERROR,
+                error="dir is not a directory inside the tree",
+                cause=StepCause.NOT_STARTED,
+            )
+            log_path, cut, text = None, False, None
+        else:
+            log = StepLog(run.config.log_max_bytes_for(run.repo_id), self.secrets)
+            result = yield from self.runner.task(
+                step,
+                self.context,
+                sink=log.write,
+                observer=lock.LeaseObserver(self.lease, run.run_id),
+                last=lambda: self._last(final),
+            )
+            result, log_path, cut, text = _keep_log(
+                run, log, result, step, index + 1, self.run_dir, self.secrets, notes
+            )
+        if text is not None:
+            self.texts[index] = text
+        self.results[index] = result
+        self.steps[index] = _step_json(self.selection.steps[index], result, log_path, cut)
+        if result.error:
+            notes.append(f"step {step.name}: {result.error}")
+        if result.left_behind:
+            self.left_behind = True  # its lock entry stays for the next run to find
+        if self._last(final):
+            # Nothing is left to stop: a deadline that expires from here on counts for nothing.
+            self.interrupts.stop_deadline()
+        else:
+            _progress(self.run_dir, run, self.steps, self._progress_notes)
 
 
 def _post_run(
@@ -679,6 +855,20 @@ def _run_step(
     result = runner.run(
         step, context, sink=log.write, observer=lock.LeaseObserver(lease, run.run_id), last=last
     )
+    return _keep_log(run, log, result, step, position, run_dir, secrets, warnings)
+
+
+def _keep_log(
+    run: _Run,
+    log: StepLog,
+    result: StepResult,
+    step: Step,
+    position: int,
+    run_dir: records.RunDir,
+    secrets: tuple[str, ...],
+    warnings: list[str],
+) -> tuple[StepResult, str | None, bool, bytes | None]:
+    """What follows a step that ran: its log, saved under its position in the serial order."""
     if result.status is StepStatus.NOT_RUN:
         return result, None, False, None
     rendered = log.render()
@@ -855,6 +1045,8 @@ def _decide_and_run(
     run.read_from = loaded.read_from
     run.wrapped = bool(config.repo(run.repo_id).step_wrapper)
     run.digest = declaration.digest(loaded, config, run.repo_id)  # before any step
+    if loaded.declaration.parallel_packages:  # the repository's consent; the user's is the limit
+        run.concurrency = config.max_parallel_for(run.repo_id)
     found = changes.detect(repo, found_tree, args.base, pinned_base)
     run.found, run.commit = found, found.head
     # Under base_only the comparison is with the file at the --base commit, not the merge base.

@@ -153,6 +153,8 @@ class RunResult(_Model):
     labels: _Labels = Field(default_factory=dict)
     # Written only when a hook is configured; absent reads as both null (#72).
     hooks: _Hooks = Field(default_factory=_Hooks)
+    # Written only for a run whose declaration set parallel_packages (#76).
+    concurrency: Annotated[int, Field(ge=1, le=16)] | None = None
     # Only in the printed result, never stored: a record holding one is not valid.
     summary: Annotated[dict[str, Any] | None, Field(exclude=True)] = None
 

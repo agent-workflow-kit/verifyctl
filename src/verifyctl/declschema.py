@@ -62,6 +62,9 @@ class Declaration:
     lite: tuple[Step, ...] | None = None  # repo-wide
     full: tuple[Step, ...] | None = None
     packages: Mapping[str, Package] = field(default_factory=dict)  # in declared order
+    # The repository's statement that its packages are independent (#76): they may run at the
+    # same time if the user's ``max_parallel`` allows it.
+    parallel_packages: bool = False
 
 
 def _text(value: str) -> str:
@@ -175,6 +178,7 @@ class _Declaration(_Model):
     lite: Steps | None = None
     full: Steps | None = None
     packages: dict[Annotated[str, AfterValidator(_package_name)], _Package] | None = None
+    parallel_packages: bool = False
 
 
 def _shown(key: object) -> str:
@@ -226,4 +230,5 @@ def parse_declaration(data: Mapping[str, Any]) -> Declaration:
             )
             for name, p in packages.items()
         },
+        parallel_packages=model.parallel_packages,
     )

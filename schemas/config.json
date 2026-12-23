@@ -102,6 +102,12 @@
         }
       ]
     },
+    "max_parallel": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 16,
+      "description": "Above 1 lets a declaration with parallel_packages run packages at the same time, up to this many (interface.md, Parallel packages, #76). Default 1."
+    },
     "max_attempts": {
       "type": "integer",
       "minimum": 1,
@@ -217,6 +223,12 @@
                     }
                   ],
                   "description": "Replaces the global kill_grace for this repository (interface.md, Config, #79). User config only."
+                },
+                "max_parallel": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 16,
+                  "description": "Replaces the global max_parallel for this repository (interface.md, Config, #76). User config only."
                 },
                 "extra_drop_env": {
                   "description": "Names added to drop_env for this repository; never removes a global name (interface.md, Config, #79). User config only.",
@@ -368,6 +380,12 @@
                     }
                   ],
                   "description": "Replaces the global kill_grace for this repository (interface.md, Config, #79). User config only."
+                },
+                "max_parallel": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 16,
+                  "description": "Replaces the global max_parallel for this repository (interface.md, Config, #76). User config only."
                 },
                 "extra_drop_env": {
                   "description": "Names added to drop_env for this repository; never removes a global name (interface.md, Config, #79). User config only.",

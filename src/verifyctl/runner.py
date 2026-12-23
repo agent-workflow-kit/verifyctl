@@ -16,11 +16,11 @@ import re
 import select
 import signal
 import time
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Generator, Iterable, Mapping, Sequence
 from contextlib import AbstractContextManager
 from dataclasses import dataclass, replace
 from enum import StrEnum
-from typing import IO, Literal, Protocol
+from typing import IO, Any, Literal, Protocol
 
 from verifyctl.gateway import (
     Child,
@@ -281,18 +281,19 @@ class _Output:
     def __init__(self, stream: IO[bytes], sink: Callable[[bytes], object]) -> None:
         self._fd = stream.fileno()
         os.set_blocking(self._fd, False)
-        self._poll = select.poll()
-        self._poll.register(self._fd, select.POLLIN)
         self._sink = sink
         self.eof = False
 
-    def pump(self, timeout: float) -> bool:
-        """Wait up to ``timeout`` for output and pass one chunk on; whether there was any."""
-        timeout = max(timeout, 0.0)  # a negative poll timeout would wait for ever
+    def waiting(self, seconds: float) -> Wait:
+        """What to wait for before ``read``: output, up to ``seconds`` (a closed pipe only
+        sleeps, and briefly, so that the caller looks at the exit again)."""
         if self.eof:
-            time.sleep(min(timeout, _AFTER_EOF))
-            return False
-        if not self._poll.poll(timeout * 1000):
+            return Wait(None, min(max(seconds, 0.0), _AFTER_EOF))
+        return Wait(self._fd, max(seconds, 0.0))  # a negative poll timeout would wait for ever
+
+    def read(self) -> bool:
+        """Pass one chunk on if there is one; whether there was."""
+        if self.eof:
             return False
         try:
             chunk = os.read(self._fd, _CHUNK)
@@ -305,13 +306,99 @@ class _Output:
         return True
 
 
+@dataclass(frozen=True)
+class Wait:
+    """What a step task waits for before it is resumed: output on ``fd`` (``None``: none) or
+    ``seconds`` going by, whichever comes first."""
+
+    fd: int | None
+    seconds: float
+
+
+type Task = Generator[Wait, None, Any]  # what a ``Loop`` runs; a step's is a ``StepResult``
+type StepTask = Generator[Wait, None, StepResult]
+
+
+class Loop:
+    """Supervises step tasks from one thread (``PR_SET_PDEATHSIG`` set in the preexec function is
+    safe only then): every task is a generator that yields a ``Wait`` where it would sleep or
+    poll, and ``step`` waits for all of them at once. A task that is resumed finds the pipe
+    readable or the time gone by; it reads and looks at its clock itself, so a task resumed early
+    does no harm."""
+
+    def __init__(self) -> None:
+        self._tasks: dict[int, tuple[Task, Wait, float]] = {}
+        self._next = 0
+
+    def __len__(self) -> int:
+        return len(self._tasks)
+
+    def add(self, task: Task) -> int:
+        """Add ``task``, which first runs at the next ``step``; its number."""
+        number, self._next = self._next, self._next + 1
+        self._tasks[number] = (task, Wait(None, 0.0), 0.0)
+        return number
+
+    def _resume(self, number: int) -> tuple[int, Any] | None:
+        task = self._tasks[number][0]
+        try:
+            wait = task.send(None)
+        except StopIteration as stop:
+            del self._tasks[number]
+            return number, stop.value
+        except BaseException:
+            del self._tasks[number]
+            raise
+        self._tasks[number] = (task, wait, time.monotonic() + wait.seconds)
+        return None
+
+    def step(self) -> list[tuple[int, Any]]:
+        """Wait until a task has output or its time has come, and resume every such task once.
+        Returns the tasks that ended, with their results."""
+        now = time.monotonic()
+        due = {n for n, (_, _, at) in self._tasks.items() if at <= now}
+        if not due:
+            poll = select.poll()
+            by_fd: dict[int, list[int]] = {}
+            for number, (_, wait, _) in self._tasks.items():
+                if wait.fd is not None:
+                    by_fd.setdefault(wait.fd, []).append(number)
+            for fd in by_fd:
+                poll.register(fd, select.POLLIN)
+            soonest = min(at for _, _, at in self._tasks.values())
+            for fd, _ in poll.poll(max(soonest - now, 0.0) * 1000):
+                due.update(by_fd.get(fd, ()))
+            now = time.monotonic()
+            due.update(n for n, (_, _, at) in self._tasks.items() if at <= now)
+        ended = []
+        for number in sorted(due):
+            if number in self._tasks and (found := self._resume(number)) is not None:
+                ended.append(found)
+        return ended
+
+    def close(self) -> None:
+        """End every task that is left: each kills its step's session (the ``finally`` of the
+        task). Every one is closed even if another raises; the first error is raised."""
+        error: BaseException | None = None
+        for number in list(self._tasks):
+            task = self._tasks.pop(number)[0]
+            try:
+                task.close()
+            except BaseException as raised:
+                error = error or raised
+        if error is not None:
+            raise error
+
+
 def _discard(_chunk: bytes) -> None:
     pass
 
 
 class StepRunner:
-    """Runs steps one at a time. Call inside ``interrupts``; after a signal the rest are
-    ``not_run``."""
+    """Runs steps. Call inside ``interrupts``; after a signal the rest are ``not_run``.
+
+    ``run`` runs one step to its end. ``task`` is the same step as a generator for a ``Loop``,
+    which supervises several at once from one thread."""
 
     def __init__(
         self,
@@ -343,17 +430,40 @@ class StepRunner:
         sink: Callable[[bytes], object] = _discard,
         observer: StepObserver | None = None,
         *,
-        last: bool = False,
+        last: bool | Callable[[], bool] = False,
         hook: HookRun | None = None,
     ) -> StepResult:
         """Run ``step`` and return once its processes are stopped. ``sink`` gets the raw output,
         stdout and stderr joined. If it raises, the step is killed and the error propagates.
 
         ``last``: nothing follows this step, so a ``--deadline`` that expires after its first
-        process exited on its own counts for nothing (the clean-up reads must not latch it).
+        process exited on its own counts for nothing (the clean-up reads must not latch it). A
+        function is asked when the first process has exited (other steps may still be running).
 
         ``hook``: ``step`` is a hook of the user, run in ``/`` with the hook environment and never
         through the wrapper."""
+        loop = Loop()
+        loop.add(self.task(step, context, sink, observer, last=last, hook=hook))
+        try:
+            while True:
+                if ended := loop.step():
+                    result: StepResult = ended[0][1]
+                    return result
+        finally:
+            loop.close()
+
+    def task(
+        self,
+        step: Step,
+        context: StepContext,
+        sink: Callable[[bytes], object] = _discard,
+        observer: StepObserver | None = None,
+        *,
+        last: bool | Callable[[], bool] = False,
+        hook: HookRun | None = None,
+    ) -> StepTask:
+        """``run`` as a generator: it starts when first resumed, yields where it waits and returns
+        the result. Closing it kills the step's session and reaps it, as every way out does."""
         if self._interrupts.count:
             return StepResult(StepStatus.NOT_RUN)
         began = self._clock.monotonic()
@@ -370,13 +480,13 @@ class StepRunner:
                 observer.started(StepProcess(child.pid, child.start_time(), boot_id()))
             assert child.stdout is not None
             output = _Output(child.stdout, sink)
-            ended = self._watch(child, output, began + step.timeout_s)
-            if last and ended is None:
+            ended = yield from self._watch(child, output, began + step.timeout_s)
+            if ended is None and (last() if callable(last) else last):
                 self._interrupts.stop_deadline()
             # Counted from here, where the first process exited or was told to.
             drain_by = self._clock.monotonic() + self._kill_grace + self._drain_s
-            self._stop(child, output)
-            self._drain(output, drain_by)
+            yield from self._stop(child, output)
+            yield from self._drain(output, drain_by)
         finally:
             code, gone = self._release(child, observer)
 
@@ -432,7 +542,9 @@ class StepRunner:
         executable = wrapper[0] if wrapper else _executable(spec.argv[0], env)
         return self._gateway.start(replace(spec, executable=executable))
 
-    def _watch(self, child: Child, output: _Output, deadline: float) -> StepStatus | None:
+    def _watch(
+        self, child: Child, output: _Output, deadline: float
+    ) -> Generator[Wait, None, StepStatus | None]:
         """Read until the first process exits (``None``), or a signal or the timeout."""
         while True:
             # A signal first: an exit seen in the same look may be its doing.
@@ -443,7 +555,8 @@ class StepRunner:
             left = deadline - self._clock.monotonic()
             if left <= 0:
                 return StepStatus.TIMEOUT
-            output.pump(min(_TICK, left))
+            yield output.waiting(min(_TICK, left))
+            output.read()
 
     def _wait_for_group(
         self,
@@ -453,7 +566,7 @@ class StepRunner:
         *,
         until_signals: int | None = None,
         resend: int | None = None,
-    ) -> None:
+    ) -> Generator[Wait, None, None]:
         """Read while the step still runs; ``resend`` is sent again for as long as it does, to
         reach groups made since the last look."""
         deadline = self._clock.monotonic() + seconds
@@ -467,19 +580,20 @@ class StepRunner:
                 if resend is not None:
                     child.signal_group(resend)
                 next_check = now + _GROUP_CHECK
-            output.pump(_TICK)
+            yield output.waiting(_TICK)
+            output.read()
 
-    def _stop(self, child: Child, output: _Output) -> None:
+    def _stop(self, child: Child, output: _Output) -> Generator[Wait, None, None]:
         """SIGTERM, the grace, SIGKILL: for a timeout, a signal and leftovers alike."""
         if child.group_alive():
             child.signal_group(signal.SIGTERM)
             # A second signal ends the grace.
-            self._wait_for_group(child, output, self._kill_grace, until_signals=2)
+            yield from self._wait_for_group(child, output, self._kill_grace, until_signals=2)
         # Also when nothing was seen: a fork can slip past a look at /proc.
         child.signal_group(signal.SIGKILL)
-        self._wait_for_group(child, output, KILL_WAIT, resend=signal.SIGKILL)
+        yield from self._wait_for_group(child, output, KILL_WAIT, resend=signal.SIGKILL)
 
-    def _drain(self, output: _Output, deadline: float) -> None:
+    def _drain(self, output: _Output, deadline: float) -> Generator[Wait, None, None]:
         """Read until the pipe closes; something outside the session may hold it open."""
         hurried: float | None = None
         while not output.eof:
@@ -489,7 +603,8 @@ class StepRunner:
             end = deadline if hurried is None else min(deadline, hurried)
             if now >= end:
                 return
-            output.pump(min(_TICK, end - now))
+            yield output.waiting(min(_TICK, end - now))
+            output.read()
 
     def _release(self, child: Child, observer: StepObserver | None) -> tuple[int | None, bool]:
         """Make sure of the session and reap the first process; its status, and whether nothing

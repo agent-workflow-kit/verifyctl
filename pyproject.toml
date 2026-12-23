@@ -1,6 +1,6 @@
 [project]
 name = "verifyctl"
-version = "1.17.0"
+version = "1.17.1"
 description = "Run a repo's declared checks and report the result."
 readme = "README.md"
 requires-python = ">=3.12"

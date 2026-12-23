@@ -812,7 +812,7 @@ wheels = [
 
 [[package]]
 name = "verifyctl"
-version = "1.17.0"
+version = "1.17.1"
 source = { editable = "." }
 dependencies = [
     { name = "pydantic" },

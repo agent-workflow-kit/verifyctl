@@ -1800,7 +1800,7 @@ A step's `status` is `pass`, `fail` (non-zero exit or killed by a signal), `time
 
 A step inherits the caller's environment, without the variables named in `drop_env`, the repository's
 `extra_drop_env` (#79; reliable only for a bound entry under `require_clone`, see
-[Reliability of `extra_drop_env`](#config)) and without
+the Reliability bullet in the [Config](#config) section) and without
 `GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE`, `GIT_COMMON_DIR`, `GIT_OBJECT_DIRECTORY`,
 `GIT_ALTERNATE_OBJECT_DIRECTORIES`, `GIT_QUARANTINE_PATH`, `GIT_NAMESPACE`, `GIT_PREFIX`,
 `GIT_CONFIG`, `GIT_CONFIG_PARAMETERS`, `GIT_CONFIG_COUNT`, `GIT_CONFIG_KEY_<n>` and

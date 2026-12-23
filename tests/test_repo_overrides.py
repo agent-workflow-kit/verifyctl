@@ -248,7 +248,7 @@ def test_a_bound_entry_under_require_clone_withholds_its_extra_names(
     assert Path(document["steps"][0]["log"]).read_text() == "[gone][gone][gone]\n"
 
 
-def test_an_unbound_entry_under_require_clone_has_no_effect_on_a_run(
+def test_an_unbound_entry_under_require_clone_is_treated_as_absent_in_a_run(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     monkeypatch.setenv("EXTRA_V", "e")

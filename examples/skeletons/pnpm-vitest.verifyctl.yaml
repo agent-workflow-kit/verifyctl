@@ -1,0 +1,33 @@
+# SKELETON: review before use. Nothing here was detected from your repository; it is a starting
+# point for a JavaScript or TypeScript project that uses pnpm and vitest. The `lint` and
+# `typecheck` entries assume package.json scripts of those names: remove or rename them to
+# match yours, and check each command by running it by hand first.
+#
+# Saving this as .verifyctl.yaml does not enable anything: the repository runs only if YOUR user
+# config enables it (or you put the declaration in your user config instead). See
+# docs/declaration-skeletons.md.
+#
+# Sizing: every `full` step needs an explicit `timeout`, and the lead hook (docs/hooks.md) starts
+# the tier only if the sum of the timeouts + 17s per step + 60s lock wait + the pre_run/post_run
+# hook timeouts (`hooks_s`, 0 when none are declared) fits the hook limit
+# minus 30s. These timeouts are sized for the default `--hook-limit 1800`.
+#
+# `vitest run --changed REF` tests what changed since REF. Replace BASE_REF with the commit or
+# branch your tasks start from (for example origin/main): a bare `--changed` looks only at the
+# uncommitted files, so it finds nothing for a worker that has committed.
+version: 1
+lite:
+  - name: lint
+    run: [pnpm, run, lint]
+  - name: vitest
+    run: [pnpm, exec, vitest, run, --changed, BASE_REF]
+full:
+  - name: lint
+    run: [pnpm, run, lint]
+    timeout: 5m
+  - name: typecheck
+    run: [pnpm, run, typecheck]
+    timeout: 5m
+  - name: vitest
+    run: [pnpm, exec, vitest, run]
+    timeout: 15m

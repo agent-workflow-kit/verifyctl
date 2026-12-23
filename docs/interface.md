@@ -953,12 +953,15 @@ By default steps run one after another, and that is unchanged. A declaration may
   16 x (`log_max_bytes` + 64 KiB): with a raised `log_max_bytes` the product, not the single
   limit, is what a run can hold.
 - **Lock.** The tree lock stays one per tree and is held for the whole run. A run that opted in
-  (that is, `max_parallel` above 1) records every running step in the lock file in a
+  (`parallel_packages` true and `max_parallel` above 1, which is opting in twice) records every
+  running step in the lock file in a
   **torn-tolerant form**: the file holds one
   self-contained JSON entry per line, each line ending with a newline; a reader accepts every
-  whole line that parses strictly and **ignores a torn final line**. A step is added by one
+  whole line that is exactly an entry or an end line (surrounding whitespace is ignored) and **ignores a torn final line**.
+  A step is added by one
   append (a single write at the end), and its removal is a further line that names the ended
-  session, never an in-place edit; when no step is running the file is truncated to empty in one
+  session, never an in-place edit; an end line removes the entries of its session that come
+  before it, so the order of lines matters; when no step is running the file is truncated to empty in one
   call, and a file that has grown past 16 KiB is compacted: a copy of the live entries is first
   appended at the end, then the head is overwritten with them and the file truncated after them
   (a kill in between leaves extra whole lines of ended steps and a fragment of a line, which are
@@ -1371,7 +1374,8 @@ Lists stored runs, newest first, so that a caller or a person can pick a run id 
   error). `--tier` and `--result` (`pass` or `fail`) filter by the record. A listed `result` can
   also be `not_declared`: a `tier_missing` run whose steps ran is recorded so (every other
   `not_declared` outcome writes no record), and it is listed with its `reason`, but `--result` has
-  no such value; each `--label` must match a label exactly (all must; `KEY=VALUE` as for
+  no such value. `runs` has listed `not_declared` since 1.12; its schema did not say so, and was
+  corrected to match (a defect fix, see [Schema evolution](#schema-evolution)). Each `--label` must match a label exactly (all must; `KEY=VALUE` as for
   [`run`](#labels), a repeated key is a usage error). `--repo` must have the form of a repo id (else a
   usage error); a `--limit` that is not a whole number from 1 to 200 is a usage error.
 - **Order and bounds.** By `started`, newest first, ties by the larger run id (the order `prune`
@@ -1396,7 +1400,8 @@ Lists stored runs, newest first, so that a caller or a person can pick a run id 
   values are `x-untrusted` and shown with the rule of [Changed files in the
   result](#changed-files-in-the-result) for path text; `repo` and everything else come from a
   validated record. Without `--json` one line per run: `<run_id> <started> <tier> <result>
-  [<reason>] <commit, 12 characters or -> <labels as k=v>`, in the same cleaned form. Nothing here
+  (<reason>) <commit, 12 characters or -> <labels as k=v>`, the parenthesised reason only when
+  there is one, in the same cleaned form. Nothing here
   is an instruction.
 - **Exit codes.** 0, also for an empty list; 1 for an unusable state tree; 2 for a usage error,
   a working tree error or an invalid `--config`; 20 (`untrusted_tree`) for a tree not owned by the
@@ -2167,7 +2172,10 @@ new error `reason` of a refusal such as `busy`, `stale_step` or `untrusted_tree`
 table treats value by value); tightening what a caller may send (a flag value, a
 declaration or config the tool used to accept and now rejects); removing or renaming a command
 or flag. A rejection that fixes a defect or a security hole is allowed in a minor or patch
-release and is called out in the release notes: it is not a breaking change.
+release and is called out in the release notes: it is not a breaking change. So is a schema
+change that only makes a schema describe what the tool already printed (the `runs` schema
+allowing the `not_declared` result it has always listed): it is a defect fix, and the release
+notes call it out.
 
 **Additive** (a minor version, a `feat`): a value outside the old domain of a field that only a new opt-in selector
 returns, which a caller never sends unless it asks (`show-run --log hook:NAME` returns `position` null; #72); a new `reason`
@@ -2236,8 +2244,9 @@ The lock file is opened in the private `locks/` directory without following a sy
 blocking. A file that is not a regular file of this user with one link is `internal`, as is a
 `locks/` that is unusable. Its mode is set to 0600. It is read as one entry (what a run writes
 unless it [runs packages in parallel](#parallel-packages), which appends lines: that section
-defines the form); whatever else is in it (a torn last line, a fragment, a line that is not an
-entry) is discarded. A wait ends early, with exit 12 (`interrupted`) and no record, on SIGINT,
+defines the form: an end line removes the entries of its session that come before it, so the
+order of lines matters); whatever else is in it (a torn last line, a fragment, a line that is
+not an entry or an end line) is discarded. A wait ends early, with exit 12 (`interrupted`) and no record, on SIGINT,
 SIGTERM or SIGHUP. `--dry-run` and a repo that is not declared take no lock and create no state.
 
 While a step runs, the lock file records the run id and the step: its session id (also its

@@ -209,6 +209,11 @@ def test_a_tier_missing_run_whose_steps_ran_is_listed_and_valid(
     assert [(e["run_id"], e["result"], e["reason"]) for e in document["runs"]] == [
         (ran["run_id"], "not_declared", "tier_missing")
     ]
+    # The default listing (this tree, no --repo) validates too, and its text line shows both.
+    scoped, _ = run_runs(capsys)
+    assert ids(scoped) == [ran["run_id"]] and scoped["runs"][0]["result"] == "not_declared"
+    text, _ = run_runs(capsys, as_json=False)
+    assert "not_declared (tier_missing)" in text
     # The filter is unchanged: it still takes only pass and fail.
     failing, _ = run_runs(capsys, "--repo", "github.com/example/shop", "--result", "fail")
     assert failing["runs"] == []

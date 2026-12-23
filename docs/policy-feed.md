@@ -182,7 +182,9 @@ since 1.0:
   document whose major is higher than the one you were written for.
 - A new `reason` of `fail` and a new `code` of `decide` are additive; an unknown value is **not a
   pass**. A new `result`, a new `status` of a step or a new `reason` of `not_declared` is a
-  breaking change (the schema evolution policy in `docs/interface.md` is normative).
+  breaking change (the schema evolution policy in `docs/interface.md` is normative). A schema
+  change that only makes a schema describe what the tool already printed is a defect fix, not a
+  breaking change, and the release notes call it out.
 - The shipped schemas are strict (`additionalProperties: false`) and describe the exact output of
   their version. Validate with `verifyctl schema cli/run` (or `cli/decide`, `cli/last`,
   `cli/show-run-log`, `cli/runs`) **of the version you run**, never a copy from another version,

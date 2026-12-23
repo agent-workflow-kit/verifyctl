@@ -195,7 +195,7 @@ and is reported (`tier_missing`).
 | `last` | `--tier lite\|full` (required), `--any-branch`, `--repo ID` |
 | `prune` | `--older-than DURATION`, `--dry-run` |
 | `show-run` | `RUN_ID` (required), `--log STEP`, `--bytes N` (with `--log`) |
-| `runs` | `--repo ID`, `--tier lite\|full`, `--result pass\|fail`, `--label KEY=VALUE` (repeatable), `--limit N` (1 to 200, default 20): stored runs of this working tree (or of the repo id), newest first, read-only |
+| `runs` | `--repo ID`, `--tier lite\|full`, `--result pass\|fail`, `--label KEY=VALUE` (repeatable), `--limit N` (1 to 200, default 20): stored runs of this working tree (or of the repo id), newest first, read-only; a listed `result` can also be `not_declared` (a `tier_missing` run whose steps ran) |
 | `schema` | `--list`, or a `NAME` (such as `cli/run`): the JSON Schemas of the installed version |
 
 [`docs/interface.md`](docs/interface.md) is the full reference.

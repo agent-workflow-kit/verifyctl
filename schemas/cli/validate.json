@@ -71,7 +71,7 @@
       }
     },
     "probe": {
-      "description": "Only with --probe: the lookups made and the findings left out (more than 100).",
+      "description": "Only with --probe: the lookups made and the probe findings left out (more than 100; other warnings are not counted).",
       "type": "object",
       "additionalProperties": false,
       "required": [

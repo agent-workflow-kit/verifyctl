@@ -25,6 +25,7 @@ from verifyctl.runner import search_path
 
 MAX_FINDINGS = 100
 MAX_MESSAGE = 200
+MAX_GLOB_WORK = 2_000_000  # pattern-against-path tests for the globs; past it, the rest is unjudged
 _MAX_LINKS = 40  # as the kernel's limit
 _TIERS = ("lite", "full")
 
@@ -77,19 +78,24 @@ def _walk(root: str, relative: str) -> tuple[_Kind, str]:
     links = 0
     while pending:
         part = pending.pop()
-        if part in ("", "."):
+        if part in ("", "."):  # the component before it was checked to be a directory
             continue
         if part == "..":
             if not current:
                 return _Kind.OUTSIDE, ""
-            current.pop()
+            current.pop()  # a directory: it was followed by this component
             continue
         candidate = os.path.join(root, *current, part)
         try:
-            target = os.readlink(candidate) if stat.S_ISLNK(os.lstat(candidate).st_mode) else None
+            mode = os.lstat(candidate).st_mode
+            target = os.readlink(candidate) if stat.S_ISLNK(mode) else None
         except (OSError, ValueError):
             return _Kind.NOT_FOUND, ""
         if target is None:
+            if pending and not stat.S_ISDIR(
+                mode
+            ):  # another component follows (the kernel: ENOTDIR)
+                return _Kind.NOT_FOUND, ""
             current.append(part)
             continue
         links += 1
@@ -179,34 +185,63 @@ class _Prober:
             self.add(f"{prefix}_not_executable", "user config", where, text)
 
 
-def _tracked(repo: RepoGit) -> list[bytes]:
+def _tracked(repo: RepoGit) -> list[tuple[bytes, bool]]:
+    """Each tracked path with whether it is a symlink or gitlink (a selection entry)."""
     paths = []
     for record in repo.ls_files().split(b"\0"):
-        _, tab, path = record.partition(b"\t")
+        head, tab, path = record.partition(b"\t")
         if tab and path:
-            paths.append(path)
+            paths.append((path, head.split(b" ", 1)[0] in (b"120000", b"160000")))
     return paths
 
 
-def _glob_findings(prober: _Prober, origin: str, declared: Declaration, repo: RepoGit) -> None:
-    patterns = {p: None for pkg in declared.packages.values() for p in pkg.globs}
-    if not patterns:
-        return
-    tracked = _tracked(repo)
-    if not tracked:  # nothing committed or added: nothing to match
-        return
-    first = {path.split(b"/", 1)[0] for path in tracked}
+def _glob_answers(patterns: list[str], tracked: list[tuple[bytes, bool]]) -> dict[str, bool]:
+    """Whether each pattern matches a tracked path, one pass over ``tracked``.
+
+    A path is tested only against the patterns still unanswered, and a pattern is dropped once it
+    matches. A link or gitlink also stands for what lies below it (``globs.below``), as a run
+    selects. At ``MAX_GLOB_WORK`` tests the scan stops and the patterns still unanswered are left
+    out of the result (not judged).
+    """
+    first = {path.split(b"/", 1)[0] for path, _ in tracked}
     answers: dict[str, bool] = {}
+    pending: list[str] = []
     for pattern in patterns:
         head = pattern.split("/", 1)[0]
         if "*" not in head and head.encode("utf-8", errors="surrogateescape") not in first:
             answers[pattern] = False  # no tracked path starts with that name
         else:
-            answers[pattern] = any(globs.matches(pattern, path) for path in tracked)
-        prober.result.checked += 1
+            pending.append(pattern)
+    work = 0
+    for path, link in tracked:
+        if not pending:
+            break
+        still: list[str] = []
+        for pattern in pending:
+            if work >= MAX_GLOB_WORK:
+                return answers  # the rest of ``pending`` is not judged
+            work += 1
+            if globs.matches(pattern, path) or (link and globs.below(pattern, path)):
+                answers[pattern] = True
+            else:
+                still.append(pattern)
+        pending = still
+    answers.update({pattern: False for pattern in pending})
+    return answers
+
+
+def _glob_findings(prober: _Prober, origin: str, declared: Declaration, repo: RepoGit) -> None:
+    patterns = list({p: None for pkg in declared.packages.values() for p in pkg.globs})
+    if not patterns:
+        return
+    tracked = _tracked(repo)
+    if not tracked:  # nothing committed or added: nothing to match
+        return
+    answers = _glob_answers(patterns, tracked)
+    prober.result.checked += len(answers)
     for name, package in declared.packages.items():
         for pattern in package.globs:
-            if not answers[pattern]:
+            if answers.get(pattern) is False:
                 where = f"packages.{_shown(name, 40)}.globs"
                 text = f'no tracked file matches "{_shown(pattern, 120)}"'
                 prober.add("glob_unmatched", origin, where, text)

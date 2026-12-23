@@ -1032,7 +1032,10 @@ What is probed, when run in a working tree:
 - **Globs.** With [`globs`](#globs) in the declaration in force, the tracked files (`git ls-files`,
   with the hardened invocation, the only git call `--probe` adds) are matched against every
   pattern: `glob_unmatched` for a pattern that matches none. A repository with no commit or index
-  has none to match, and the probe says nothing about it. Each distinct pattern is one lookup.
+  has none to match, and the probe says nothing about it. Each distinct pattern is one lookup. A
+  tracked symlink or gitlink also stands for what lies below it, as a run selects it. The scan is
+  one pass over the list with at most 2,000,000 pattern-against-path tests; when that is reached
+  the patterns still unanswered are **not judged**: no finding and not counted in `checked`.
 
 Package paths that do not exist are already `path_missing`. A probe finding is a warning with the
 same shape as the others; the message starts with where it came from, repeats the name only after
@@ -1046,7 +1049,10 @@ How the lookups behave (all of them `stat`, `lstat`, `readlink` and `access`, ne
 - A name with a slash is walked from the tree root one component at a time, so a symlink is read
   (`readlink`) and followed only while its target stays inside the tree; the first component that
   would leave the tree stops the walk (`executable_outside_tree`) and nothing outside is `stat`-ed.
-  More than 40 links, a loop or a name too long is `executable_not_found`.
+  More than 40 links, a loop or a name too long is `executable_not_found`. A component followed
+  by another (`..`, `.` or the empty part of a trailing `/` included) must be a directory, as in
+  the kernel: `bin/tool/` and `bin/tool/.` for a file, or `bin/fifo/../x`, is `executable_not_found`.
+  A step `dir` that leads out of the tree is already refused when the declaration is loaded.
 - The result must be a regular file: a directory, a FIFO, a device or a socket is
   `executable_not_found` (it is never opened, so a FIFO cannot block the probe).
 - A `PATH` lookup uses the entries that a step would get: `PATH` of the environment of `verifyctl`
@@ -1063,13 +1069,20 @@ How the lookups behave (all of them `stat`, `lstat`, `readlink` and `access`, ne
   `hooks.pre_run`, `packages.api.globs`) and the name or pattern as cleaned text.
 - `checked` is the number of lookups made (a name or a pattern; a step that is skipped because of
   a wrapper makes none). `omitted` is the findings past the first 100. Human output adds one line
-  `probe: N checked` (with `, M findings omitted` when there are any).
+  `probe: N checked` (with `, M findings omitted` when there are any). `omitted` counts probe
+  findings only, not other warnings. A name is cut to 80 characters, a step or package name in
+  `where` to 40, a pattern to 120, and the whole message to 200.
 - In a working tree with no declaration in force only the step wrapper and the hooks are probed.
   Outside a working tree nothing is probed (`checked` 0, no finding): there is no repository whose
   wrapper or hooks would apply.
 
 A probe is a snapshot: a file can appear, vanish or change mode before a step runs. It does not
-find a command that exists and fails.
+find a command that exists and fails. The probe has no timeout: a `stat` on a hung mount (an
+absolute name, a `PATH` entry or a path inside the tree) blocks as the step itself would. An
+absolute name outside the tree is `stat`-ed, so the existence and execute bit of a host path show
+in the output the operator sees (nothing is read). The step from walking a path to `stat`-ing it is
+not atomic: a concurrent writer inside the repository could swap a component; nothing is opened or
+executed, and this is accepted.
 
 ### show-declaration
 

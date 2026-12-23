@@ -17,7 +17,8 @@ import pytest
 
 from tests import schema_util
 from tests.git_util import commit_all, git, make_repo
-from verifyctl import cli
+from verifyctl import cli, globs
+from verifyctl import probe as probe_module
 from verifyctl.gateway import ChildSpec, SubprocessGateway
 
 ID = "github.com/example/shop"
@@ -613,21 +614,85 @@ def test_hostile_tracked_names_do_not_break_the_glob_probe(
     assert len(found(document, "glob_unmatched")) == 1
 
 
-def test_a_huge_directory_is_matched_in_bounded_time(
+def test_one_pass_gives_the_findings_and_counts_the_match_calls(
+    repo: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    big = repo / "d"
+    big.mkdir()
+    for number in range(100):
+        (big / f"f{number:02}").write_text("", encoding="utf-8")
+    commit_all(repo)
+    declare(repo, packages(p=["d/*", "d/f*", "d/*0", "d/f0*", "d/zz*", "*/qq"]))
+    configure()
+    calls: list[str] = []
+    real = globs.matches
+
+    def counting(pattern: str, path: bytes) -> bool:
+        calls.append(pattern)
+        return real(pattern, path)
+
+    monkeypatch.setattr(globs, "matches", counting)
+    document = probe(capsys)
+    messages = found(document, "glob_unmatched")
+    assert len(messages) == 2
+    assert any("d/zz*" in m for m in messages) and any("*/qq" in m for m in messages)
+    # the four answered patterns stop at the first file, the other two see all 100
+    assert len(calls) == 6 + 2 * 99
+    assert len(calls) <= probe_module.MAX_GLOB_WORK + 100
+    assert document["probe"]["checked"] == 7
+
+
+def test_the_work_cap_leaves_unanswered_patterns_unjudged(
+    repo: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (repo / "d").mkdir()
+    for name in ("a", "b", "c"):
+        (repo / "d" / name).write_text("", encoding="utf-8")
+    commit_all(repo)
+    monkeypatch.setattr(probe_module, "MAX_GLOB_WORK", 3)
+    calls: list[str] = []
+    real = globs.matches
+
+    def counting(pattern: str, path: bytes) -> bool:
+        calls.append(pattern)
+        return real(pattern, path)
+
+    monkeypatch.setattr(globs, "matches", counting)
+    # "d/a" is answered by the first file; "zzz/x" needs no match call; the others are not judged
+    declare(repo, packages(p=["d/a", "zzz/x", "*/n1", "*/n2", "*/n3"]))
+    configure()
+    document = probe(capsys)
+    messages = found(document, "glob_unmatched")
+    assert len(messages) == 1 and "zzz/x" in messages[0]
+    assert len(calls) <= 3
+    assert document["probe"]["checked"] == 1 + 2  # the step and two judged patterns
+
+
+def test_a_pattern_past_the_cap_is_silent_and_an_earlier_answer_still_counts(
+    repo: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (repo / "d").mkdir()
+    (repo / "d" / "a").write_text("", encoding="utf-8")
+    commit_all(repo)
+    monkeypatch.setattr(probe_module, "MAX_GLOB_WORK", 1)
+    declare(repo, packages(p=["d/a", "*/n1"]))
+    configure()
+    document = probe(capsys)
+    assert found(document, "glob_unmatched") == []
+    assert document["probe"]["checked"] == 1 + 1
+
+
+def test_a_gitlink_or_tracked_symlink_stands_for_what_lies_below_it(
     repo: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    big = repo / "big"
-    big.mkdir()
-    for number in range(3000):
-        (big / f"f{number}").write_text("", encoding="utf-8")
-    commit_all(repo)
-    patterns = [f"*/none{n}" for n in range(30)] + ["big/f2999", "big/*9"]
-    declare(repo, packages(p=patterns))
+    (repo / "keep").write_text("x", encoding="utf-8")
+    (repo / "lnk").symlink_to("keep")
+    head = commit_all(repo)
+    git(repo, "update-index", "--add", "--cacheinfo", f"160000,{head},sub")
+    declare(repo, packages(p=["sub/*", "lnk/*", "sub/**/x", "other/*"]))
     configure()
-    began = time.monotonic()
-    document = probe(capsys)
-    assert time.monotonic() - began < 60
-    assert len(found(document, "glob_unmatched")) == 30
+    messages = found(probe(capsys), "glob_unmatched")
+    assert len(messages) == 1 and "other/*" in messages[0]
 
 
 def test_the_same_pattern_in_two_packages_is_one_lookup(repo: Path, capsys) -> None:
@@ -648,3 +713,110 @@ def test_the_mode_of_a_file_is_what_matters_not_its_content(repo: Path, capsys) 
     configure()
     assert found(probe(capsys)) == []
     assert stat.S_ISLNK(os.lstat(repo / "t").st_mode)
+
+
+# --- the walk: a component followed by another must be a directory ---
+
+
+def test_a_component_followed_by_another_must_be_a_directory(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (repo / "bin").mkdir()
+    os.mkfifo(repo / "bin" / "fifo")
+    script(repo / "bin" / "ok")
+    script(repo / "bin" / "tool")
+    script(repo / "evil")
+    script(repo / "plain", mode=0o644)
+    (repo / "bin" / "lnk").symlink_to("ok")
+    names = [
+        "bin/fifo/../evil",
+        "bin/ok/../ok",
+        "bin/tool/",
+        "bin/tool/.",
+        "bin/lnk/",
+        "bin/lnk/../ok",
+        "plain/",
+    ]
+    declare(repo, lite(*[[name] for name in names]))
+    configure()
+    document = probe(capsys)
+    assert len(found(document, "executable_not_found")) == len(names)
+    assert not found(document, "executable_not_executable")
+
+
+def test_dot_and_empty_components_and_a_real_directory_are_still_walked(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    script(repo / "bin" / "ok")
+    (repo / "dirlink").symlink_to("bin")
+    declare(
+        repo, lite(["bin//./ok"], ["./bin/./../bin/ok"], ["dirlink/./ok"], ["dirlink/../bin/ok"])
+    )
+    configure()
+    assert found(probe(capsys)) == []
+
+
+# --- the walk: links, the root and dir ---
+
+
+def touched_paths(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    touched: list[str] = []
+    for name in ("stat", "lstat", "access", "readlink"):
+        real = getattr(os, name)
+
+        def spy(path, *args, _real=real, **kwargs):
+            touched.append(os.fsdecode(path))
+            return _real(path, *args, **kwargs)
+
+        monkeypatch.setattr(os, name, spy)
+    return touched
+
+
+def test_an_absolute_link_under_the_root_is_followed(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    script(repo / "real" / "run")
+    (repo / "abs").symlink_to(repo.resolve() / "real" / "run")
+    declare(repo, lite(["./abs"]))
+    configure()
+    assert found(probe(capsys)) == []
+
+
+def test_an_absolute_link_to_a_sibling_with_the_root_as_prefix_is_outside(
+    repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    sibling = script(tmp_path / "shop-other" / "tool")
+    (repo / "x").symlink_to(sibling)
+    declare(repo, lite(["./x"]))
+    configure()
+    touched = touched_paths(monkeypatch)
+    assert only(probe(capsys), "executable_outside_tree")
+    assert not [p for p in touched if p.startswith(str(tmp_path / "shop-other"))]
+
+
+def test_dot_dot_at_the_root_through_a_link_is_outside(
+    repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    script(tmp_path / "elsewhere" / "tool")
+    (repo / "d").mkdir()
+    (repo / "d" / "l").symlink_to("../../elsewhere/tool")
+    (repo / "up").symlink_to("..")
+    declare(repo, lite(["./d/l"], ["./up/elsewhere/tool"]))
+    configure()
+    touched = touched_paths(monkeypatch)
+    assert len(found(probe(capsys), "executable_outside_tree")) == 2
+    assert not [p for p in touched if p.startswith(str(tmp_path / "elsewhere"))]
+
+
+def test_a_dir_that_is_a_link_out_of_the_tree_is_refused_by_the_declaration_check(
+    repo: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # Intended: `dir` is checked when the declaration is loaded ("not a directory inside the
+    # tree"), so the probe never walks it.
+    script(tmp_path / "elsewhere" / "tool")
+    (repo / "outl").symlink_to(tmp_path / "elsewhere")
+    declare(repo, lite(["./tool"], dir="outl"))
+    configure()
+    capsys.readouterr()
+    assert cli.main(["validate", "--probe", "--json"]) == 2
+    assert "not a directory inside the tree" in capsys.readouterr().out

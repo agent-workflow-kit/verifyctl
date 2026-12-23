@@ -147,6 +147,9 @@ class RunDir:
         """Replace ``record.json`` with ``result``, which must be of this run."""
         if result.get("run_id") != self.run_id or result.get("repo") != self.repo:
             raise ValueError("the result is of another run")
+        if not result.get("labels"):
+            # Only written when there is one, so that an older reader still reads the record.
+            result = {key: value for key, value in result.items() if key != "labels"}
         try:
             data = render_json(result).encode("ascii")
         except ValueError:  # NaN or infinity

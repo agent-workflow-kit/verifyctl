@@ -15,11 +15,9 @@ from tests.git_util import git, make_repo
 from tests.record_util import NOW, REPO, add_run, failed, result, runs_dir, stamp
 from tests.run_util import state_root
 from verifyctl import cli, records, runlist, tree
-from verifyctl.recordschema import RunResult
 
 OTHER_REPO = "github.com/example/other"
 HOUR = timedelta(hours=1)
-LABELS_IN_MODEL = "labels" in RunResult.model_fields
 
 
 def run_runs(
@@ -500,7 +498,6 @@ def test_labels_of_the_wrong_shape_read_as_none(labels: Any) -> None:
     assert runlist.stored_labels({"labels": labels}) == {}
 
 
-@pytest.mark.skipif(not LABELS_IN_MODEL, reason="the labels record field is issue #73")
 def test_label_filter_on_stored_records(root: Path, capsys: pytest.CaptureFixture[str]) -> None:
     a = add_run(root, 3 * HOUR, labels={"task": "one", "env": "ci"})
     b = add_run(root, 2 * HOUR, labels={"task": "two", "env": "ci"})

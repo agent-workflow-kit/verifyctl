@@ -22,6 +22,7 @@ from verifyctl import (
     decide,
     declaration,
     describe,
+    labels,
     records,
     run,
     runlist,
@@ -320,6 +321,16 @@ def _value(parser: argparse._ActionsContainer, flag: str, **kwargs: Any) -> None
     parser.add_argument(flag, action=_Once, type=_text, **kwargs)
 
 
+def _label_flag(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--label",
+        action="append",
+        type=_text,
+        metavar="KEY=VALUE",
+        help="attach a label to the run; repeat for up to 8",
+    )
+
+
 _GLOBAL_BOOLEANS = ("json", "verbose", "quiet")
 _GLOBAL_VALUES = ("config", "tree")
 
@@ -388,6 +399,7 @@ def build_parser() -> argparse.ArgumentParser:
     _value(run, "--summary", metavar="BYTES", help="add a bounded failure summary to the result")
     _value(run, "--deadline", metavar="DURATION", help="stop the whole command after this long")
     run.add_argument("--dry-run", action="store_true", help="report what would run")
+    _label_flag(run)
 
     decide_parser = command("decide", "run a tier and answer allow or block, with a retry count")
     tier(decide_parser)
@@ -400,6 +412,7 @@ def build_parser() -> argparse.ArgumentParser:
     _value(decide_parser, "--summary", metavar="BYTES", help="bound of the failure summary")
     _value(decide_parser, "--deadline", metavar="DURATION", help="stop the command after this long")
     _value(decide_parser, "--max-attempts", metavar="N", help="counted failures that block")
+    _label_flag(decide_parser)
     decide_parser.add_argument(
         "--partial",
         action=_Once,
@@ -588,6 +601,12 @@ def _check(args: argparse.Namespace, usage: str) -> None:
     args.summary = _summary_bytes(args.summary)
     if args.summary is not None and args.dry_run:
         raise _UsageError("--summary cannot be combined with --dry-run")
+    try:
+        args.labels = labels.parse(args.label)
+    except ValueError as error:
+        raise _UsageError(str(error)) from None
+    if args.labels and args.dry_run:
+        raise _UsageError("--label cannot be combined with --dry-run")
     args.deadline = _duration("--deadline", args.deadline)
     if args.deadline is not None and args.dry_run:
         raise _UsageError("--deadline cannot be combined with --dry-run")
@@ -615,17 +634,10 @@ def _check_runs(args: argparse.Namespace) -> None:
     args.limit = runlist.DEFAULT_LIMIT if args.limit is None else int(args.limit)
     if not 1 <= args.limit <= runlist.MAX_LIMIT:
         raise _UsageError(f"argument --limit: must be a whole number from 1 to {runlist.MAX_LIMIT}")
-    labels: dict[str, str] = {}
-    for text in args.label or []:
-        key, separator, value = text.partition("=")
-        if not separator or not runlist.LABEL_KEY.fullmatch(key) or not value:
-            raise _UsageError("argument --label: must be KEY=VALUE (KEY like env, VALUE not empty)")
-        if key in labels:
-            raise _UsageError(f"argument --label: {key} is given more than once")
-        labels[key] = value
-    if len(labels) > runlist.MAX_LABELS:
-        raise _UsageError(f"argument --label: at most {runlist.MAX_LABELS} labels")
-    args.label = labels
+    try:
+        args.label = labels.parse(args.label)
+    except ValueError as error:
+        raise _UsageError(str(error)) from None
 
 
 def _check_decide(args: argparse.Namespace) -> None:

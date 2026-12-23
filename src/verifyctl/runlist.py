@@ -7,20 +7,18 @@ influence (the tree path, the label values) is cleaned as a changed path is.
 
 from __future__ import annotations
 
-import re
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
+from verifyctl import labels as label_rules
 from verifyctl import records
 from verifyctl.changes import shown_text
 from verifyctl.output import SCHEMA_VERSION
 
 DEFAULT_LIMIT = 20
 MAX_LIMIT = 200
-MAX_LABELS = 8
-LABEL_KEY = re.compile(r"[a-z][a-z0-9_.-]{0,31}")
 COMMIT_SHOWN = 12
 
 
@@ -34,11 +32,14 @@ class Listed:
 def stored_labels(record: Mapping[str, Any]) -> dict[str, str]:
     """The labels of a record: ``{}`` if it has none (or none of the right shape)."""
     found = record.get("labels")
-    if not isinstance(found, dict) or len(found) > MAX_LABELS:
+    if not isinstance(found, dict) or len(found) > label_rules.MAX_LABELS:
         return {}
-    if not all(isinstance(k, str) and LABEL_KEY.fullmatch(k) for k in found):
+    if not all(isinstance(k, str) and label_rules.KEY.fullmatch(k) for k in found):
         return {}
-    if not all(isinstance(v, str) for v in found.values()):
+    # The stored form is masked: its bound is the schemas', not the form of the command line.
+    if not all(
+        isinstance(v, str) and 1 <= len(v) <= label_rules.STORED_MAX_VALUE for v in found.values()
+    ):
         return {}
     return dict(found)
 

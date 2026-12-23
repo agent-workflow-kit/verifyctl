@@ -316,6 +316,21 @@
       "type": "integer",
       "minimum": 0,
       "maximum": 200
+    },
+    "labels": {
+      "type": "object",
+      "maxProperties": 8,
+      "propertyNames": {
+        "pattern": "^[a-z][a-z0-9_.-]{0,31}$"
+      },
+      "additionalProperties": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 1024,
+        "pattern": "^[\\x20-\\x7e]+$",
+        "x-untrusted": true
+      },
+      "description": "The caller's labels of the run (#73); values are masked; {} when none"
     }
   }
 }

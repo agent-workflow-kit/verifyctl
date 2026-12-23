@@ -27,6 +27,11 @@ Digest = Annotated[str, Field(pattern=r"^sha256:[0-9a-f]{64}$")]
 Seconds = Annotated[float, Field(ge=0, allow_inf_nan=False)]
 
 
+_LabelKey = Annotated[str, Field(pattern=r"^[a-z][a-z0-9_.-]{0,31}$")]
+_LabelValue = Annotated[str, Field(pattern=r"^[\x20-\x7e]{1,1024}$")]
+_Labels = Annotated[dict[_LabelKey, _LabelValue], Field(max_length=8)]
+
+
 class _Model(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, hide_input_in_errors=True)
 
@@ -126,6 +131,8 @@ class RunResult(_Model):
     finished: Time | None
     duration_s: Seconds | None
     steps: list[_Step]
+    # Written only when there is at least one; absent reads as none (#73).
+    labels: _Labels = Field(default_factory=dict)
     # Only in the printed result, never stored: a record holding one is not valid.
     summary: Annotated[dict[str, Any] | None, Field(exclude=True)] = None
 

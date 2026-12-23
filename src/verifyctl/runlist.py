@@ -110,10 +110,17 @@ def execute(
         scan = records.scan_runs(
             root, repo, _accepts(tree, tier, result, labels), limit, found.append
         )
+    ordered = sorted(scan.records, key=_order, reverse=True)
+    entries: list[dict[str, Any]] = []
+    unprintable = 0
+    for record in ordered:
+        try:
+            entries.append(_entry(record))
+        except UnicodeEncodeError:  # a lone surrogate in a stored text: the record is unusable
+            unprintable += 1
+    scan.skipped += unprintable
     if scan.skipped:
         found.append(f"skipped {scan.skipped} stored runs that could not be used")
-    ordered = sorted(scan.records, key=_order, reverse=True)
-    entries = [_entry(record) for record in ordered]
     payload = {
         "schema_version": SCHEMA_VERSION,
         "repo": repo,

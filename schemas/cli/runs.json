@@ -158,7 +158,7 @@
       }
     },
     "truncated": {
-      "description": "True when run directories were left unexamined or unlisted: the limit was reached with more to look at, or 2000 records were opened (interface.md, runs).",
+      "description": "True when more run directories were left unexamined or unlisted: the limit was reached with more to look at, or 2000 were opened. The directories left can include ones that hold no record (interface.md, runs).",
       "type": "boolean"
     },
     "skipped": {

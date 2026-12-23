@@ -754,13 +754,23 @@ def _listed_record(run_fd: int, run_id: str, key: str) -> tuple[Record | None, b
     except OSError:
         return None, True
     try:
-        with os.fdopen(fd, "rb") as file:
-            info = os.fstat(file.fileno())
-            if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_nlink != 1:
-                return None, True
-            data = file.read(MAX_RECORD_BYTES + 1)
+        # Checked on the descriptor before any read; closed here on every path.
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_nlink != 1:
+            return None, True
+        chunks: list[bytes] = []
+        size = 0
+        while size <= MAX_RECORD_BYTES:
+            chunk = os.read(fd, MAX_RECORD_BYTES + 1 - size)
+            if not chunk:
+                break
+            chunks.append(chunk)
+            size += len(chunk)
+        data = b"".join(chunks)
     except OSError:
         return None, True
+    finally:
+        os.close(fd)
     if len(data) > MAX_RECORD_BYTES:
         return None, True
     record = parse_record(data)  # a newer schema_version is not valid here either

@@ -1313,11 +1313,14 @@ Lists stored runs, newest first, so that a caller or a person can pick a run id 
   directory first (run ids sort by time, so no record is opened to order them). `truncated` is
   true when records were left unexamined or unlisted: the `--limit` was reached with more
   directories or matching records still to look at, or the 2000 cap was reached before the end.
+  It means "more run directories were left unexamined", which can include directories that hold
+  no record (a stray empty run directory), so nothing more need be listable.
   With a filter, a listing can be `truncated` although fewer than `--limit` runs matched.
 - **Read-only, like `show-run`.** It creates and writes nothing (an absent state directory is an
   empty list), opens each `record.json` without following a link and with the checks of
   [`show-run`](#show-run), and reads no step log. A record that is damaged, of a newer
-  `schema_version`, not of its directory or not usable is **skipped and counted** in `skipped`,
+  `schema_version`, not of its directory, not usable or holding text that cannot be shown (a lone
+  surrogate in `tree` or a label) is **skipped and counted** in `skipped`,
   with one warning on stderr; a `runs/<repo key>` that is not usable is skipped with a warning
   too. A listing never fails because of one bad record.
 - **Output.** With `--json`, [`schemas/cli/runs.json`](../schemas/cli/runs.json):

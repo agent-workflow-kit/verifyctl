@@ -525,3 +525,48 @@ def test_the_schema_is_listed_and_the_schema_version_is_one(
     assert cli.main(["--json", "schema", "--list"]) == 0
     assert "cli/runs" in json.loads(capsys.readouterr().out)["schemas"]
     assert schema_util.load("cli/runs")["properties"]["schema_version"] == {"const": 1}
+
+
+def _open_fds() -> int:
+    return len(os.listdir("/proc/self/fd"))
+
+
+@pytest.mark.skipif(not Path("/proc/self/fd").is_dir(), reason="needs /proc")
+def test_a_scan_closes_the_descriptor_of_a_record_that_is_a_directory(root: Path) -> None:
+    for _ in range(30):
+        bad = add_run(root, HOUR)
+        break_record(bad, "record-dir", root)
+    before = _open_fds()
+    scan = records.scan_runs(root, REPO, lambda _r: True, 200, lambda _m: None)
+    assert scan.skipped == 30
+    assert _open_fds() == before
+
+
+def test_a_stray_empty_run_directory_can_make_truncated_true(
+    root: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # Documented: truncated means "more run directories were left unexamined", which includes
+    # directories that hold no record.
+    add_run(root, 2 * HOUR)
+    (runs_dir(root) / "20200101T000000Z-aaaaaa").mkdir(mode=0o700)
+    document, _ = run_runs(capsys, "--repo", REPO, "--limit", "1")
+    assert len(document["runs"]) == 1 and document["truncated"] is True
+
+
+def test_a_record_with_a_lone_surrogate_is_skipped_and_counted(
+    root: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    good = add_run(root, 2 * HOUR)
+    bad = add_run(root, HOUR)
+    path = bad / "record.json"
+    path.write_text(path.read_text().replace(json.loads(path.read_text())["tree"], "\\ud800x"))
+    document, err = run_runs(capsys, "--repo", REPO)
+    assert ids(document) == [good.name]
+    assert document["skipped"] == 1 and err.count("warning") == 1
+
+
+def test_an_entry_with_a_lone_surrogate_label_is_unusable() -> None:
+    record = result(tree="/x")
+    record["labels"] = {"task": "\ud800"}
+    with pytest.raises(UnicodeEncodeError):
+        runlist._entry(record)  # noqa: SLF001

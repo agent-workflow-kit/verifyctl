@@ -150,7 +150,12 @@ def _links(entries: Entries) -> frozenset[bytes]:
 
 
 def _symlinks(root: bytes, paths: Iterable[bytes]) -> frozenset[bytes]:
-    """The ``paths`` that are a symlink on disk now (``lstat``, nothing is followed or opened)."""
+    """The ``paths`` that are a symlink on disk now (``lstat``, nothing is followed or opened).
+
+    ``lstat`` follows the links of the directories above a path, so a path below a directory that
+    was replaced by a symlink may be marked: this can over-mark (more is selected), never
+    under-mark.
+    """
     found = set()
     for path in paths:
         try:

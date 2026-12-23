@@ -304,3 +304,19 @@ GLOB_SCHEMA_REFUSED: list[Any] = [
 @pytest.mark.parametrize("data", GLOB_SCHEMA_REFUSED)
 def test_the_schema_refuses_bad_globs_too(data: dict[str, Any]) -> None:
     assert schema_util.errors("declaration", data)
+
+
+def test_a_glob_of_129_two_byte_characters_passes_the_schema_but_not_the_loader() -> None:
+    """The schema counts characters, the loader bytes (interface.md, Globs)."""
+    data = package(globs=["\u00e9" * 129])
+    schema_util.assert_valid("declaration", data)
+    with pytest.raises(DeclarationError, match=r"^packages\.core\.globs\.0: .*256 bytes"):
+        parse_declaration(data)
+    parse_declaration(package(globs=["\u00e9" * 128]))
+
+
+def test_a_glob_with_a_trailing_newline_passes_the_schema_but_not_the_loader() -> None:
+    data = package(globs=["libs/*\n"])
+    schema_util.assert_valid("declaration", data)
+    with pytest.raises(DeclarationError, match=r"^packages\.core\.globs\.0:"):
+        parse_declaration(data)

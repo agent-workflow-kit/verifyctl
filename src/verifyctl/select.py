@@ -16,7 +16,7 @@ from graphlib import TopologicalSorter
 from typing import Any
 
 from verifyctl import globs
-from verifyctl.declschema import FILE_NAME, Declaration, Package, Step
+from verifyctl.declschema import FILE_NAME, Declaration, Step
 from verifyctl.errors import ErrorCode, VerifyctlError
 
 AUTO = "auto"
@@ -45,7 +45,7 @@ class PackageSelection:
     package: str
     selected: bool
     reason: str | None  # matched, dependent, unmatched_file, named, all
-    matched_count: int  # changed files at, below or matched by its paths and globs
+    matched_count: int  # changed files it owns by its paths and globs
     globs: tuple[tuple[str, int], ...]  # sorted by bytes, with the files each one matched
 
 
@@ -90,17 +90,6 @@ def _requested(declared: Declaration, scope: Sequence[str]) -> tuple[str, ...]:
     return requested
 
 
-def _matches(path: bytes, package_path: str) -> bool:
-    """At or below, by whole components. A nested repository is listed with a trailing "/"."""
-    wanted = package_path.encode("utf-8")
-    return path == wanted or path.startswith(wanted + b"/")
-
-
-def _below(package_path: str, entry: bytes) -> bool:
-    """Strictly below the entry: a submodule, symlink or nested repository replaced as a whole."""
-    return package_path.encode("utf-8").startswith(entry.removesuffix(b"/") + b"/")
-
-
 def _reach(edges: dict[str, Collection[str]], start: Collection[str]) -> set[str]:
     """Everything at least one edge away from ``start``; cycles are walked once."""
     found: set[str] = set()
@@ -111,24 +100,6 @@ def _reach(edges: dict[str, Collection[str]], start: Collection[str]) -> set[str
                 found.add(name)
                 todo.append(name)
     return found
-
-
-def _owns(package: Package, path: bytes) -> bool:
-    return any(_matches(path, wanted) for wanted in package.paths) or any(
-        globs.matches(pattern, path) for pattern in package.globs
-    )
-
-
-def _under(package: Package, entry: bytes, directory: bool) -> bool:
-    """A package that could own something strictly below ``entry``; it does not own the entry.
-
-    ``paths`` are tried for every changed path. A glob like ``**/tests`` could match below any
-    file name, so globs are tried for a ``directory`` (a symlink, submodule or nested repository)
-    only.
-    """
-    return any(_below(wanted, entry) for wanted in package.paths) or (
-        directory and any(globs.below(pattern, entry) for pattern in package.globs)
-    )
 
 
 def _dependents(declared: Declaration) -> dict[str, Collection[str]]:
@@ -149,9 +120,48 @@ class _Analysis:
     glob_counts: dict[str, list[int]]  # per package, per glob in declared order
 
 
+def _glob_index(
+    declared: Declaration,
+) -> tuple[dict[bytes, list[tuple[str, int]]], list[tuple[str, int]]]:
+    """The globs by the literal first component they need, and the globs that need none.
+
+    A glob whose first component is a plain name can match a path (or one of its ancestors) only
+    if the path starts with that name, so the other globs are not tried for the path.
+    """
+    by_first: dict[bytes, list[tuple[str, int]]] = {}
+    anywhere: list[tuple[str, int]] = []
+    for name, package in declared.packages.items():
+        for number, pattern in enumerate(package.globs):
+            first = pattern.split("/", 1)[0]
+            if first == "**" or "*" in first:
+                anywhere.append((name, number))
+            else:
+                key = first.encode("utf-8", errors="surrogateescape")
+                by_first.setdefault(key, []).append((name, number))
+    return by_first, anywhere
+
+
+def _path_index(
+    declared: Declaration,
+) -> tuple[dict[bytes, list[str]], dict[bytes, list[str]]]:
+    """The packages by each of their ``paths``, and by each proper ancestor of one (as bytes)."""
+    at: dict[bytes, list[str]] = {}
+    above: dict[bytes, list[str]] = {}
+    for name, package in declared.packages.items():
+        for wanted in package.paths:
+            raw = wanted.encode("utf-8")
+            at.setdefault(raw, []).append(name)
+            parts = raw.split(b"/")
+            for end in range(1, len(parts)):
+                above.setdefault(b"/".join(parts[:end]), []).append(name)
+    return at, above
+
+
 def _analyse(
-    declared: Declaration, changed: Collection[bytes], entries: Collection[bytes] | None
+    declared: Declaration, changed: Collection[bytes], entries: Collection[bytes], detail: bool
 ) -> _Analysis:
+    """With ``detail`` false only ``everything`` and what it needs are found, and the pass stops
+    as soon as ``everything`` is: the packages are all selected whatever the other paths are."""
     found = _Analysis(
         set(),
         False,
@@ -159,28 +169,37 @@ def _analyse(
         {name: [0] * len(p.globs) for name, p in declared.packages.items()},
     )
     declaration_file = FILE_NAME.encode("utf-8")
+    by_first, anywhere = _glob_index(declared)
+    at, above = _path_index(declared)
     for path in changed:
         owners: set[str] = set()
-        for name, package in declared.packages.items():
-            by_path = any(_matches(path, wanted) for wanted in package.paths)
-            by_glob = False
-            for number, pattern in enumerate(package.globs):
-                if globs.matches(pattern, path):
-                    found.glob_counts[name][number] += 1
-                    by_glob = True
-            if by_path or by_glob:
+        # At or below a package path, by whole components (a nested repository is listed
+        # with a trailing "/"): the path or one of its ancestors.
+        parts = path.removesuffix(b"/").split(b"/")
+        for end in range(1, len(parts) + 1):
+            owners.update(at.get(b"/".join(parts[:end]), ()))
+        for name, number in by_first.get(path.split(b"/", 1)[0], []) + anywhere:
+            if globs.matches(declared.packages[name].globs[number], path):
+                found.glob_counts[name][number] += 1
                 owners.add(name)
-                found.counts[name] += 1
+        for name in owners:
+            found.counts[name] += 1
         # In any case: a case-insensitive file system can list another spelling than the one read.
         if not owners or path.lower() == declaration_file:
             found.everything = True
         found.matched |= owners
         # These are not owners: they do not stop an entry without one from selecting everything.
-        # Globs are tried below an entry only; with no information every path is taken as one.
-        directory = entries is None or path in entries
-        found.matched |= {
-            name for name, p in declared.packages.items() if _under(p, path, directory)
-        }
+        # Globs are tried below an entry only.
+        directory = path in entries
+        found.matched.update(above.get(path.removesuffix(b"/"), ()))
+        if directory:
+            found.matched.update(
+                name
+                for name, p in declared.packages.items()
+                if any(globs.below(pattern, path) for pattern in p.globs)
+            )
+        if found.everything and not detail:
+            break
     return found
 
 
@@ -251,12 +270,16 @@ def select(
     tier: str,
     changed: Collection[bytes],
     scope: Sequence[str],
-    entries: Collection[bytes] | None = None,
+    entries: Collection[bytes],
+    *,
+    detail: bool = True,
 ) -> Selection:
-    """``changed`` is ``Changes.paths`` and ``entries`` its ``Changes.entries`` (``None``: every
-    path may be one); ``scope`` the ``--scope`` values, empty for ``auto``."""
+    """``changed`` is ``Changes.paths`` and ``entries`` its ``Changes.entries``; ``scope`` the
+    ``--scope`` values, empty for ``auto``. ``detail`` false (a real run) stops the pass over
+    ``changed`` at the first path that selects everything and leaves ``details`` empty; the
+    dry run asks for it (linear in the changed paths)."""
     requested = _requested(declared, scope)
-    analysis = _analyse(declared, changed, entries)
+    analysis = _analyse(declared, changed, entries, detail)
     auto_packages = _affected(declared, analysis) if changed else set[str]()
     if requested == (AUTO,):
         chosen, repo_wide = auto_packages, bool(changed)
@@ -298,5 +321,5 @@ def select(
         coverage="all" if everything else "partial",
         uncovered=_run_order(declared, auto_packages - chosen),
         uncovered_repo_wide=uncovered_repo_wide,
-        details=_details(declared, analysis, requested, chosen),
+        details=_details(declared, analysis, requested, chosen) if detail else (),
     )

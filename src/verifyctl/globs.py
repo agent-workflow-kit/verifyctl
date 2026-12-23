@@ -3,6 +3,9 @@
 Text only: a pattern is compared with the paths git prints, as bytes. Nothing is opened, so no
 symlink is followed and the file system is never asked. There is no regular expression: a
 pattern is at most 16 components, so the cost is bounded by components, not by input.
+
+TODO(#75): ``validate --probe`` will warn ``glob_unmatched`` for a pattern that matches none of
+the tracked files (interface.md, Globs); the matching there is ``matches`` over ``git ls-files``.
 """
 
 from __future__ import annotations

@@ -145,8 +145,9 @@ full:
 ```
 
 Multiple packages ([`examples/multi-package.verifyctl.yaml`](examples/multi-package.verifyctl.yaml)):
-each package has `paths`, optional `depends_on` and its own tiers; top-level steps are repo-wide
-(abridged here, see the file for the full version).
+each package has `paths` (a package with only `globs` has no `paths` key in `show-declaration`),
+optional `depends_on` and its own tiers; top-level steps are repo-wide (abridged here, see the file
+for the full version).
 
 ```yaml
 version: 1

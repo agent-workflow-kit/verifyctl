@@ -690,7 +690,9 @@ def _decide_and_run(
         anchor = found.base.commit
     run.differs = declaration.differs_from_base(repo, anchor, loaded, run.root)
     # ``--scope`` is passed as typed; select checks the names.
-    selection = select.select(loaded.declaration, run.tier, found.paths, args.scope, found.entries)
+    selection = select.select(
+        loaded.declaration, run.tier, found.paths, args.scope, found.entries, detail=args.dry_run
+    )
     run.selection = selection
     _check(interrupts)
 

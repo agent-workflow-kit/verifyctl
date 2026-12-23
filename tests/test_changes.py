@@ -843,3 +843,30 @@ def test_a_deleted_symlink_is_still_an_entry(repo: Path) -> None:
     commit_all(repo)
     (repo / "link").unlink()
     assert detect(repo).entries == frozenset({b"link"})
+
+
+def test_a_symlink_in_the_merge_base_and_gone_at_head_is_an_entry(repo: Path) -> None:
+    (repo / "link").symlink_to("keep")
+    commit_all(repo)
+    start = head(repo)
+    (repo / "link").unlink()
+    commit_all(repo)
+    found = detect(repo, start)
+    assert b"link" in found.paths
+    assert found.entries == frozenset({b"link"})
+
+
+def test_a_staged_only_symlink_is_an_entry(repo: Path) -> None:
+    (repo / "link").symlink_to("keep")
+    git(repo, "add", "link")
+    found = detect(repo)
+    assert found.paths == (b"link",)
+    assert found.entries == frozenset({b"link"})
+
+
+def test_an_unstaged_symlink_replacing_a_tracked_file_is_an_entry(repo: Path) -> None:
+    (repo / "edit").unlink()
+    (repo / "edit").symlink_to("keep")
+    found = detect(repo)
+    assert found.paths == (b"edit",)
+    assert found.entries == frozenset({b"edit"})

@@ -49,7 +49,7 @@ def auto(
     declaration: Declaration, *changed: str | bytes, scope: tuple[str, ...] = ("auto",)
 ) -> Selection:
     paths = [c if isinstance(c, bytes) else c.encode() for c in changed]
-    return select(declaration, "lite", paths, scope)
+    return select(declaration, "lite", paths, scope, frozenset())
 
 
 def test_a_shared_package_selects_its_dependents() -> None:
@@ -340,7 +340,7 @@ def test_a_selected_package_without_the_tier() -> None:
 
 
 def full(declaration: Declaration, *changed: str, scope: tuple[str, ...] = ("auto",)) -> Selection:
-    return select(declaration, "full", [c.encode() for c in changed], scope)
+    return select(declaration, "full", [c.encode() for c in changed], scope, frozenset())
 
 
 def argv(found: Selection) -> list[tuple[str | None, str]]:
@@ -433,7 +433,7 @@ def repo(tmp_path: Path) -> Path:
 
 
 def chosen(repo: Path, base: str = "HEAD") -> tuple[str, ...]:
-    return select(SHOP, "lite", detect(repo, base).paths, ("auto",)).packages
+    return select(SHOP, "lite", detect(repo, base).paths, ("auto",), frozenset()).packages
 
 
 def test_a_rename_across_packages_selects_both(repo: Path) -> None:
@@ -550,8 +550,6 @@ def test_a_glob_that_could_match_below_an_entry_selects_its_package(
         }
     )
     assert gauto(declaration, entry, entries=(entry,)).packages == expected
-    # With no information every path may be an entry.
-    assert auto(declaration, entry).packages == expected
 
 
 def test_a_glob_below_an_entry_does_not_own_it() -> None:
@@ -673,3 +671,56 @@ def test_glob_counts_are_sorted_by_bytes_and_count_each_file_once_per_glob() -> 
         ("\u00e9/*", 1),
     )
     assert found.details[0].matched_count == 4  # a file counts once for the package
+
+
+def test_a_package_selected_only_below_an_entry_owns_no_file() -> None:
+    declaration = declared({"b": gpackage("vendor/*/src"), "up": gpackage("vendor/**")})
+    found = select(declaration, "lite", [b"vendor/sub"], (), frozenset({b"vendor/sub"}))
+    by_name = {d.package: d for d in found.details}
+    # b is selected through a glob that could match below the entry; that raises no count.
+    assert (by_name["b"].selected, by_name["b"].reason, by_name["b"].matched_count) == (
+        True,
+        "matched",
+        0,
+    )
+    assert by_name["b"].globs == (("vendor/*/src", 0),)
+    assert by_name["up"].matched_count == 1
+
+
+def test_entries_has_no_default() -> None:
+    with pytest.raises(TypeError):
+        select(PLUGINS, "lite", [b"x"], ())  # type: ignore[call-arg]
+
+
+def test_a_real_run_stops_at_the_first_path_that_selects_everything(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from verifyctl import globs
+
+    calls = 0
+    real = globs.matches
+
+    def counting(pattern: str, path: bytes) -> bool:
+        nonlocal calls
+        calls += 1
+        return real(pattern, path)
+
+    monkeypatch.setattr(globs, "matches", counting)
+    declaration = declared({"a": gpackage("a/*"), "b": gpackage("**/tests")})
+    paths = [b"unowned/%d" % n for n in range(50000)]
+    found = select(declaration, "lite", paths, (), frozenset(), detail=False)
+    assert set(found.packages) == {"a", "b"} and found.details == ()
+    assert calls <= 2  # one path was looked at (only the `**` glob is tried: first component)
+
+
+def test_the_selection_of_many_unowned_paths_is_fast_in_either_mode() -> None:
+    import time
+
+    packages = {f"p{n}": gpackage(f"d{n}/*/x", paths=(f"q{n}",)) for n in range(100)}
+    declaration = declared(packages)
+    paths = [b"unowned/%d" % n for n in range(50000)]
+    for detail in (False, True):
+        start = time.monotonic()
+        found = select(declaration, "lite", paths, (), frozenset(), detail=detail)
+        assert len(found.packages) == 100
+        assert time.monotonic() - start < 5  # generous: it was 6.9 s and linear in packages

@@ -86,17 +86,15 @@ def _walk(root: str, relative: str) -> tuple[_Kind, str]:
             continue
         candidate = os.path.join(root, *current, part)
         try:
-            mode = os.lstat(candidate).st_mode
-            if stat.S_ISLNK(mode):
-                links += 1
-                if links > _MAX_LINKS:
-                    return _Kind.NOT_FOUND, ""
-                target = os.readlink(candidate)
+            target = os.readlink(candidate) if stat.S_ISLNK(os.lstat(candidate).st_mode) else None
         except (OSError, ValueError):
             return _Kind.NOT_FOUND, ""
-        if not stat.S_ISLNK(mode):
+        if target is None:
             current.append(part)
             continue
+        links += 1
+        if links > _MAX_LINKS:
+            return _Kind.NOT_FOUND, ""
         if target.startswith("/"):
             parts = target.split("/")
             if parts[: len(root_parts)] != root_parts:
@@ -190,9 +188,7 @@ def _tracked(repo: RepoGit) -> list[bytes]:
     return paths
 
 
-def _glob_findings(
-    prober: _Prober, origin: str, declared: Declaration, repo: RepoGit
-) -> None:
+def _glob_findings(prober: _Prober, origin: str, declared: Declaration, repo: RepoGit) -> None:
     patterns = {p: None for pkg in declared.packages.values() for p in pkg.globs}
     if not patterns:
         return

@@ -466,7 +466,9 @@ def test_hooks_are_probed_from_the_entry_and_from_repo_defaults(
     declare(repo, lite(["/bin/sh"]))
     configure(
         {"hooks": {"pre_run": [str(tmp_path / "pre"), "arg"]}},
-        repo_defaults={"hooks": {"pre_run": [str(tmp_path / "other")], "post_run": [str(tmp_path / "post")]}},
+        repo_defaults={
+            "hooks": {"pre_run": [str(tmp_path / "other")], "post_run": [str(tmp_path / "post")]}
+        },
     )
     document = probe(capsys)
     assert "hooks.pre_run" in only(document, "hook_not_found")

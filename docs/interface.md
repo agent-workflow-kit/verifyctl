@@ -260,7 +260,13 @@ config only; a committed declaration has no key for either.
   binding); a `.git` file is followed to its git dir, and when that dir has a `commondir` file and is `<common>/worktrees/<x>`
 the common dir is `<common>`, taken from the path: the content of that file is session-writable
 and is not read either (a git dir with no `commondir` file is its own common dir, whatever its
-parent is called, as `locate` reads it). Two common dirs
+parent is called, as `locate` reads it). A `clone` that is **itself a bare repository** (#85)
+  is read the same way: a directory with **no `.git` entry** that has a `HEAD` file and `objects`
+  and `refs` directories is its own common dir (a `commondir` file in it is ignored, and
+  `core.bare` is never read). A linked worktree's git dir (`<common>/worktrees/<x>`, which has
+  no `objects`) is not one. A directory that has **both** a `.git` entry and that shape has two
+  readings, one of which a session could produce by writing `.git`, so neither is taken: it is
+  unreadable (fail closed, below). Two common dirs
   are the same when they are the same directory, by **device and inode** (as the lock key is), so
   a file system that spells a path another way (case folding, normalisation, a bind mount) still
   matches. The tree being run still has to pass every check of Working tree.
@@ -283,7 +289,7 @@ parent is called, as `locate` reads it). Two common dirs
   repository already gets this, [D12](design.md).)
 - **Fail closed.** When rule 1 found no entry and **any** entry with a `clone` has a `clone` path
   that exists but whose common dir cannot be determined (a `.git` that is unreadable, malformed
-  or points nowhere, or no `.git` at that path, or the path cannot be examined), the tree has no repo id as above, whatever its
+  or points nowhere, or no `.git` at that path and no bare repository either, or a `.git` entry beside the shape of a bare repository, or the path cannot be examined), the tree has no repo id as above, whatever its
   remote says: a binding that cannot be checked must not become a way round it. A `clone` that
   does not exist at all (only `ENOENT` and `ENOTDIR` say so), or is an **empty directory** (an
   unmounted mount point), only warns (`clone_missing`, which `validate` also gives for the
@@ -329,7 +335,7 @@ By case (design.md, D46, lists the attack cases, including the `commondir` rewri
 | The same, with `require_clone` | `not_enabled` / `no_declaration` | |
 | A bound `clone` that exists but cannot be read | no repo id for every tree that matched no entry (fail closed) | `validate` says which entry |
 | A repository with no remote and a `local/` entry | unchanged | the entry's `clone` already binds it |
-| A `clone` that names a bare repository itself | no repo id (fail closed) | not supported in this release: bind a worktree or a normal clone (#85 allows a bare repository) |
+| A `clone` that names a bare repository | the linked worktrees of that repository keep its entry, as for any bound clone | #85: structural, by device and inode; a `.git` entry beside the git dir shape, a worktree's git dir, or a directory that is no git dir is unreadable (fail closed) |
 
 It does **not** protect against a session that can write the user config, the state directory,
 the wrapper, a hook or the binding's target; a session that can write the common git dir of the
@@ -2160,8 +2166,10 @@ command or a new optional flag; a new value of a field that documents itself as 
 `x-untrusted` texts); a new schema file; a new `code` of the `decide` document (the fields `decision` and `verified`
 of it are closed: a new value of either is breaking); a looser validation; a new key in the declaration or the
 config, which is additive for the tool but is rejected by an older `verifyctl` (`extra=forbid`),
-so a file that uses it needs the newer tool. A pass never gets a new `reason`, and no existing
-outcome changes its exit code.
+so a file that uses it needs the newer tool; accepting what used to be refused or to fail closed
+(a `clone` that names a bare repository, #85, matches the worktrees of that repository where it
+used to give no repo id). A pass never gets a new `reason`, and no existing outcome changes its
+exit code.
 
 The test for both lists is whether callers must act per value: a value they treat alike (not a
 pass) can be added, one they act on separately cannot.

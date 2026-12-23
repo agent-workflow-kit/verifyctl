@@ -196,6 +196,35 @@
                       "pattern": "^/[^\u0000]*$"
                     }
                   ]
+                },
+                "log_max_bytes": {
+                  "type": "integer",
+                  "minimum": 1024,
+                  "maximum": 1000000000000,
+                  "description": "Replaces the global log_max_bytes for this repository (interface.md, Config, #79). User config only."
+                },
+                "kill_grace": {
+                  "anyOf": [
+                    {
+                      "type": "number",
+                      "exclusiveMinimum": 0,
+                      "maximum": 1000000000
+                    },
+                    {
+                      "type": "string",
+                      "description": "At most 1000000000 seconds.",
+                      "pattern": "^(?!0+(\\.0+)?(ms|s|m)?$)[0-9]+(\\.[0-9]+)?(ms|s|m)?$"
+                    }
+                  ],
+                  "description": "Replaces the global kill_grace for this repository (interface.md, Config, #79). User config only."
+                },
+                "extra_drop_env": {
+                  "description": "Names added to drop_env for this repository; never removes a global name (interface.md, Config, #79). User config only.",
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "pattern": "^[^=\u0000]+$"
+                  }
                 }
               }
             }
@@ -278,6 +307,35 @@
                       "pattern": "^/[^\u0000]*$"
                     }
                   ]
+                },
+                "log_max_bytes": {
+                  "type": "integer",
+                  "minimum": 1024,
+                  "maximum": 1000000000000,
+                  "description": "Replaces the global log_max_bytes for this repository (interface.md, Config, #79). User config only."
+                },
+                "kill_grace": {
+                  "anyOf": [
+                    {
+                      "type": "number",
+                      "exclusiveMinimum": 0,
+                      "maximum": 1000000000
+                    },
+                    {
+                      "type": "string",
+                      "description": "At most 1000000000 seconds.",
+                      "pattern": "^(?!0+(\\.0+)?(ms|s|m)?$)[0-9]+(\\.[0-9]+)?(ms|s|m)?$"
+                    }
+                  ],
+                  "description": "Replaces the global kill_grace for this repository (interface.md, Config, #79). User config only."
+                },
+                "extra_drop_env": {
+                  "description": "Names added to drop_env for this repository; never removes a global name (interface.md, Config, #79). User config only.",
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "pattern": "^[^=\u0000]+$"
+                  }
                 }
               }
             }

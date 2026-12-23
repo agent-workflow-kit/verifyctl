@@ -229,6 +229,8 @@ retention: 30d                          # how long `prune` keeps records
 max_attempts: 3                         # `decide`: failed attempts that block, 1 to 20
 mask_env: [GH_TOKEN, GITHUB_TOKEN]      # values masked in logs
 drop_env: []                            # variables removed from each step's environment
+# Per repository (repos.<id>): log_max_bytes and kill_grace replace the values above,
+# extra_drop_env adds names to drop_env (never removes one); not set by repo_defaults.
 repos:
   github.com/example/shop:
     enabled: true                       # its committed .verifyctl.yaml may run
@@ -352,7 +354,7 @@ written (for instance SIGTERM while waiting for the lock). `message` is free tex
 
 **Timeouts and stopping.** Set the caller's timeout above the most a run can take. Ask for it
 with the same flags and `--dry-run`: `time_bound.total_s` is the sum of the timeouts of the steps
-that would run (`steps_s`), `kill_grace` plus 7 seconds for each of them (`stop_s`) and the lock wait
+that would run (`steps_s`), `kill_grace` (the repository's own, if set) plus 7 seconds for each of them (`stop_s`) and the lock wait
 in force (`lock_wait_s`), in seconds. It leaves out the git calls that find the changes (add a
 margin). Stop `verifyctl` with SIGTERM,
 never SIGKILL: it then stops the running step and records `interrupted` (exit 12), once the first
@@ -453,7 +455,9 @@ commands can skip `verifyctl` or edit its config.
 
 ## Environment
 
-A step inherits the caller's environment, minus the variables named in `drop_env` and the `GIT_*`
+A step inherits the caller's environment, minus the variables named in `drop_env` (and the
+repository's `extra_drop_env`; it withholds reliably only for an entry that is bound with `clone`
+while `repo_defaults.require_clone` is on, otherwise use the global list) and the `GIT_*`
 variables that steer git (`GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE` and the like; the list is
 in [`docs/interface.md`](docs/interface.md#step-environment)), plus `VERIFYCTL_RUN_ID`,
 `VERIFYCTL_TIER`, `VERIFYCTL_TREE`, `VERIFYCTL_PACKAGE`, `VERIFYCTL_PACKAGES`, `VERIFYCTL_BASE`

@@ -210,7 +210,8 @@ def test_a_tier_missing_run_whose_steps_ran_is_listed_and_valid(
         (ran["run_id"], "not_declared", "tier_missing")
     ]
     # The filter is unchanged: it still takes only pass and fail.
-    assert run_runs(capsys, "--repo", "github.com/example/shop", "--result", "fail")[0]["runs"] == []
+    failing, _ = run_runs(capsys, "--repo", "github.com/example/shop", "--result", "fail")
+    assert failing["runs"] == []
 
 
 def test_the_fields_of_an_entry(root: Path, capsys: pytest.CaptureFixture[str]) -> None:

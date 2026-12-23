@@ -27,7 +27,7 @@
         "null"
       ],
       "minimum": 1,
-      "description": "The 1-based position of the step in the run; null for the log of a hook (--log hook:pre_run or hook:post_run), when name is pre_run or post_run."
+      "description": "The 1-based position of the step in the run; null for the log of a hook (--log hook:pre_run or hook:post_run), when name is pre_run or post_run. A value outside the old integer domain, returned only for that opt-in selector (additive, schema evolution policy)."
     },
     "name": {
       "$ref": "../defs.json#/$defs/name",

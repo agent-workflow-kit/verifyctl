@@ -28,7 +28,8 @@ from tests.run_util import (
 )
 from verifyctl import config as config_module
 from verifyctl.errors import ErrorCode, VerifyctlError
-from verifyctl.gateway import ChildSpec, SubprocessGateway
+from verifyctl.gateway import ChildSpec, SubprocessGateway, step_alive
+from verifyctl.runner import Step, StepCause, StepProcess, StepResult, StepRunner, StepStatus
 
 STEP = "version: 1\nlite: [{name: build, run: [sh, -c, 'echo ran >> steps.txt; echo step-out']}]\n"
 FAILING = "version: 1\nlite: [{name: build, run: [sh, -c, 'echo bad; exit 3']}]\n"
@@ -329,8 +330,14 @@ def test_a_failing_pre_run_is_hook_failed_and_no_step_runs(
         pre="echo nope; exit 7",
         post=f'echo "$VERIFYCTL_REASON" > {tmp_path}/reason.txt',
     )
-    document, _ = run(capsys, code=12)
+    document, err = run(capsys, code=12)
     assert (document["result"], document["reason"]) == ("fail", "hook_failed")
+    # a warning like the one of a post_run: no log text, no argv
+    assert (
+        f"hook pre_run did not pass: fail (exit 7); see show-run {document['run_id']}"
+        " --log hook:pre_run"
+    ) in err
+    assert "nope" not in err and "pre.sh" not in err
     assert statuses(document) == ["not_run"]
     assert not (repo / "steps.txt").exists()
     assert document["hooks"]["pre_run"]["status"] == "fail"
@@ -638,3 +645,140 @@ def test_a_signal_during_post_run_stops_the_hook_and_changes_nothing_else(
     assert document["hooks"]["post_run"]["status"] == "interrupted"
     assert json.loads(out.read_text()) == document
     assert only_record()["hooks"]["post_run"]["status"] == "interrupted"
+
+
+def wait_for(path: Path) -> None:
+    deadline = time.monotonic() + 30
+    while not path.exists():
+        assert time.monotonic() < deadline, f"{path} never appeared"
+        time.sleep(0.05)
+
+
+def start_run(repo: Path, *extra: str) -> Any:
+    return SubprocessGateway().start(
+        ChildSpec(
+            (sys.executable, "-m", "verifyctl", "--json", "run", "--tier", "lite", *extra),
+            env=os.environ,
+            cwd=str(repo),
+            new_session=True,
+        )
+    )
+
+
+def test_a_signal_during_pre_run_is_an_interruption_and_keeps_the_record(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    up, marks = tmp_path / "up", tmp_path / "marks"
+    repo = hooked(
+        tmp_path, monkeypatch, pre=f"echo up > {up}; sleep 60", post=f"echo x > {marks}",
+        kill_grace="1s",
+    )  # fmt: skip
+    child = start_run(repo)
+    assert child.stdout is not None
+    wait_for(up)
+    child.signal_group(signal.SIGTERM)
+    assert child.wait(timeout=60) == 12
+    document = json.loads(child.stdout.read())
+    assert document["error"]["code"] == "interrupted"
+    assert not marks.exists()  # post_run is skipped on an interruption
+    assert not (repo / "steps.txt").exists()
+    record = only_record()
+    assert (record["result"], record["reason"]) == ("fail", "interrupted")
+    assert record["hooks"]["pre_run"]["status"] == "interrupted"
+
+
+def stuck_hooks(monkeypatch: pytest.MonkeyPatch, called: list[str]) -> None:
+    real = StepRunner.run
+
+    def run_stuck(self: StepRunner, step: Step, context: object, **kw: Any) -> StepResult:
+        called.append(step.name)
+        if not step.name.startswith("hook:"):
+            return real(self, step, context, **kw)  # type: ignore[arg-type]
+        kw["observer"].started(StepProcess(4242, 7, "boot"))
+        return StepResult(
+            StepStatus.ERROR,
+            error="processes of the step could not be stopped",
+            left_behind=True,
+            cause=StepCause.NOT_STOPPED,
+        )
+
+    monkeypatch.setattr(StepRunner, "run", run_stuck)
+
+
+def test_a_pre_run_that_leaves_a_process_is_hook_failed_keeps_its_lock_entry_and_no_post_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    marks = tmp_path / "marks"
+    repo = hooked(tmp_path, monkeypatch, pre="true", post=f"echo x > {marks}")
+    called: list[str] = []
+    stuck_hooks(monkeypatch, called)
+    document, _ = run(capsys, code=12)
+    assert called == ["hook:pre_run"]
+    assert (document["result"], document["reason"]) == ("fail", "hook_failed")
+    assert document["hooks"]["pre_run"]["cause"] == "not_stopped"
+    assert document["hooks"]["post_run"]["status"] == "not_run"
+    assert not marks.exists() and not (repo / "steps.txt").exists()
+    (file,) = (state_root() / "locks").iterdir()
+    assert json.loads(file.read_bytes())["session_id"] == 4242  # for the next run to find
+
+
+def test_a_post_run_that_leaves_a_process_is_a_warning_and_keeps_its_lock_entry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    hooked(tmp_path, monkeypatch, post="true")
+    stuck_hooks(monkeypatch, [])
+    document, err = run(capsys, code=0)
+    assert document["result"] == "pass"
+    assert document["hooks"]["post_run"]["cause"] == "not_stopped"
+    assert "post_run" in err
+    (file,) = (state_root() / "locks").iterdir()
+    assert json.loads(file.read_bytes())["session_id"] == 4242
+
+
+def test_an_output_that_cannot_be_rewritten_after_post_run_is_a_warning_only(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    directory = tmp_path / "out"
+    directory.mkdir()
+    out = directory / "out.json"
+    hooked(tmp_path, monkeypatch, post=f"chmod 500 {directory}")
+    try:
+        document, err = run(capsys, "--output", str(out), code=0)
+        assert document["hooks"]["post_run"]["status"] == "pass"
+        assert "--output could not be updated" in err
+        first = json.loads(out.read_text())
+        assert first["result"] == "pass"  # the first complete file stays
+        assert first["hooks"]["post_run"]["status"] == "not_run"
+    finally:
+        directory.chmod(0o700)
+
+
+def test_a_run_killed_during_a_hook_leaves_it_for_the_next_run_to_refuse(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    up, go = tmp_path / "up", tmp_path / "go"
+    repo = hooked(
+        tmp_path,
+        monkeypatch,
+        pre=f'trap "" TERM; echo up > {up}; while [ ! -e {go} ]; do sleep 0.1; done',
+        kill_grace="1s",
+    )
+    first = start_run(repo)
+    wait_for(up)
+    (lock_file,) = (state_root() / "locks").iterdir()
+    entry = json.loads(lock_file.read_bytes())
+    assert step_alive(entry["session_id"], entry["start_time"])
+    first.kill()  # SIGKILL of verifyctl only: the hook ignores the SIGTERM it is sent
+    first.wait(30)
+    time.sleep(0.3)
+    try:
+        document, _ = verify(capsys, "run", "--tier", "lite", "--wait", "0", code=20)
+        assert document["error"]["reason"] == "stale_step"
+        assert document["error"]["details"]["holder"]["alive"] is True
+        assert step_alive(entry["session_id"], entry["start_time"])  # never signalled
+    finally:
+        go.write_text("")
+        deadline = time.monotonic() + 30
+        while step_alive(entry["session_id"], entry["start_time"]):
+            assert time.monotonic() < deadline
+            time.sleep(0.1)

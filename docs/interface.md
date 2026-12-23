@@ -15,6 +15,16 @@ issue; until the note is gone the installed `verifyctl` does not have the featur
 unchanged parts of this document are what 1.0 does. Every addition is additive under
 [Schema evolution](#schema-evolution); none changes an existing exit code, `reason` or enum.
 
+**Further post-1.0 additions** (issues #69 and #72 to #79) are specified the same way: each has a
+"Planned" note naming its issue, which the implementing pull request removes. They are the
+[repository binding and `repo_defaults`](#binding-an-entry-to-its-repository) (#69),
+[hooks](#hooks) (#72), [labels](#labels) (#73), the [`runs`](#runs) command (#74),
+[`validate --probe`](#validate) (#75), [parallel packages](#parallel-packages) (#76),
+[`globs`](#packages) (#77), [`VERIFYCTL_CONFIG`](#environment) (#78) and the
+[per-repo overrides](#config) (#79). Each is additive: a new optional key, flag, field or command,
+or a new `reason` of `fail`; none changes what an existing configuration, declaration or call
+does.
+
 ## Concepts
 
 `verifyctl` runs the checks a repository declares and reports the result.
@@ -70,7 +80,9 @@ What follows from it:
 2. With a [step wrapper](#step-wrapper) that the user trusts to confine the step (no network, no
    access to credentials, home, config or the state directory; write access only to the tree; the
    changed-file list read-only), a check on a tainted tree is acceptable, and so is `--tree` on a
-   worker's tree.
+   worker's tree. This holds only if **no configured [hook](#hooks) reads or executes anything
+   under the tree**: a hook is not wrapped, so a hook that runs a tree's script or reads its
+   configuration is unconfined repository code and must confine itself.
 3. The confinement must cover the **session that wrote the tree**, not only the steps: if the
    worker can write the user config, the state directory (records, counters) or the wrapper
    itself, it chooses what runs and what is believed. A caller that cannot guarantee that does
@@ -78,10 +90,12 @@ What follows from it:
 4. Keep the declaration out of the tree's reach as well: use a
    [user-config declaration](#user-config-declaration), or [`declaration_policy:
    base_only`](#declaration-policy) with a `--base` the tainted session could not write. The
-   policy is keyed by the repo id derived from the tree's `.git/config`, which a tainted
-   session can rewrite (see [Declaration policy](#declaration-policy), limits). The step wrapper
-   is keyed the same way: check `repo` and `declaration.wrapped` in the result, or give every
-   enabled repository a wrapper.
+   policy and the wrapper are keyed by the repo id, which for an entry **without** a binding is
+   derived from the tree's `.git/config` and which a tainted session can rewrite. Close that
+   with [a binding](#binding-an-entry-to-its-repository) (`clone` on the entry, and
+   `repo_defaults.require_clone`) and with `repo_defaults` for the wrapper and the policy;
+   until then check `repo` and `declaration.wrapped` in the result (see [Declaration
+   policy](#declaration-policy), limits).
 5. Treat everything `verifyctl` prints from such a run as untrusted text; use the
    [failure summary](#failure-summary) to show it to a model.
 
@@ -150,23 +164,32 @@ How the wrapper composes with the rest of [Step execution](#step-execution):
   declaration ran, even if selection yields zero steps (then no step was wrapped); false when
   none is configured or no declaration was found. `steps[].argv` stays the declared argv without
   the wrapper.
-- **Keyed by the repo id.** The wrapper is looked up by the repo id, which is derived from the
-  tree's `.git/config` and which a tainted session can rewrite (for example with `git remote
-  set-url`), as for `declaration_policy`: a run then uses the configuration of another
-  repository, possibly one with no wrapper. A caller must check `repo` and `declaration.wrapped`
-  in the result, or give every enabled repository a wrapper.
+- **Keyed by the repo id.** The wrapper is looked up by the repo id. For an entry without a
+  [binding](#binding-an-entry-to-its-repository) the id is derived from the tree's
+  `.git/config`, which a tainted session can rewrite (for example with `git remote set-url`), as
+  for `declaration_policy`: a run then uses the configuration of another repository, possibly one
+  with no wrapper. Three things close this, and what is left is stated in
+  [Binding an entry to its repository](#binding-an-entry-to-its-repository): a binding, a
+  `repo_defaults.step_wrapper` that every enabled entry gets unless it sets its own, and
+  `repo_defaults.require_clone`. Until a caller has set them up, it checks `repo` and
+  `declaration.wrapped` in the result.
+- **Default wrapper.** `repo_defaults.step_wrapper` is the wrapper of every entry that sets none
+  (an entry's own replaces it; it cannot be removed per entry). Everything above applies to the
+  effective wrapper.
 
 ## Repo identity
 
 Every working tree has one **repo id**, the key of its `repos:` entry. `run`, `validate` and
 `show-declaration` derive it from the working tree; no flag overrides it there.
 
-1. **Local entry.** If a `repos:` key that starts with `local/` has a `clone` path that is the
+1. **Local or bound entry.** If a `repos:` key that has a `clone` path (a `local/` key always has
+   one; on any other key it is a [binding](#binding-an-entry-to-its-repository), #69) names the
    root of a working tree of the same repository (the same canonical git common dir), that key is
-   the repo id. Two such
-   entries for one repository are `invalid_config`. Only a command that derives a repo id from a
+   the repo id. Two `local/` entries, or two bound entries, for one repository are
+   `invalid_config`. Only a command that derives a repo id from a
    working tree resolves `clone` paths, and only those that exist; `last --repo` and `prune` do
-   not.
+   not. A `local/` entry wins over a bound entry of the remote id of the same repository
+   (`validate` warns `remote_entry_shadowed`).
 2. **Remote.** Else, if the remote `origin` has a URL with a host, the id is
    `host/<full project path>`: the host in lower case, a default port dropped, userinfo and a
    trailing `.git` removed. `https`, `http`, `ssh`, `git` and scp-like `user@host:path` forms
@@ -213,6 +236,97 @@ tree (not owned by the effective user, a `.git` symlink, a failed back-pointer) 
 fails on it with `internal`, so a broken clone does not stop commands in other repositories.
 `git_unavailable` is still reported.
 
+### Binding an entry to its repository
+
+> **Planned, not yet implemented (issue #69).** Specified ahead of the code; the implementing
+> pull request removes this note.
+
+The remote id of rule 2 comes from `remote.origin.url` in the tree's own git config, which a
+session that can write the tree can rewrite (`git remote set-url`, `git config`). The run then
+maps to another entry of the user's config, one that may have no `declaration_policy`, no
+`step_wrapper`, or its own user-config declaration, and the protections of the entry the caller
+meant are off. A **binding** and **defaults** close this for a user who sets them. Both are user
+config only; a committed declaration has no key for either.
+
+- **Binding: `clone` on any entry.** `repos.<id>.clone` (absolute or `~/`, as for `local/` ids),
+  until now allowed only on `local/` ids, is allowed on every entry and then **binds** the entry
+  to one repository: the one whose common git dir is that of the working tree at `clone`. The
+  path may be the main checkout or any linked worktree of it; bind the **main checkout**, not a
+  worker's worktree (which comes and goes). Nothing else changes for a `local/` entry.
+- **How a binding is compared.** The common git dir of a `clone` is found **structurally**, not
+  with the health checks of [Working tree](#working-tree): `<clone>/.git` that is a directory is
+  the common dir itself (a `commondir` file in it is ignored, so writing one cannot shed the
+  binding); a `.git` file is followed to its git dir and that dir's `commondir`. Two common dirs
+  are the same when they are the same directory, by **device and inode** (as the lock key is), so
+  a file system that spells a path another way (case folding, normalisation, a bind mount) still
+  matches. The tree being run still has to pass every check of Working tree.
+- **A bound tree has its entry's id, whatever its git config says.** Rule 1 applies to bound
+  entries as to `local/` ones: a tree whose common git dir is that of a `clone` has that entry's
+  key as its repo id, before the remote is read. Rewriting `remote.origin.url` changes nothing.
+  Two bound entries matching one tree are `invalid_config` (exit 2; `decide` maps it to `allow`
+  with `verified` false, so a session that can make a tree match two entries can deny the check,
+  not fake it).
+- **A bound entry is never reached by another tree.** When rule 1 found no entry and the
+  derived remote id is the key of an entry that has a `clone` (so the tree is another clone of
+  that repository, a copy, or a tree whose git dir was replaced), the tree has **no repo id**, as
+  in rule 3. The result is the existing `not_declared` with `reason` `not_enabled` (exit 10) when
+  a committed file exists, and `no_declaration` (exit 10) otherwise; `repo` is null and a line on
+  stderr says that an entry is bound to another checkout. It is never mapped to another entry.
+  `validate` warns `no_repo_id` (its message then says an entry is bound to another checkout)
+  and, when a committed file exists, `not_enabled`. (A second clone of a `local/` entry's
+  repository already gets this, [D12](design.md).)
+- **Fail closed.** When rule 1 found no entry and **any** entry with a `clone` has a `clone` path
+  that exists but whose common dir cannot be determined (a `.git` that is unreadable, malformed
+  or points nowhere), the tree has no repo id as above, whatever its remote says: a binding that
+  cannot be checked must not become a way round it. A `clone` that does not exist at all only
+  warns (`clone_missing`), as today, so a stale entry does not stop other repositories.
+- **`repo_defaults`.** A top-level `repo_defaults` mapping holds `declaration_policy`,
+  `step_wrapper`, `require_clone` and `hooks`, with the same values as the per-repo keys.
+  Inheritance is **per key**: an entry that sets `step_wrapper` still gets the default
+  `declaration_policy`, and one that sets `hooks.pre_run` still gets the default `post_run`. This
+  holds for every entry, enabled or holding a user-config declaration. A default wrapper or hook
+  can be replaced per entry, not removed; a default policy can be overridden per entry, including
+  by `working_tree`. The digest, `declaration.wrapped` and the step argv follow the effective
+  values.
+- **`repo_defaults.require_clone: true`** makes an entry without a `clone` count as absent: it
+  enables nothing, its user-config declaration is not used and its hooks do not run, so the tree
+  has no repo id as above (`not_enabled` or `no_declaration`). With no entry bound at all, every
+  entry counts as absent and `validate` warns (`not_enabled`, naming `require_clone`). Set it once
+  every entry that matters is bound.
+- **Same outcomes only.** No `reason`, error code, `source` or exit code is added. Entries without
+  a `clone`, with `require_clone` off, behave as in 1.0.
+
+**What it guarantees, exactly.** Only a binding together with `require_clone` closes the bypass:
+every entry is then reachable only by a tree whose git dir is its own. Without `require_clone`, a
+session that **replaces the git dir** of its tree (or sheds a binding in a way the structural
+comparison and the fail-closed rule do not catch) and rewrites the URL reaches an **unbound**
+entry B; `repo_defaults` then still give B the policy, the wrapper and the default hooks, but B's
+own `enabled`, user-config declaration and its own hooks apply, and a hook runs unwrapped.
+The guarantee is "no unprotected run of the wrong entry", **not** "verification is enforced": the
+outcomes above are exit 10, which `decide` maps to `allow` with `verified` false. A caller that
+expects a bound tree treats `repo: null`, `not_enabled` or `no_declaration` as a failure, never as
+"nothing to do".
+
+By case (design.md, D46, lists the attack cases, including the `commondir` rewrite):
+
+| Tree | With a binding on the real entry | Notes |
+|---|---|---|
+| The bound checkout or a linked worktree of it | its own entry, whatever `remote.origin.url` says | `.git/config`, `GIT_*` variables and `config.worktree` do not change it: the git dir is compared, the id is not read; a `commondir` written into the bound `.git` is ignored |
+| A copy, another clone or a tree whose `.git` was replaced, with the true URL | `no_repo_id`: `not_enabled` / `no_declaration` | a second clone needs its own entry |
+| The same, URL rewritten to an **unbound** entry B | B applies, with the defaults, **unless `require_clone`**; B's hooks run unwrapped | only binding plus `require_clone` prevents this |
+| The same, with `require_clone` | `not_enabled` / `no_declaration` | |
+| A bound `clone` that exists but cannot be read | no repo id for every tree that matched no entry (fail closed) | `validate` says which entry |
+| A repository with no remote and a `local/` entry | unchanged | the entry's `clone` already binds it |
+
+It does **not** protect against a session that can write the user config, the state directory,
+the wrapper, a hook or the binding's target; a session that can write the common git dir of the
+bound repository (every linked worktree can) and attach another tree to it by a back-pointer,
+which gives that tree this identity; or whoever controls the caller's environment
+(`XDG_CONFIG_HOME`, `HOME`, `VERIFYCTL_CONFIG`) and so the config file that is read. A variable
+that must be withheld from tainted code goes in the **global** `drop_env`, unless the entry is
+bound and `require_clone` is on (then `extra_drop_env` is reliable). A caller that moves or
+recreates the bound directory must set the new path.
+
 ## Declaration
 
 ### Declaration file
@@ -232,6 +346,7 @@ Schema: [`schemas/declaration.json`](../schemas/declaration.json).
 | `version` | yes | the integer `1` |
 | `lite`, `full` | no | repo-wide [steps](#steps) |
 | `packages` | no | map of package name to [package](#packages) |
+| `parallel_packages` | no | boolean, default false: allow independent packages to run at the same time ([Parallel packages](#parallel-packages), #76) |
 
 A declaration must hold at least one of `lite`, `full` and `packages`. A single-package
 repository uses only the top-level `lite` and `full`:
@@ -275,18 +390,75 @@ Package names follow the step name grammar; `auto` and `all` are reserved.
 
 | Key | Required | Meaning |
 |---|---|---|
-| `paths` | yes | non-empty list of directories or files, relative to the tree root |
+| `paths` | yes, unless `globs` is set | non-empty list of directories or files, relative to the tree root |
+| `globs` | no | non-empty list of [glob patterns](#globs) (#77) |
 | `depends_on` | no | list of package names this package depends on |
 | `lite`, `full` | no | the package's [steps](#steps) |
 
-A path is compared by whole path components: `libs/core` matches `libs/core` and everything
-below it, not `libs/core2`. There are no globs. One trailing `/` is dropped. A path is rejected
+A package holds at least one of `paths` and `globs`. A path is compared by whole path
+components: `libs/core` matches `libs/core` and everything
+below it, not `libs/core2`. `paths` has no globs (a `*` there is a literal character, as it has
+been); patterns go in `globs`. One trailing `/` is dropped. A path is rejected
 when it is absolute or has an empty, `.`, `..` or `.git` component (so `.`, `./x` and `x//y` are
 invalid). The check is on the text only: paths are compared with the names git prints and
 nothing is opened. A path that does not exist is allowed (a deleted directory still matches) and
 `validate` warns. Paths of
 different packages may overlap. A `depends_on` name that is not a package is invalid.
 Dependency cycles are allowed and do not loop.
+
+#### Globs
+
+> **Planned, not yet implemented (issue #77).** Specified ahead of the code; the implementing
+> pull request removes this note.
+
+`globs` lists patterns for layouts with many sibling directories of one shape. It is a new key
+next to `paths`; `paths` is unchanged, byte for byte. A declaration that uses `globs` needs a
+`verifyctl` that knows the key (an older one rejects it). A package matches a changed file when
+**any** of its `paths` or `globs` does.
+
+- **Dialect.** A pattern is `/`-separated components, relative to the tree root, matched as text
+  against the paths of the [changed files](#changed-files) as git prints them (the exact bytes;
+  nothing is opened, so no symlink is followed). In a component, `*` matches any run of
+  **bytes**, also none and also a leading `.`, but never `/`; a component that is exactly `**`
+  matches zero or more whole components. Nothing else is special: no `?`, character class, brace
+  or negation, and no escape. The characters `? [ ] { } \ !` are refused so that the dialect can
+  grow, and so is `**` inside a longer component. Matching is **case-sensitive** and compares
+  bytes of the UTF-8 pattern with the bytes of the path, with no Unicode normalisation (a file
+  system that folds case or normalises can list a name spelled differently from the pattern, which
+  then does not match; files that match no package select every package, so the error is towards
+  running more).
+- **Prefix rule, as for `paths`.** A pattern matches a changed path when it matches the path **or
+  some ancestor of it** (a leading run of its components): `libs/*` matches `libs/core/a.py`
+  (through `libs/core`), `**/tests` matches `a/b/tests/x.py`, and `plugins/*/src` matches
+  `plugins/a/src/main.c`.
+- **A changed entry listed as one entry** (a submodule, symlink or nested repository,
+  [Selection](#selection) step 4) with components `e1 .. en` makes a package matched when a
+  pattern of components `p1 .. pk` **could match a path strictly below it**: there is a `j < k`
+  such that `p1 .. pj` match `e1 .. en` exactly (a `**` takes zero or more of them) and
+  `p(j+1) .. pk` hold at least one component that is not `**`. The entry's components must all be
+  consumed and a real component must remain. A test pins this (for example `vendor/*/src` is
+  below `vendor/sub`, `vendor/**` is not below it and matches it).
+- **Validity, checked when the declaration is loaded.** A pattern is a non-empty string without
+  NUL, control character or surrogate; not absolute; with no empty, `.`, `..` or `.git` component
+  (a `*` or `**` component can match a changed path, but never a path with a `.git` component, as
+  none is ever listed); **not made only of `*` and `**` components** (it would match every file, a
+  catch-all package that [D3](design.md) rules out); at most 256 bytes, 16 components, 4 `*` in
+  one component and 4 `**` in one pattern; a package has at most 32 patterns and a declaration at
+  most 256. A trailing `/` is dropped as for `paths`. A violation is `invalid_declaration`, naming
+  the key and the package, never the value. Matching uses no regular expression, so it cannot
+  backtrack badly.
+- **What `validate` and a dry run show.** Plain `validate` checks the shape only. `validate
+  --probe` ([validate](#validate)) lists the tracked files and warns `glob_unmatched` for a pattern
+  that matches none of them: a finding, never a failure, since a package may be created later.
+  `run --dry-run` adds a `selection` field ([Run result](#run-result)): for every declared package
+  whether it is selected and why, how many changed files it matched, and, for a package with
+  `globs`, the count per pattern. A pattern that matched nothing shows `0`. The `glob` strings
+  echoed there are shown with the path-text rule of [Changed files in the
+  result](#changed-files-in-the-result) and marked `x-untrusted`; patterns are sorted by bytes.
+- **Digest.** `globs`, sorted by bytes, are part of the [declaration digest](#declaration-digest)
+  when a package has them, and absent from it otherwise.
+- A root `.verifyctl.yaml` that changed still selects every package, even one whose pattern
+  matches it.
 
 ### User-config declaration
 
@@ -299,7 +471,7 @@ command runs in. Its `dir`s are checked against the tree when it is used
 ### Opt-in
 
 `repos.<id>.enabled: true` allows the repository's committed file to run. The default is false.
-Only user config enables. Whoever chooses the config file (`--config`, `XDG_CONFIG_HOME`, and
+Only user config enables. Whoever chooses the config file (`--config`, `VERIFYCTL_CONFIG` (#78), `XDG_CONFIG_HOME`, and
 [`HOME`](#environment) when `XDG_CONFIG_HOME` is unset or relative) chooses what is enabled; apart from that, no environment variable, flag, default or repository
 file can enable a repository.
 
@@ -315,16 +487,22 @@ so one run has one digest (also in its record while it runs and in a dry run). T
 is JSON with sorted keys, no spaces and ASCII escapes, of an object with:
 
 - `version` of the form (1) and `source` (`user_config` or `committed`);
-- `drop_env`: the config's `drop_env` names, sorted and without duplicates (it changes what a
-  step sees);
-- `step_wrapper`: the repository's [step wrapper](#step-wrapper) argv, in order, **only when it
-  is set**. When it is not, the key is absent, so the canonical form, and with it every digest,
+- `drop_env`: the effective `drop_env` names (the config's, plus the repository's
+  `extra_drop_env`, #79), sorted and without duplicates (it changes what a step sees);
+- `step_wrapper`: the repository's effective [step wrapper](#step-wrapper) argv (its own, else
+  `repo_defaults`), in order, **only when it is set**. When it is not, the key is absent, so the canonical form, and with it every digest,
   of an existing setup is unchanged and `version` stays 1 (no earlier pass is invalidated);
 - `lite` and `full` (null when missing): the steps in order, each with `name`, `run` (argv), `dir`
   and `timeout_s`, the step's timeout or else the config default for the tier in force for
   this repo, as a JSON float in seconds, written as Python's `repr` does (`300.0`, never `300`);
 - `packages`: by name, each with `paths` and `depends_on` (both sorted) and its own `lite` and
-  `full`.
+  `full`, and `globs` (sorted) **only for a package that has them** (#77; a package with only
+  `globs` has `paths` empty);
+- `parallel_packages`: `true`, **only when the declaration sets it** (#76).
+
+The two conditional keys, like `step_wrapper`, are absent for every declaration that does not use
+the feature, so the form, `version` and every existing digest are unchanged. `labels`, hooks,
+`max_parallel`, `log_max_bytes`, `kill_grace` and `declaration_policy` are not part of it.
 
 So a change of a command, tier, package, path, dependency, step name, `dir` or timeout (also of
 the config default), of the order of steps, or of the source, changes the digest. Comments,
@@ -400,13 +578,19 @@ from. In detail:
   **not** carry the policy's protection: a pass found by `last` is a pass of the declaration at
   `HEAD`, which a tainted session can have changed. A caller that needs the protection compares
   the `declaration.digest` of the pass with the digest of its own `--base` run.
-- **The policy is keyed by the repo id.** The id comes from the tree's `.git/config`
+- **The policy is keyed by the repo id.** For an entry without a
+  [binding](#binding-an-entry-to-its-repository) the id comes from the tree's `.git/config`
   (`remote.origin.url`), which a tainted session can rewrite so that the tree maps to another
   repo id: an enabled entry of the user without `declaration_policy`, or a user-config
-  declaration of that entry. The policy is then not applied. A caller checks the `repo`,
-  `declaration.digest` and `declaration.read_from` of the result against what it expects, or
-  gives every repo enabled for the user the policy. The default `--base` is `HEAD`, which the
-  session can move: a caller passes a trusted `--base` and pins the digest.
+  declaration of that entry. The policy is then not applied. A binding fixes the id of a tree by
+  its git dir, and `repo_defaults.declaration_policy` gives the policy to every entry that sets
+  none, so an entry reached by a rewritten id has it too; without them a caller checks the
+  `repo`, `declaration.digest` and `declaration.read_from` of the result against what it
+  expects. The default `--base` is `HEAD`, which the session can move: a caller passes a trusted
+  `--base` and pins the digest.
+- **Default policy.** `repo_defaults.declaration_policy` is the policy of every entry that sets
+  none; an entry may set `working_tree` explicitly to override a default of `base_only`, which is
+  the user's own choice.
 - **What it does not cover.** Only the declaration. A script a step calls, a `Makefile`, test
   files and everything else in the working tree still come from the working tree and can be
   changed by whoever wrote it. It is no sandbox; use a [step wrapper](#step-wrapper) and a base
@@ -422,6 +606,7 @@ from. In detail:
 | [`last`](#last) | find the last clean pass of a tier | no |
 | [`decide`](#decide) | run a tier and answer allow or block, with a bounded retry count | yes |
 | [`show-run`](#show-run) | print a stored record or a bounded log tail by run id (#64) | no |
+| [`runs`](#runs) | list stored runs, newest first, bounded (#74) | no |
 | [`prune`](#prune) | delete old records and logs | no |
 | [`schema`](#schema) | print a JSON Schema of the installed version | no |
 
@@ -430,7 +615,7 @@ from. In detail:
 ```text
 verifyctl run --tier lite|full [--base REF] [--scope auto|all|PACKAGE]...
               [--wait DURATION] [--output FILE] [--dry-run]
-              [--summary BYTES] [--deadline DURATION]
+              [--summary BYTES] [--deadline DURATION] [--label KEY=VALUE]...
 ```
 
 | Flag | Meaning |
@@ -443,6 +628,7 @@ verifyctl run --tier lite|full [--base REF] [--scope auto|all|PACKAGE]...
 | `--dry-run` | report what would run; runs no step, takes no lock, writes nothing |
 | `--summary BYTES` | add a bounded [failure summary](#failure-summary) to the result (#56); absent by default |
 | `--deadline DURATION` | stop the whole command after this much wall time, as [SIGTERM does](#deadline) (#60) |
+| `--label KEY=VALUE` | attach a [label](#labels) to the run; repeatable (#73) |
 
 `run` works on a dirty tree. In order it:
 
@@ -453,9 +639,12 @@ verifyctl run --tier lite|full [--base REF] [--scope auto|all|PACKAGE]...
    `--scope` package names are not checked;
 3. takes the [lock](#locking);
 4. loads the declaration, detects [changed files](#changed-files) and [selects](#selection);
-5. runs every selected step (also after a failure) and writes the [record](#records-and-logs).
+5. writes the [record](#records-and-logs), runs the [pre-run hook](#hooks) if one is configured,
+   runs every selected step (also after a failure; independent packages at the same time when
+   the declaration [asks for it](#parallel-packages)), writes the final record, and runs the
+   [post-run hook](#hooks) if one is configured.
 
-`--output FILE`, `--summary` or `--deadline` with `--dry-run` is a usage error, as is mixing `auto` or `all` with any other
+`--output FILE`, `--summary`, `--deadline` or `--label` with `--dry-run` is a usage error, as is mixing `auto` or `all` with any other
 `--scope` value, or naming a package that is not declared.
 
 **`--output`.** Once the command line has been accepted, `run` first removes an existing regular
@@ -546,6 +735,202 @@ SIGINT or SIGHUP afterwards acts as a second signal.
   deadline is a request to stop, not an upper bound on the process time.
 - `--deadline` with `--dry-run` is a usage error. There is no config key.
 
+#### Labels
+
+> **Planned, not yet implemented (issue #73).** Specified ahead of the code; the implementing
+> pull request removes this note.
+
+`--label KEY=VALUE` (on `run` and [`decide`](#decide); repeatable; a usage error with `--dry-run`)
+attaches a short caller-chosen label to the run, so that a result, a record and a
+[listing](#runs) can be matched to the caller's own context (the name of a task, a hook).
+
+- **Form.** `KEY` is `^[a-z][a-z0-9_.-]{0,31}$`; `VALUE` is 1 to 128 printable ASCII characters
+  (`0x20` to `0x7E`, no leading or trailing space). At most 8 labels; a repeated key, a missing
+  `=`, an empty value or any other character is a usage error (nothing runs). The first `=` splits.
+- **Masked.** A value is masked like step output ([Masking](#masking), with the `mask_env` of the
+  config) before it is used anywhere, so a token passed by mistake is `[masked]` in the result,
+  the record and every listing. The masked form is the stored form; masking is not an error. A
+  masked value can be longer than the 128 characters given (`[masked]` replaces a shorter token),
+  so the schemas bound a stored value at 1024 characters; `runs --label` matches the stored form.
+- **Output.** `labels` is an object of key to value, `{}` when none was given, in the printed run
+  result (not in a dry run, which takes no label), [`decide`'s document](#decide) (in every
+  document, also when no run started: it echoes what was given, masked) and `show-run`. Values
+  are `x-untrusted`: a caller may have built them from text it did not write. In `record.json`
+  `labels` is written **only when there is at least one**, so a run that uses no label stays
+  readable by an earlier 1.x version; a record without it reads as `{}`.
+- **No effect.** A label does not change the result, the [declaration digest](#declaration-digest),
+  the counter key of `decide`, the lock, the steps' or hooks' environment, or any exit code. It is
+  not written to `log.jsonl` (which holds ids, outcomes and counts).
+- **Filtering.** Only [`runs`](#runs) filters by label (all given pairs must match, exactly).
+  [`last`](#last) and [`prune`](#prune) do not.
+
+#### Hooks
+
+> **Planned, not yet implemented (issue #72).** Specified ahead of the code; the implementing
+> pull request removes this note.
+
+A **hook** is a command of the user that runs before the first step (`pre_run`) or after the last
+(`post_run`) of a [`run`](#run) or [`decide`](#decide), for example to tell a person or to write
+the run to a journal. `verifyctl` knows nothing of any caller's own hooks ([Calling from a
+hook](#calling-from-a-hook) is about being called). A hook is not a place to run the repository's
+own code: see "What it does not protect" below.
+
+**Configuration.** User config only; a committed declaration has no key for it and cannot set one.
+`repos.<id>.hooks` is a mapping with `pre_run` and `post_run`, each an argv of 1 to 64 strings without NUL
+or surrogate whose first entry is an **absolute path** (no `PATH` lookup, as for the
+[step wrapper](#step-wrapper)). `repo_defaults.hooks` ([Binding](#binding-an-entry-to-its-repository))
+gives the same to every entry; per key (`pre_run`, `post_run`), an entry's own replaces the
+default, and a default hook cannot be switched off for one entry. There is no string
+form, no shell, no template substitution and no argument taken from the repository. `hook_timeout`
+(a [duration](#durations), default `60s`) limits each hook. A hook is run **only when a run
+starts a step**: a `not_declared` outcome, a dry run and a run that selects no step run none.
+
+**Order.** In a run: lock, change detection and selection, the record is written (`incomplete`),
+then `pre_run`, then the steps. Then `changed_during_run` is computed and the result decided, and
+**everything that persists is finished before `post_run` starts**: the final record is written
+(with `hooks.post_run.status` `not_run` if a `post_run` is configured, so that a kill during the
+hook leaves a truthful record), `--output` is written, `decide` updates its counter, the
+`log.jsonl` line is appended and the end-of-run prune runs. Then `post_run` runs, still under the
+tree lock; then the record, and `--output` again (both atomically), are rewritten once to add the
+hook's outcome, and the result is printed. The only difference between the first and the second
+`--output` file, and between them and the record a killed run leaves, is `hooks.post_run`. Both
+hooks run under the lock, so a second run of the tree waits for them. A hook that itself runs `run`
+or `decide` on the same tree waits for the lock it is holding until `busy`.
+
+**What a hook gets.** Standard input from `/dev/null`, standard output and error joined into one
+pipe, its own session and process group, and the working directory `/`, **not the tree**: the
+tree may be [tainted](#tainted-trees-and-the-step-wrapper), and a hook that reads configuration
+from its working directory would let the tree configure it. A hook that needs the tree
+changes into `$VERIFYCTL_TREE` itself, which makes it a user of tree content (below). The
+environment is that of a [step](#step-environment) (the caller's, minus the global `drop_env`,
+the repository's `extra_drop_env` and git's repository variables, `PATH` reduced to absolute
+entries), **minus every inherited `VERIFYCTL_*` variable** (including `VERIFYCTL_CONFIG` and the
+variables of an enclosing run), plus only these, all made by `verifyctl` and never repository
+text:
+
+| Variable | Value |
+|---|---|
+| `VERIFYCTL_HOOK` | `pre_run` or `post_run` |
+| `VERIFYCTL_RUN_ID`, `VERIFYCTL_TIER`, `VERIFYCTL_TREE`, `VERIFYCTL_BASE` | as for steps |
+| `VERIFYCTL_REPO` | the repo id (its characters are those of an id), empty when none |
+| `VERIFYCTL_RESULT`, `VERIFYCTL_REASON` | `post_run` only: the decided `result` and `reason` (empty for a pass) |
+
+No secret is added; the caller's own environment is inherited as for steps, so `drop_env` and
+`extra_drop_env` are the way to withhold a variable. A hook that wants more reads the run with
+[`show-run RUN_ID --json`](#show-run).
+
+**Isolation, time and cleanup are those of a step** ([Step execution](#step-execution)): output
+is cleaned, masked and bounded to `log_max_bytes` and written to a log of its own in the run
+directory; the group is stopped at `hook_timeout` (SIGTERM, then SIGKILL after `kill_grace`); what
+is left in the session is stopped when the hook ends; the lock file records the hook's session like
+a step's, so a harness kill leaves a `stale_step` for the next run and nothing is signalled by
+name. **A hook is not run through the step wrapper**: the wrapper confines repository code, and a
+hook is the user's own command, with the caller's full permissions.
+
+**What a failed hook means.** Its status is one of a step's ([Why a step did not pass](#why-a-step-did-not-pass)).
+
+- **`pre_run` does not pass** (a non-zero exit, a timeout, a start error, or `not_stopped`, which
+  is what "processes left behind" means): no step runs and every step is `not_run`; the run is
+  `fail` with the new `reason` **`hook_failed`**, exit 12, and the record is complete as for any
+  run that started no step. `hook_failed` is a new `reason` of `fail`, which the
+  [policy](#schema-evolution) lists as additive: a caller already treats every `fail` that is not
+  `step_failed` as not a pass. [`decide`](#decide) maps it to `allow` with `verified` false, not
+  counted, as no step started: a broken hook of the user's must not trap a worker. That makes
+  "make `pre_run` fail" one more way to get an `allow` for a session that can break the hook (it
+  can if it can write the hook's inputs; see below), listed with the others under `decide`.
+- **`post_run` does not pass:** the result, `reason` and exit code are **unchanged**; the failure
+  is in the record's `hooks.post_run` and a warning on stderr. A post-run hook never changes what
+  was recorded about the steps.
+- **A signal or the deadline:** a running hook is stopped as a step is; a `post_run` that has not
+  started is not started (its status stays `not_run`). A signal during `post_run` stops the hook
+  and changes nothing else: the result was final when the final record was written.
+- **Counted against `--deadline`:** yes; the time is wall time from the command line.
+
+**In the result.** `hooks` is `{"pre_run": H, "post_run": H}` in the printed result, where each
+`H` is null (not configured) or `{"status", "exit_code", "signal", "duration_s", "log",
+"truncated", "cause"}` as for a step, without `package`, `name` or `argv` (the argv is the user's
+own and is not echoed). In `record.json` `hooks` is written **only when a hook is configured**,
+so a run without hooks stays readable by an earlier 1.x version; a record without it reads as
+both null. It is not in the [digest](#declaration-digest). A dry run runs no hook and adds
+`hooks_s` to [`time_bound`](#time-bound): the sum of the `hook_timeout` of each configured hook
+plus `kill_grace` plus 7 seconds for each, included in `total_s`.
+`show-run RUN_ID --log hook:pre_run` (or `hook:post_run`) reads a hook's log; the file is opened
+as `hook-pre_run.log` or `hook-post_run.log`, by constructed name, as for a step's; a run with no
+such hook or no log for it is `not_found` (exit 10), as a step with no log.
+
+**What it does not protect.** A hook runs with the caller's permissions and is only as safe as
+the command the user wrote and the environment it inherits. **A hook that reads or executes
+anything under `VERIFYCTL_TREE` is unconfined repository code**: it is not wrapped, so on a
+tainted tree it must confine itself. A session that can edit the user config can add a hook, and
+a tree reached by a rewritten repo id runs the hooks of the entry it reached
+([Binding](#binding-an-entry-to-its-repository)): only a binding together with `require_clone`
+prevents that.
+
+#### Parallel packages
+
+> **Planned, not yet implemented (issue #76).** Specified ahead of the code; the implementing
+> pull request removes this note. It is the last of the additions and may be cut or deferred if
+> the implementation shows that supervising several steps from one thread is not safe.
+
+By default steps run one after another, and that is unchanged. A declaration may allow
+**packages** that do not depend on each other to run at the same time, to shorten a tier.
+
+- **Opt-in, twice.** The declaration sets `parallel_packages: true` (top level; the repository's
+  statement that its packages are independent), **and** the user's `max_parallel` (config key, 1 to
+  16, **default 1**, also per repo as `repos.<id>.max_parallel`) is above 1. So nothing runs in
+  parallel until the user raises the limit, and `max_parallel: 1` is also how a repository or the
+  whole config switches the feature off. A run whose declaration does not opt in is exactly the
+  sequential run of 1.x: the same order, fields and output.
+- **What runs at once.** Only whole packages. A package's own steps run in their declared order,
+  one at a time. Repo-wide steps run first, one at a time, before any package, as today. A
+  package starts only when every selected package it depends on, directly or not, has **ended**
+  (passed or not: a failed dependency does not stop its dependents, as a failed step does not stop
+  the later ones today). The packages of one dependency cycle run together, in their serial order,
+  as one unit. A dependency on a package that is not selected is no constraint. At most
+  `max_parallel` packages run at a time; when more are ready, the one that comes first in the
+  [serial order](#selection) starts first.
+- **Deterministic result.** `steps` is always in the **serial order** of [Selection](#selection),
+  whatever finished first; so are `packages`, `missing` and every list derived from them, the
+  failure summary and a `decide` document. A record written while packages are still running
+  shows a step that has not ended as `not_run`. The result has `concurrency`, the limit that was in
+  force (an integer; 1 when `max_parallel` is 1), and **only for a run whose declaration opted in**,
+  so the result of every other run is unchanged. In `record.json` it is written under the same
+  condition, so a run that did not opt in stays readable by an earlier 1.x version.
+- **Failure and stop.** A failing step does not stop the others. A signal or the
+  [deadline](#deadline) stops **every** running step at once, each in its own process group as
+  [Step execution](#step-execution) says (the stop takes `kill_grace` plus up to 7 seconds in
+  all, not per step), and the rest are `not_run`. A step that could not be stopped (`not_stopped`) stops
+  new steps from starting; steps already running end by themselves or by their timeout.
+- **Isolation.** Every step keeps its own session and process group, its own pipe, its own bounded
+  buffer and its own log; logs are never interleaved. The [step wrapper](#step-wrapper), `dir`,
+  timeout and environment are per step as before. `VERIFYCTL_PACKAGES` is the whole selection.
+  Memory for output is at most `max_parallel` times (`log_max_bytes` plus 64 KiB), up to
+  16 x (`log_max_bytes` + 64 KiB): with a raised `log_max_bytes` the product, not the single
+  limit, is what a run can hold.
+- **Lock.** The tree lock stays one per tree and is held for the whole run. A run that opted in
+  records every running step in the lock file in a **torn-tolerant form**: the file holds one
+  self-contained JSON entry per line, each line ending with a newline; a reader accepts every
+  whole line that parses strictly and **ignores a torn final line**. A step is added by one
+  append (a single write at the end), and its removal is a further line that names the ended
+  session, never an in-place edit; when no step is running the file is truncated to empty in one
+  call, and a file that has grown past 16 KiB is rewritten by writing the live entries first and
+  truncating afterwards (a kill in between leaves extra whole lines of ended steps, which are
+  harmless because an entry only counts when it is verifiably alive, and never loses a live one).
+  The lock file cannot be replaced by a rename (the `flock` is on its inode), which is why the
+  form is append-only. After a harness kill the next run is `stale_step` while any entry is
+  verifiably alive. A run that does not opt in keeps the exact single-entry form of 1.x, hooks
+  included. `error.details.holder` keeps `session_id` (the lowest of those alive) and gets the
+  optional `session_ids` (all of them, sorted), present only when more than one is alive.
+- **Versions.** An earlier 1.x discards a lock file that is not exactly one entry, and it rejects
+  a `parallel_packages` declaration; the exposure is one `verifyctl` of another version running a
+  different declaration in the same tree during a parallel run. It is not supported, as is any
+  mix of versions on one state directory once a feature of this document is used.
+- **Time.** A step's `timeout` is wall time and steps compete for the machine, so a step can time
+  out when run beside others that it did not time out against alone. `time_bound` stays the
+  serial worst case, which a parallel run never exceeds.
+- **Hooks** run before the first and after the last step, serially, as always.
+- **Digest.** `parallel_packages` is in the digest when true; `max_parallel` is not.
+
 ### validate
 
 `verifyctl validate` checks the user config and, when the current directory or `--tree` is in a
@@ -573,6 +958,54 @@ repository config defines a `filter.<name>`; see [Changed files](#changed-files)
 - `mask_value_short`: a variable named in `mask_env` is set and its value is not empty and has
   fewer than 8 characters. The message names the variable only.
 - `filters_blanked` is also given when the root `.gitattributes` cannot be read or is over 1 MiB.
+
+#### validate --probe
+
+> **Planned, not yet implemented (issue #75).** Specified ahead of the code; the implementing
+> pull request removes this note.
+
+```text
+verifyctl validate --probe
+```
+
+`--probe` adds a check that what the declaration and the config refer to can work, **without
+running anything**: it is a lookup of file names and file modes (`stat` and an access check), never
+a command, a shell, a step wrapper or a hook, and it never opens or reads a file. Without
+`--probe` the output of `validate` is byte for byte what it was. It reuses the exit codes of
+`validate` (a finding is a warning, so the exit is 0 unless the config or declaration is invalid),
+and adds no error.
+
+What is probed, when run in a working tree:
+
+- **The first entry of each step's `run`, for the declaration in force only** (never the unused
+  committed file of a repository that is not enabled: no `stat` is made on a path that file
+  chose). With a slash it is resolved from the step's `dir` under the rule of `path_missing`: a
+  link that leads out of the working tree is not followed, and a name that resolves outside is
+  reported as `executable_outside_tree` **without a `stat` of the outside target** (legal, but it
+  is not something the tree provides). An absolute name is `stat`-ed as it is and is never
+  `executable_outside_tree`. With no slash it is looked up on `PATH` by the rules of [Step
+  execution](#step-execution) (absolute entries only, `drop_env` applied, no shell). Other
+  findings: `executable_not_found` (no such file, or a directory) and `executable_not_executable`
+  (a file without an execute permission for the user). A step of a repository that has a [step
+  wrapper](#step-wrapper) is **not** probed, since the wrapper looks the command up, not
+  `verifyctl`; the wrapper's own first entry is.
+- **The first entry of the step wrapper and of each hook** (`wrapper_not_found`,
+  `wrapper_not_executable`, `hook_not_found`, `hook_not_executable`), by the same lookup. These
+  come from the user's config, not the tree.
+- **Globs.** With [`globs`](#globs) in the declaration in force, the tracked files (`git ls-files`,
+  with the hardened invocation, the only git call `--probe` adds) are matched against every
+  pattern: `glob_unmatched` for a pattern that matches none. A repository with no commit or index
+  has none to match, and the probe says nothing about it.
+
+Package paths that do not exist are already `path_missing`. A probe finding is a warning with the
+same shape as the others; the message starts with where it came from, repeats the name only after
+the cleaning of [Step logs](#step-logs) (step 2) and is cut to 200 characters. At most 100
+findings are given. With `--json` the result also has `probe`: `{"checked": N, "omitted": M}`,
+the lookups made and the findings left out; it is absent without `--probe`. Names from the tree
+are untrusted text and are marked as such in the schema.
+
+A probe is a snapshot: a file can appear, vanish or change mode before a step runs. It does not
+find a command that exists and fails.
 
 ### show-declaration
 
@@ -633,7 +1066,7 @@ repo's earlier runs of the same second, so the later of two such runs is the new
 verifyctl decide --tier lite|full [--base REF] [--scope auto|all|PACKAGE]...
                  [--wait DURATION] [--output FILE] [--deadline DURATION]
                  [--max-attempts N] [--partial allow|block] [--summary BYTES]
-                 [--no-count | --reset]
+                 [--no-count | --reset] [--label KEY=VALUE]...
 ```
 
 `decide` is for a caller that runs `verifyctl` from a **hook** and wants one machine-readable
@@ -679,6 +1112,7 @@ document for a caller that cares.
 | `exhausted` | true when this was a counted non-pass but a limit of the counter had already been reached. `reason` names which: "attempt N is past the limit of CAP" for the per-digest cap, "failed M times in all, past the limit of 3 x CAP" for the ceiling on all counted failures |
 | `counted` | true when this run was written to the counter; false for an exhausted run (nothing is rewritten, not the time either), for `--no-count` and for everything the table does not count |
 | `summary` | the [failure summary](#failure-summary) for any `fail` that has one (a `block`, an exhausted `allow`, a `counter_unavailable`); else null |
+| `labels` | the run's [labels](#labels) (#73), `{}` when none; `x-untrusted` values; never part of the counter key |
 
 **Mapping.** A run is **counted** only when at least one step was started (a step with a status
 other than `not_run`); that single rule decides every row. One row per outcome of the run, with
@@ -691,6 +1125,7 @@ the exit code `run` would give it:
 | `fail`, `interrupted` or `deadline` (12), a step was started | the reason | block | false | yes | number |
 | `fail`, `interrupted` or `deadline` (12), record written, no step started | the reason | allow | false | no | null |
 | `interrupted` error envelope (12), signal or deadline, no record | `interrupted` or `deadline` | allow | false | no | null |
+| `fail`, `hook_failed` (12), no step started (#72) | `hook_failed` | allow | false | no | null |
 | any other `fail` reason (12) | the reason | block if a step was started, else allow | false | as the rule says | number or null |
 | `not_declared`: `no_declaration`, `not_enabled`, `no_steps` (10) | the reason | allow | false | no | null |
 | `not_declared`, `no_changes` (22) | `no_changes` | allow | false | no; `reason` says the call lacked `--base` or `--scope all` | null |
@@ -711,8 +1146,9 @@ in the tree), and the `code` names it.
 **`allow` is advisory.** `decide` is built for a cooperative worker and accidents, as the rest of
 `verifyctl` ([Concepts](#concepts)). A worker that sets out to avoid a block can: hold the
 counter lock or the tree lock (`busy`), break the declaration so that it is invalid, plant a
-FIFO as a `.gitignore` (an `internal` error), edit the counter file or the user config if it can
-write them, or simply not call `verifyctl`. All of those end as `allow` with `verified: false` or
+FIFO as a `.gitignore` (an `internal` error), make a configured `pre_run` [hook](#hooks) fail
+(by breaking what it reads, if it can write that), edit the counter file or the user config if it
+can write them, or simply not call `verifyctl`. All of those end as `allow` with `verified: false` or
 as no call. **Nothing downstream may treat `allow` as verified**: only `verified: true` is a pass,
 and a caller that needs more than accident protection confines the session
 ([Tainted trees](#tainted-trees-and-the-step-wrapper)).
@@ -805,7 +1241,8 @@ The record directory stays private; this command is the supported way to read it
   position in `steps` (a position outside the record's steps is a usage error); **otherwise** a
   step name, which must match exactly one step (no match, or more than one, is a usage error
   that lists the positions). A step whose name is all digits is therefore reached only by its
-  position. The log is opened as `<nnn>-<name>.log` in the run directory, where `<nnn>` is the
+  position. `STEP` may also be `hook:pre_run` or `hook:post_run` (#72), the log of a [hook](#hooks);
+  `:` is not in the step name grammar, so it never names a step. The log is opened as `<nnn>-<name>.log` in the run directory, where `<nnn>` is the
   position as three digits and `<name>` the step name validated against the name grammar: never
   through the `log` path of the record, without following a symlink, and it must be a regular
   file of this user with one link. A step with no log file (`log` null, the step never ran, the
@@ -820,6 +1257,53 @@ The record directory stays private; this command is the supported way to read it
 - **Unknown id:** exit 10 with the error envelope `code` `not_found`, as `last` does for no
   pass; so is a pruned run.
 - Exit codes: 0, 1, 2, 10. The tail and `name` are `x-untrusted`.
+
+### runs
+
+> **Planned, not yet implemented (issue #74).** Specified ahead of the code; the implementing
+> pull request removes this note.
+
+```text
+verifyctl runs [--repo ID] [--tier lite|full] [--result pass|fail] [--label KEY=VALUE]...
+               [--limit N]
+```
+
+Lists stored runs, newest first, so that a caller or a person can pick a run id for
+[`show-run`](#show-run). It is the non-interactive browse view; `verifyctl` has no TUI.
+
+- **Which runs.** Without `--repo`, the runs of the current working tree (or `--tree`): those of
+  the repo id the tree has ([Repo identity](#repo-identity), with the same
+  [binding](#binding-an-entry-to-its-repository) rules) whose record's `tree` is this tree's
+  root, **by path text**: a worktree recreated at the same path inherits the history of the one
+  that was there. With `--repo ID`, every run of that repo id from any tree, which needs no working tree and
+  no config entry, as `last --repo`. A tree with no repo id has none (an empty list, not an
+  error). `--tier` and `--result` (`pass` or `fail`; a `not_declared` outcome writes no record) filter
+  by the record; each `--label` must match a label exactly (all must).
+- **Order and bounds.** By `started`, newest first, ties by the larger run id (the order `prune`
+  uses). `--limit N` is 1 to 200, default 20. At most 2000 records are opened per call, newest
+  directory first (run ids sort by time, so no record is opened to order them). `truncated` is
+  true when records were left unexamined or unlisted: the `--limit` was reached with more
+  directories or matching records still to look at, or the 2000 cap was reached before the end.
+  With a filter, a listing can be `truncated` although fewer than `--limit` runs matched.
+- **Read-only, like `show-run`.** It creates and writes nothing (an absent state directory is an
+  empty list), opens each `record.json` without following a link and with the checks of
+  [`show-run`](#show-run), and reads no step log. A record that is damaged, of a newer
+  `schema_version`, not of its directory or not usable is **skipped and counted** in `skipped`,
+  with one warning on stderr; a `runs/<repo key>` that is not usable is skipped with a warning
+  too. A listing never fails because of one bad record.
+- **Output.** With `--json`, `schemas/cli/runs.json` (the schema lands with #74):
+  `schema_version`, `repo` (the id that was listed, or null), `runs` (each with `run_id`,
+  `started`, `finished`, `tier`, `result`, `reason`, `commit`, `tree`, `dirty`, `changed_count`,
+  `duration_s`, `declaration_digest`, `labels`), `truncated` and `skipped`. `tree` and the label
+  values are `x-untrusted` and shown with the rule of [Changed files in the
+  result](#changed-files-in-the-result) for path text; `repo` and everything else come from a
+  validated record. Without `--json` one line per run: `<run_id> <started> <tier> <result>
+  [<reason>] <commit, 12 characters or -> <labels as k=v>`, in the same cleaned form. Nothing here
+  is an instruction.
+- **Exit codes.** 0, also for an empty list; 1 for an unusable state tree; 2 for a usage error,
+  a working tree error or an invalid `--config`; 20 (`untrusted_tree`) for a tree not owned by the
+  user, as for every command that takes a tree. It reads the config only for the repo id of a
+  tree.
 
 ### prune
 
@@ -891,7 +1375,7 @@ Exit codes: 0, or 2 for a usage error (1 if the installation lacks its schemas).
 | Flag | Meaning |
 |---|---|
 | `--json` | machine output on stdout per `schemas/cli/` |
-| `--config PATH` | config file instead of the default; drop-ins are read from its directory's `config.d/`. A path that does not exist is a usage error |
+| `--config PATH` | config file instead of the default (and instead of [`VERIFYCTL_CONFIG`](#environment)); drop-ins are read from its directory's `config.d/`. A path that does not exist is a usage error |
 | `--tree PATH` | operate on the working tree containing `PATH` instead of the current directory |
 | `--verbose`, `--quiet` | more or less human output on stderr |
 | `--version` | print the version |
@@ -904,7 +1388,7 @@ before it. `--version` with a command is a usage error. `--help` prints help and
 without running or checking the rest of the command line.
 
 A usage error: a flag name cut short; an empty value; a flag that takes one value
-given twice (`--scope` is the only one to repeat); `--verbose` with `--quiet`; a `--config`
+given twice (`--scope` and `--label` are the only ones to repeat); `--verbose` with `--quiet`; a `--config`
 that is a directory; a `--wait` or `--older-than` that is not a [duration](#durations) in its
 range. An argument that is not understood is never ignored.
 
@@ -1064,7 +1548,8 @@ terminated by a NUL byte, sorted by bytes. Steps get its location in
 With `--scope auto`:
 
 1. If there is no changed file, nothing is selected (`no_changes`).
-2. A package is **matched** when a changed file is at or below one of its `paths`.
+2. A package is **matched** when a changed file is at or below one of its `paths`, or matches one
+   of its [`globs`](#globs).
 3. If any changed file matches no package, every package is selected. So it is when the root
    `.verifyctl.yaml` (in any ASCII letter case) changed, even if a package lists it, and whatever
    the declaration's source.
@@ -1087,7 +1572,8 @@ packages checks both. `scope.uncovered` and `missing` are both listed in run ord
 
 Order: repo-wide steps first, then packages with every package after those it depends on.
 Unrelated packages go by name. The packages of one dependency cycle run together, by name, and
-the cycle takes its place by its first name. Steps keep their declared order.
+the cycle takes its place by its first name. Steps keep their declared order. This is the
+**serial order**; a run that [runs packages in parallel](#parallel-packages) reports in it too.
 
 A repository that has its own affected-package tool can declare a repo-wide step that calls it
 with [`VERIFYCTL_BASE`](#step-environment) and no packages.
@@ -1103,6 +1589,7 @@ verified** although nothing failed. `reason` is null only for `pass`.
 | `fail` | `step_failed` | any step failed, timed out or could not start | 12 |
 | `fail` | `interrupted` | SIGINT, SIGTERM or SIGHUP after the first step started | 12 |
 | `fail` | `deadline` | `--deadline` expired after the first step started (#60) | 12 |
+| `fail` | `hook_failed` | the `pre_run` [hook](#hooks) did not pass; no step ran (#72) | 12 |
 | `fail` | `incomplete` | only in a stored record: the process died without finishing | - |
 | `not_declared` | `no_declaration` | neither a user-config declaration nor a committed file | 10 |
 | `not_declared` | `not_enabled` | a committed file exists and the repo is not enabled or has no repo id | 10 |
@@ -1111,7 +1598,7 @@ verified** although nothing failed. `reason` is null only for `pass`.
 | `not_declared` | `no_steps` | the tier is declared by everything selected, as empty lists only | 10 |
 
 The rows are checked in this priority: `interrupted` and `deadline` (whichever came first),
-`step_failed`, then the `not_declared`
+`hook_failed` (no step ran then, so it cannot meet `step_failed`), `step_failed`, then the `not_declared`
 rows in table order. So a failed step gives `fail` even when another package lacks the tier.
 With `tier_missing` the steps that are declared still run, and `missing` lists the packages that
 lack the tier. The repo-wide list is optional when packages are declared: its absence alone is
@@ -1180,6 +1667,7 @@ command and are not aligned (design D36): read the exit code first, then the fie
 | `prune` | nothing to remove | 0 | result | counts |
 | `decide` | any outcome of a started run | 0 | decision document | `decision`, `verified`, `code`; exit 0 is **not** a pass |
 | `show-run` | unknown, pruned or newer-version run | 10 | error envelope | `error.code` `not_found` |
+| `runs` | no stored run matches | 0 | result | `runs` empty |
 
 A result has no `error` key and an envelope has nothing else but `schema_version` and `error`;
 that is how a caller tells them apart. For `run`, every exit other than 0 is not a pass; `decide`
@@ -1193,7 +1681,7 @@ exits 0 for every outcome and its pass is `verified: true`.
 | 1 | internal or unexpected error, including git missing or older than 2.34 |
 | 2 | usage error, invalid config or declaration, bad base, not a working tree |
 | 10 | `run`: `not_declared` (`no_declaration`, `not_enabled`, `no_steps`); `show-declaration`: none; `last` and `show-run`: none found |
-| 12 | `run`: `fail`, including timeout, interruption and deadline |
+| 12 | `run`: `fail`, including timeout, interruption, deadline and a failed pre-run hook |
 | 20 | refused: `reason` `busy`, `stale_step` or `untrusted_tree` |
 | 22 | `run`: `not_declared`, `no_changes` |
 | 23 | `run`: `not_declared`, `tier_missing` |
@@ -1228,7 +1716,10 @@ there. With `busy`, `run_id` and `session_id` are null while the holder has no s
 still starting, or between two steps) or the step in the lock file is not verifiably there; a caller then waits and tries again. With `stale_step` both
 are set, and the caller stops that process group (`kill -TERM -- -<session_id>`) or waits for it.
 The values are made by `verifyctl`, never text from the repository. The run id is that of the
-holder's record in `runs/` if it got that far.
+holder's record in `runs/` if it got that far. When the holder ran [packages in
+parallel](#parallel-packages) and more than one of its steps is verifiably alive, `session_id` is
+the lowest and the optional `session_ids` (sorted integers, all of them) is added (#76); it is
+absent otherwise.
 
 A command that cannot write its output (a closed pipe or stdout, a full disk), or is interrupted
 while writing it, exits 1. A character that stdout or stderr cannot encode is printed as `?`;
@@ -1318,6 +1809,7 @@ its path is written to or followed. A log that cannot be written leaves no file.
 runs/<repo key>/<run id>/record.json    the run result
 runs/<repo key>/<run id>/changed-files
 runs/<repo key>/<run id>/<nnn>-<step>.log
+runs/<repo key>/<run id>/hook-<pre_run|post_run>.log     only with a hook (#72)
 locks/<tree key>.lock
 counters/<counter key>.json             decide's retry count, one per tree and tier
 log.jsonl
@@ -1465,6 +1957,16 @@ would run.
 pass ([Why a step did not pass](#why-a-step-did-not-pass)). A record written by an earlier
 version has no `cause`.
 
+A run that has the features below also prints, always in a version that has them and absent
+only in older records: `labels` ([Labels](#labels), #73), `hooks` ([Hooks](#hooks), #72, with
+`pre_run` and `post_run` each null or a step-like object), and, **only for a run whose declaration
+set `parallel_packages`**, `concurrency` ([Parallel packages](#parallel-packages), #76). A dry
+run also has `selection` (#77): one entry per declared package, in the serial order of the whole
+declaration, with `package`, `selected`, `reason` (`matched`, `dependent`, `unmatched_file` for a
+package selected because some changed file matched no package, `named`, `all`, or null when not
+selected), `matched_count` (changed files at, below or matched by its `paths` and `globs`) and,
+for a package with `globs`, `globs`: a list of `{"glob", "count"}` (`glob` is `x-untrusted`).
+
 `declaration` also has `read_from` (`working_tree` or `base` for a committed declaration, null
 otherwise; [Declaration policy](#declaration-policy)) and `wrapped` (true when a
 [step wrapper](#step-wrapper) is configured for the repository and a declaration ran, even if no
@@ -1517,7 +2019,11 @@ A dry run says how long the real run can take, so that a caller can set its own 
 All are seconds. `steps_s` is the sum of the timeouts of the steps that would run, `stop_s` is
 `kill_grace` plus 7 seconds for each of them (SIGTERM and the grace, 5 seconds for the output to
 close and, once more, up to 2 seconds to release a group that cannot be killed: Step execution), `lock_wait_s` the wait in force (`--wait` or `lock_wait`; 0 when
-nothing is declared, because that run takes no lock) and `total_s` their sum. It is the worst
+nothing is declared, because that run takes no lock) and `total_s` their sum. With a configured
+[hook](#hooks) there is also `hooks_s`, in the sum (#72): for each configured hook that would run,
+its `hook_timeout` plus `kill_grace` plus 7 seconds; the field is present in a version that has it
+and is 0 when none is configured. For a run that [runs packages in parallel](#parallel-packages) the bound is still this
+serial sum, which it never exceeds. It is the worst
 case, every step running to its timeout, and holds for a run that is not interrupted. It does not
 include the git calls that find the working tree and its changes, which are each limited to 60
 or 300 seconds and usually take well under a second, nor the overshoot of polling and the writing
@@ -1633,6 +2139,10 @@ On Linux, where the start time could not be read when the entry was written (`nu
 process in that session counts. An entry whose run id is not a run id is discarded.
 If so, the run exits 20 with `reason: stale_step`, naming the earlier run and the session id,
 also in `error.details.holder` ([Errors](#errors)).
+A [hook](#hooks) is recorded and checked in the same way as a step, and a run that
+[runs packages in parallel](#parallel-packages) records every running step (all are checked, and any
+that is still there makes the run `stale_step`). A mix of `verifyctl` versions in one tree at one
+time is not supported for the parallel form.
 `verifyctl` never signals that group; the caller stops it or waits for it to end. A live process
 with that id but another start time is a reused id, not the step. Otherwise the
 entry is discarded. On Linux the check reads `/proc`; on macOS it matches the process group and
@@ -1657,23 +2167,56 @@ git_bin: null
 mask_env: [GH_TOKEN, GITHUB_TOKEN, GITLAB_TOKEN, ANTHROPIC_API_KEY, CLAUDE_CODE_OAUTH_TOKEN]
 drop_env: []
 max_attempts: 3              # decide: counted non-passes that block
+hook_timeout: 60s            # each pre_run / post_run hook (#72)
+max_parallel: 1              # parallel_packages declarations only; above 1 turns it on (#76)
+repo_defaults:               # per key: an entry that sets none of a key gets the default (#69, #72)
+  declaration_policy: base_only
+  step_wrapper: [/usr/local/bin/confine, --no-network, --]
+  require_clone: true        # an entry without a clone counts as absent
+  hooks:
+    post_run: [/usr/local/bin/tell-me]
 repos:
   github.com/example/shop:
     enabled: true              # the committed .verifyctl.yaml may run
+    clone: ~/src/shop          # binds this entry to that repository (#69)
     declaration_policy: base_only             # read it at the --base commit
     step_wrapper: [/usr/local/bin/confine, --no-network, --]   # prefix of every step
+    hooks:
+      pre_run: [/usr/local/bin/journal-start]
+    log_max_bytes: 10485760    # per-repo overrides (#79)
+    kill_grace: 30s
+    extra_drop_env: [AWS_PROFILE]
+    max_parallel: 4
   local/notes:
-    clone: ~/src/notes         # required for local/ ids, only allowed there
+    clone: ~/src/notes         # required for local/ ids; on other ids it binds the entry (#69)
     declaration:
       version: 1
       lite:
         - run: [make, lint]
 ```
 
-A `repos.<id>` entry may hold `enabled`, `declaration`, `clone` (local ids), `step_timeout`,
+A `repos.<id>` entry may hold `enabled`, `declaration`, `clone` (required for `local/` ids, a binding on others), `step_timeout`,
 `declaration_policy` (`working_tree` or `base_only`, [Declaration policy](#declaration-policy))
-and `step_wrapper` ([Step wrapper](#step-wrapper)). The last two, and `max_attempts`, exist only
+and `step_wrapper` ([Step wrapper](#step-wrapper)). `declaration_policy`, `step_wrapper` and
+`max_attempts` exist only
 in user config; the declaration file has no key for them, and an older `verifyctl` rejects them.
+
+**Planned additions** (the implementing pull request of each removes its mention):
+
+- `clone` on any entry, a [binding](#binding-an-entry-to-its-repository), and the top-level
+  `repo_defaults` (`declaration_policy`, `step_wrapper`, `require_clone`, `hooks`) (#69, #72).
+- `repos.<id>.hooks` (`pre_run`, `post_run`) and the top-level `hook_timeout` ([Hooks](#hooks), #72).
+- `max_parallel` (1 to 16, default 1), top level and per repo ([Parallel packages](#parallel-packages), #76; it lands with that issue, not with #79).
+- **Per-repo overrides (#79).** Four values may be set per repository, all user config only, with
+  the validation of the global key of the same name: `log_max_bytes`, `kill_grace` and
+  `max_parallel` (the last with #76) replace the global value for that repository (nothing in a command line sets
+  them), and `extra_drop_env` **adds** variable names to `drop_env` for that repository (a way to
+  withhold more, never a way to un-drop a global name). They are not part of the declaration, and
+  of the digest only through the effective `drop_env`. Not accepted, with the reasons in
+  [design.md](design.md) (D54): `max_attempts`, `lock_wait`, `retention`, `mask_env`, `git_bin`,
+  a default tier, a default `--deadline` and a per-repo `hook_timeout`.
+- The same keys in a `repos.<id>` entry of a `config.d/` drop-in merge as the existing ones do
+  (maps merge, lists and scalars are replaced).
 
 Config is read strictly, and every refusal is `invalid_config`:
 
@@ -1694,7 +2237,10 @@ Config is read strictly, and every refusal is `invalid_config`:
   `local/` id has a `clone` is checked after the merge.
 
 Precedence: CLI flags, then the step's own `timeout`, then the per-repo entry, then global
-config, then built-in defaults.
+config, then built-in defaults. For `declaration_policy`, `step_wrapper` and `hooks` the order is
+the entry, then `repo_defaults`, then the built-in default (none), **key by key**: an entry that
+sets only `step_wrapper` still gets the default `declaration_policy`, and one that sets only
+`hooks.pre_run` still gets the default `post_run`.
 
 ### Durations
 
@@ -1706,13 +2252,35 @@ that says to use minutes. A value is at most 1000000000 seconds, in config, step
 
 ## Environment
 
-No config key is read from the environment. `XDG_CONFIG_HOME` and `XDG_STATE_HOME` are honored.
+No config **value** is read from the environment, and none will be: a value that decides what
+runs or what is trusted comes from a file the user wrote ([D24](design.md), D53). `XDG_CONFIG_HOME` and `XDG_STATE_HOME` are honored.
+
+**`VERIFYCTL_CONFIG`** (#78) names the config file, as `--config` does, for a caller that cannot
+pass the flag (a container, a hook with a minimal environment). It is the only variable of this kind.
+
+> **Planned, not yet implemented (issue #78).** The implementing pull request removes this note.
+
+- **Precedence:** `--config` over `VERIFYCTL_CONFIG` over the default location
+  (`XDG_CONFIG_HOME`, then `HOME`).
+- **Validation is that of `--config`, and stricter**, for every command (also `show-run` and
+  `schema`, which then validate the path and read nothing, as with the flag): the value must be
+  non-empty, **absolute** and name an existing file, not a directory, else a usage error that
+  names the variable, never its value. A relative value is refused because it would be read
+  against the current directory, which may be a tainted tree that supplies a config of its own.
+  An empty variable is **not** treated as unset. An unset variable changes nothing. `--help`
+  still exits 0 at once with a bad value, as the rule for `--help` says. Drop-ins come from the `config.d/` of the file's
+  directory, and every other rule of [Config](#config) applies.
+- Whoever sets it chooses what is enabled, exactly as with `XDG_CONFIG_HOME` ([Opt-in](#opt-in)).
+  It is never read from the repository, never set by `verifyctl` for a step, and, as an
+  environment variable, a step inherits it: a step that runs `verifyctl` itself uses the same
+  config unless `drop_env` names it.
 `HOME` chooses the default [config](#config) location when `XDG_CONFIG_HOME` is unset or relative,
 and the default [state](#records-and-logs) directory when `XDG_STATE_HOME` is (a relative one is
 ignored), and expands a leading `~/`. When `HOME` is unset, the user's passwd
 entry is used. Where `HOME` is needed, an empty or relative one, or none and no passwd entry, is
 `invalid_config`.
-The `VERIFYCTL_*` variables that [steps receive](#step-environment) are outputs, not settings.
+The `VERIFYCTL_*` variables that [steps receive](#step-environment) are outputs, not settings
+(`VERIFYCTL_CONFIG` is the one setting, and no step is given it by `verifyctl`).
 
 ## Calling from a hook
 
@@ -1764,8 +2332,10 @@ checks each line against a real second worktree and records any defect as a sepa
 
 ## Hooks, audit and TUI
 
-`verifyctl` has no hooks of its own (no pre-run or post-run command, no `audit.jsonl` as it takes
-no external action, no `--actor` or `--decision-id`, no scheduled command and no TUI);
+`verifyctl` has [hooks](#hooks) of its own since #72 (user-configured `pre_run` and `post_run`
+commands); until that issue is implemented it has none. It has no `audit.jsonl` as it takes
+no external action, no `--actor` or `--decision-id`, no scheduled command and no TUI (the
+[`runs`](#runs) command is the non-interactive browse view);
 [Calling from a hook](#calling-from-a-hook) is about being called from someone else's. See [`design.md`](design.md#deviations-from-the-design-guide).
 
 ## Platform notes

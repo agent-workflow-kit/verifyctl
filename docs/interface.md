@@ -2401,6 +2401,8 @@ The `VERIFYCTL_*` variables that [steps receive](#step-environment) are outputs,
 
 ## Calling from a hook
 
+Tested examples for the steps below are in the [hooks cookbook](hooks.md).
+
 A harness that runs a command when a session or a subagent is about to stop (a Stop-type hook)
 is a caller like any other; `verifyctl` knows nothing of it and takes no input from it. What
 such a caller can rely on, using only what is specified here:

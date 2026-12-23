@@ -31,6 +31,7 @@ it on Python 3.12 and 3.13; `uv sync --python 3.12` switches the local environme
 | `runner` | one step: environment, timeout, signals (`Interrupts`, which also counts `--deadline` as a first signal, #60), session, the `step_wrapper` prefix (#58); a hook (#72, `HookRun`, `hook_environment`): the same machinery in `/`, no wrapper, no inherited `VERIFYCTL_*` |
 | `declaration`, `declschema` | opt-in and loading of `.verifyctl.yaml`, its shape |
 | `describe` | `validate` and `show-declaration` |
+| `probe` | `validate --probe` (#75): file-system lookups only (`lstat`, `readlink`, `access`), never open or execute; `PATH` by `runner.search_path`; findings are warnings with at most 100 shown |
 | `schemadoc` | `schema`: the JSON Schemas shipped in the package |
 | `statedir`, `logs` | private state directories, one step's cleaned and masked log |
 | `logtail`, `summary` | `logtail.log_tail`: the bounded, cleaned and masked end of a text (the window is widened while cleaning leaves less than the 64 KiB margin; shared by `run --summary`, and by `decide` #55 and `show-run --log` #64); `summary`: the failure summary object built from it |

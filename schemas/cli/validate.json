@@ -52,13 +52,40 @@
               "dependency_cycle",
               "mask_value_short",
               "filters_blanked",
-              "remote_entry_shadowed"
+              "remote_entry_shadowed",
+              "executable_not_found",
+              "executable_not_executable",
+              "executable_outside_tree",
+              "wrapper_not_found",
+              "wrapper_not_executable",
+              "hook_not_found",
+              "hook_not_executable",
+              "glob_unmatched"
             ]
           },
           "message": {
             "type": "string",
             "x-untrusted": true
           }
+        }
+      }
+    },
+    "probe": {
+      "description": "Only with --probe: the lookups made and the findings left out (more than 100).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "checked",
+        "omitted"
+      ],
+      "properties": {
+        "checked": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "omitted": {
+          "type": "integer",
+          "minimum": 0
         }
       }
     }

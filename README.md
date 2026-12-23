@@ -182,7 +182,7 @@ and is reported (`tier_missing`).
 | Command | Flags besides `--json`, `--verbose`, `--quiet`, `--config PATH`, `--tree PATH` |
 |---|---|
 | `run` | `--tier lite\|full` (required), `--base REF`, `--scope auto\|all\|PACKAGE` (repeatable), `--wait DURATION` (how long to wait for the tree lock; default `lock_wait`, `0` = do not wait), `--output FILE`, `--summary BYTES` (64 to 8192, ASCII digits only; a usage error with `--dry-run`), `--label KEY=VALUE` (repeatable, up to 8; a usage error with `--dry-run`), `--dry-run` |
-| `validate` | none |
+| `validate` | `--probe` (also check that the first entry of each step, the step wrapper and the hooks exist and can be run, and that each `globs` pattern matches a tracked file; nothing is run) |
 | `show-declaration` | none |
 | `decide` | the flags of `run` except `--dry-run`, plus `--max-attempts N` (1 to 20), `--partial allow\|block`, `--summary BYTES` (default 1500), `--no-count`, `--reset`; always prints one decision document and exits 0 for every started run |
 | `last` | `--tier lite\|full` (required), `--any-branch`, `--repo ID` |

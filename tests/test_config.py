@@ -726,6 +726,7 @@ def test_an_integral_float_is_a_byte_count(base: Path) -> None:
         ('git_bin: "/a\\ud800"', "git_bin"),
         ('mask_env: ["A\\ud800"]', "mask_env.0"),
         ('drop_env: ["\\udfff"]', "drop_env.0"),
+        ('repos: {local/x: {extra_drop_env: ["A\\ud800"]}}', "repos.local/x.extra_drop_env.0"),
         ('git_bin: "/a\\udc80"', "git_bin"),
     ],
 )

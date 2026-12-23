@@ -69,9 +69,17 @@ def test_drop_ins_merge_the_overrides_as_other_keys(tmp_path: Path) -> None:
     (tmp_path / "config.d" / "a.yaml").write_text(
         f"repos:\n  {ID}:\n    extra_drop_env: [Z]\n    kill_grace: 20s\n", encoding="utf-8"
     )
-    loaded = load({"repos": {ID: {"extra_drop_env": ["A", "B"], "log_max_bytes": 4096}}}, tmp_path)
+    (tmp_path / "config.d" / "b.yaml").write_text(
+        f"repos:\n  {ID}:\n    kill_grace: 40s\n", encoding="utf-8"
+    )
+    base = {
+        "kill_grace": "10s",
+        "repos": {ID: {"extra_drop_env": ["A", "B"], "log_max_bytes": 4096, "kill_grace": "10s"}},
+    }
+    loaded = load(base, tmp_path)
     assert loaded.drop_env_for(ID) == ["Z"]  # a list is replaced
-    assert (loaded.kill_grace_for(ID), loaded.log_max_bytes_for(ID)) == (20.0, 4096)
+    assert loaded.kill_grace_for(ID) == 40.0  # a later drop-in overrides an earlier one
+    assert loaded.log_max_bytes_for(ID) == 4096  # an unrelated base key of the entry survives
 
 
 BAD = [
@@ -238,3 +246,18 @@ def test_a_bound_entry_under_require_clone_withholds_its_extra_names(
     document, _ = verify(capsys, "run", "--tier", "lite")
     # EXTRA_V is withheld; the unbound twin of this entry gets none (config-level test above)
     assert Path(document["steps"][0]["log"]).read_text() == "[gone][gone][gone]\n"
+
+
+def test_an_unbound_entry_under_require_clone_has_no_effect_on_a_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("EXTRA_V", "e")
+    repo = project(tmp_path, monkeypatch, ENV)
+    touch(repo)
+    entry = {"enabled": True, "extra_drop_env": ["EXTRA_V"]}  # no clone: unbound
+    configure({ID: entry}, repo_defaults={"require_clone": True})
+    document, err = verify(capsys, "run", "--tier", "lite", code=None)
+    # the entry counts as absent: the tree has no repo id, nothing is enabled and no step runs,
+    # so its extra_drop_env withholds nothing (the bound twin above is the reliable form)
+    assert (document["result"], document["reason"]) == ("not_declared", "not_enabled")
+    assert document["steps"] == [] and "no repo id" in err

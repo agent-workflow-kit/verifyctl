@@ -742,12 +742,12 @@ SIGINT or SIGHUP afterwards acts as a second signal.
   as today), its `run_id` printed, exit 12. (A signal at this point keeps what it does today:
   the record ends `interrupted` and the `interrupted` error envelope is printed.)
 - **Stop time.** After expiry the command still needs to stop the step and finish. The real
-  tail of the time is: for the running step, `kill_grace` plus up to 7 seconds
+  tail of the time is: for the running step, `kill_grace` (the repository's, #79) plus up to 7 seconds
   ([Time bound](#time-bound)), once, not per remaining step (they are `not_run`); then the
   `changed_during_run` check (a `git status`), the record write, the end-of-run prune and, for
   `--summary` and `decide`, building the summary and, for `decide`, the wait for the counter lock
   (up to 5 seconds, or the time left of the deadline if shorter; twice with `--reset`). A
-  caller with a hard limit `L` passes a deadline of at most `L` minus `kill_grace`, 7 seconds
+  caller with a hard limit `L` passes a deadline of at most `L` minus `kill_grace` (the repository's), 7 seconds
   and a margin for those, each of which is bounded as stated and usually milliseconds. The
   deadline is a request to stop, not an upper bound on the process time.
 - `--deadline` with `--dry-run` is a usage error. There is no config key.
@@ -915,7 +915,7 @@ By default steps run one after another, and that is unchanged. A declaration may
   condition, so a run that did not opt in stays readable by an earlier 1.x version.
 - **Failure and stop.** A failing step does not stop the others. A signal or the
   [deadline](#deadline) stops **every** running step at once, each in its own process group as
-  [Step execution](#step-execution) says (the stop takes `kill_grace` plus up to 7 seconds in
+  [Step execution](#step-execution) says (the stop takes the repository's `kill_grace` plus up to 7 seconds in
   all, not per step), and the rest are `not_run`. A step that could not be stopped (`not_stopped`) stops
   new steps from starting; steps already running end by themselves or by their timeout.
 - **Isolation.** Every step keeps its own session and process group, its own pipe, its own bounded
@@ -1768,7 +1768,7 @@ invalid declaration runs nothing and writes no record.
   from the step's `dir`. A command that cannot be started makes the step `error`, as does a
   `dir` that at that moment is not a directory inside the working tree (or names `.git`). The reason
   goes to standard error.
-- **Timeout:** every process group in the step's session gets SIGTERM, then SIGKILL after `kill_grace`. The step
+- **Timeout:** every process group in the step's session gets SIGTERM, then SIGKILL after `kill_grace` (the repository's, #79). The step
   is `timeout` whatever it exits with. Later steps still run.
 - **Leftovers:** when the step's first process exits, anything left in its session is stopped the
   same way, also in a process group made inside the step (as `timeout` and `set -m` do). A step
@@ -1777,7 +1777,7 @@ invalid declaration runs nothing and writes no record.
   process was reaped by something else or did not exit after SIGKILL (also where `/proc` is not
   available), a step that would be `pass` is `error`; `fail`, `timeout`
   and `interrupted` stay as they are. Its `cause` is `not_stopped`.
-- **Output after exit:** `verifyctl` waits at most `kill_grace` plus 5 seconds for the pipe to
+- **Output after exit:** `verifyctl` waits at most `kill_grace` (the repository's) plus 5 seconds for the pipe to
   close, then stops reading.
 - **Signals:** SIGINT, SIGTERM or SIGHUP stops the current step as for a timeout, skips the
   remaining steps (`not_run`) and records `fail`, `interrupted`. A second signal sends SIGKILL at
@@ -1798,7 +1798,9 @@ A step's `status` is `pass`, `fail` (non-zero exit or killed by a signal), `time
 
 ### Step environment
 
-A step inherits the caller's environment, without the variables named in `drop_env` and without
+A step inherits the caller's environment, without the variables named in `drop_env`, the repository's
+`extra_drop_env` (#79; reliable only for a bound entry under `require_clone`, see
+[Reliability of `extra_drop_env`](#config)) and without
 `GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE`, `GIT_COMMON_DIR`, `GIT_OBJECT_DIRECTORY`,
 `GIT_ALTERNATE_OBJECT_DIRECTORIES`, `GIT_QUARANTINE_PATH`, `GIT_NAMESPACE`, `GIT_PREFIX`,
 `GIT_CONFIG`, `GIT_CONFIG_PARAMETERS`, `GIT_CONFIG_COUNT`, `GIT_CONFIG_KEY_<n>` and
@@ -1863,7 +1865,7 @@ append; readers skip a line that is not a whole JSON object.
 A log holds the step's combined output, processed before it is written; no unprocessed output is
 ever on disk.
 
-1. While the step runs, the last `log_max_bytes` plus 64 KiB of raw output are held.
+1. While the step runs, the last `log_max_bytes` (the repository's effective value, #79) plus 64 KiB of raw output are held.
 2. Terminal escape sequences are removed; a string sequence (such as OSC) without its
    terminator ends before the end of its line. Carriage returns become newlines. Other control
    characters except tab and newline, bidirectional and invisible characters (variation
@@ -2035,7 +2037,7 @@ A dry run says how long the real run can take, so that a caller can set its own 
 ```
 
 All are seconds. `steps_s` is the sum of the timeouts of the steps that would run, `stop_s` is
-`kill_grace` plus 7 seconds for each of them (SIGTERM and the grace, 5 seconds for the output to
+`kill_grace` (the repository's, #79) plus 7 seconds for each of them (SIGTERM and the grace, 5 seconds for the output to
 close and, once more, up to 2 seconds to release a group that cannot be killed: Step execution), `lock_wait_s` the wait in force (`--wait` or `lock_wait`; 0 when
 nothing is declared, because that run takes no lock) and `total_s` their sum. With a configured
 [hook](#hooks) there is also `hooks_s`, in the sum (#72): for each configured hook that would run,
@@ -2050,7 +2052,7 @@ of the record (milliseconds): the caller adds a margin. The same plan
 changes in between.
 
 `--deadline` is not part of the bound: it asks the run to stop earlier, and the stop itself takes
-what [Deadline](#deadline) lists (`kill_grace` plus up to 7 seconds for the running step, once),
+what [Deadline](#deadline) lists (the repository's `kill_grace` plus up to 7 seconds for the running step, once),
 so `stop_s` is the worst case for every step and a caller's limit is checked against `total_s`
 or, with a deadline, against the deadline plus that stop.
 
@@ -2210,7 +2212,7 @@ repos:
     log_max_bytes: 10485760    # per-repo overrides (#79)
     kill_grace: 30s
     extra_drop_env: [AWS_PROFILE]
-    max_parallel: 4            # planned: #76
+    # max_parallel: 4         # planned: #76, refused until then
   local/notes:
     clone: ~/src/notes         # required for local/ ids; on other ids it binds the entry (#69)
     declaration:
@@ -2271,9 +2273,9 @@ Config is read strictly, and every refusal is `invalid_config`:
   strings), and a value tagged `!!int` or `!!float` in another form is refused.
 - **Values:** `null` is refused for every key but `git_bin`. `clone` is absolute or starts with
   `~/`. `git_bin` is null or absolute. `log_max_bytes` is an integer from 1024 to
-  1000000000000. An entry of `mask_env` or `drop_env` is not empty and has no `=` or NUL. `max_attempts` is an
+  1000000000000. An entry of `mask_env`, `drop_env` or `repos.<id>.extra_drop_env` is not empty and has no `=` or NUL. The per-repo `log_max_bytes` and `kill_grace` follow the global rules. `max_attempts` is an
   integer from 1 to 20. `step_wrapper` is a list of 1 to 64 strings without NUL or surrogate, the
-  first absolute. A `clone`, `git_bin`, `mask_env` or `drop_env` value that cannot be encoded as UTF-8 (it holds a
+  first absolute. A `clone`, `git_bin`, `mask_env`, `drop_env` or `extra_drop_env` value that cannot be encoded as UTF-8 (it holds a
   lone surrogate) is refused.
 - **`repo_defaults`:** only `declaration_policy`, `step_wrapper` (as for an entry) and
   `require_clone` (a boolean); other keys, `null` and a `hooks` key (until #72) are refused.

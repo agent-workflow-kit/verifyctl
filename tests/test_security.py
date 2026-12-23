@@ -114,7 +114,7 @@ def _chain_case_linked_gitdir(tmp_path: Path, chain: Path) -> Callable[[], objec
 
 
 def _chain_case_clone(tmp_path: Path, chain: Path) -> Callable[[], object]:
-    return lambda: tree.clone_common_dir(str(chain), hard_git())
+    return lambda: tree.bound_common_dir(str(chain))
 
 
 def _origin_id(path: Path) -> Callable[[], object]:

@@ -304,10 +304,9 @@ def test_a_local_key_requires_a_clone(base: Path) -> None:
     assert "local/x" in message and "clone" in message
 
 
-def test_a_remote_key_refuses_a_clone(base: Path) -> None:
+def test_a_remote_key_may_hold_a_clone(base: Path) -> None:
     write(base / "config.yaml", f"repos: {{{REMOTE}: {{clone: /srv/x}}}}")
-    message = problem(base / "config.yaml")
-    assert REMOTE in message and "clone" in message
+    assert config.load_config(None).repo(REMOTE).clone == "/srv/x"
 
 
 @pytest.mark.parametrize(
@@ -669,7 +668,9 @@ def test_the_commented_examples_of_the_example_config_load(base: Path) -> None:
         "repos: {local/..: {clone: /x}}",
         "repos: {local/a/.git: {clone: /x}}",
         "repos: {local/x: {enabled: true}}",
-        f"repos: {{{REMOTE}: {{clone: /x}}}}",
+        f"repos: {{{REMOTE}: {{clone: relative}}}}",
+        "repo_defaults: {hooks: {pre_run: [/x]}}",
+        "repo_defaults: {require_clone: 1}",
         "mask_env: ['A=B']",
         "drop_env: ['']",
         "git_bin: git",

@@ -174,7 +174,9 @@ def test_clone_missing(repo: Path, tmp_path: Path, capsys) -> None:
         }
     )
     document = validate(capsys)
-    assert codes(document) == ["clone_missing", "clone_missing"]
+    # `below` exists but has no git dir: it also makes this tree have no repo id (fail closed)
+    assert codes(document) == ["no_repo_id", "clone_missing", "clone_missing"]
+    assert "local/below" in message(document, "no_repo_id")
     assert "local/gone" in message(document, "clone_missing")
     assert "local/below" in message(document, "clone_missing")
 

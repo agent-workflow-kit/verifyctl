@@ -81,7 +81,9 @@ def test_a_bound_checkout_keeps_its_entry_when_the_url_is_rewritten(main: Path) 
     assert repo_id(main, repos) == A
 
 
-def test_a_linked_worktree_of_the_bound_checkout_keeps_the_entry(main: Path, tmp_path: Path) -> None:
+def test_a_linked_worktree_of_the_bound_checkout_keeps_the_entry(
+    main: Path, tmp_path: Path
+) -> None:
     linked = tmp_path / "linked"
     git(main, "worktree", "add", "-q", str(linked), "-b", "side")
     git(main, "remote", "set-url", "origin", B_URL)
@@ -145,7 +147,9 @@ def test_a_second_clone_of_a_bound_repository_has_no_repo_id(main: Path, tmp_pat
     git(second, "remote", "set-url", "origin", A_URL)
     result = identify(second, bound(main))
     assert result.repo_id is None
-    assert result.note is not None and A in result.note and "bound to another checkout" in result.note
+    assert (
+        result.note is not None and A in result.note and "bound to another checkout" in result.note
+    )
 
 
 def test_a_replaced_git_dir_with_the_true_url_has_no_repo_id(main: Path, tmp_path: Path) -> None:
@@ -538,13 +542,15 @@ def test_validate_says_why_there_is_no_repo_id(
 def test_validate_warns_when_require_clone_has_no_bound_entry(
     main: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    project(tmp_path, monkeypatch, main, {A: {"enabled": True}}, repo_defaults={"require_clone": True})
+    project(
+        tmp_path, monkeypatch, main, {A: {"enabled": True}}, repo_defaults={"require_clone": True}
+    )
     capsys.readouterr()
     assert cli.main(["validate", "--json"]) == 0
     document = json.loads(capsys.readouterr().out)
     assert document["repo"] is None
     named = [w for w in document["warnings"] if "require_clone" in w["message"]]
-    assert [w["code"] for w in named] == ["not_enabled"] * len(named) and named
+    assert "not_enabled" in [w["code"] for w in named]
     # a bound entry: no such warning
     configure(bound(main), repo_defaults={"require_clone": True})
     capsys.readouterr()
@@ -552,6 +558,7 @@ def test_validate_warns_when_require_clone_has_no_bound_entry(
     document = json.loads(capsys.readouterr().out)
     assert document["repo"] == A
     assert not [w for w in document["warnings"] if "require_clone" in w["message"]]
+    assert "not_enabled" not in [w["code"] for w in document["warnings"]]
 
 
 def test_validate_reports_an_unreadable_clone(

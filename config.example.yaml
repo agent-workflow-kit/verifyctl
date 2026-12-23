@@ -27,15 +27,27 @@ mask_env: [GH_TOKEN, GITHUB_TOKEN, GITLAB_TOKEN, ANTHROPIC_API_KEY, CLAUDE_CODE_
 # These variables are removed from the environment of a step.
 drop_env: []
 
+# Per key defaults of every repos entry that sets none of that key (a default wrapper or policy
+# is replaced per entry, a wrapper cannot be removed). Holds `declaration_policy`,
+# `step_wrapper` (as in an entry) and `require_clone`: true makes an entry without a `clone`
+# count as absent. Binding every entry that matters with `clone` and setting `require_clone`
+# is what keeps a tree from reaching another entry by rewriting its remote URL.
+repo_defaults: {}
+#   declaration_policy: base_only
+#   step_wrapper: [/usr/local/bin/confine, --no-network, --]
+#   require_clone: true
+
 # Per repository, keyed by repo id: `host/<full project path>` or `local/<name>`. Nothing runs
 # for a repository that is not listed here. An entry may hold:
 #   enabled       true allows the committed .verifyctl.yaml to run (default false)
 #   declaration   a declaration used instead of the file; it needs no enable
-#   clone         a local/ id only, and required there: the absolute or ~/ path of a checkout's root
+#   clone         the absolute or ~/ path of a checkout's root; required for a local/ id, and on
+#                 any other id it binds the entry to that repository (see repo_defaults)
 #   step_timeout  overrides the one above, per tier
 repos: {}
 #   github.com/example/shop:
 #     enabled: true
+#     clone: ~/src/shop
 #     step_timeout:
 #       full: 45m
 #     # Put in front of every step; absolute first entry, last entry ends the wrapper's options.

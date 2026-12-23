@@ -273,7 +273,9 @@ def test_a_worktrees_entry_given_objects_and_refs_still_matches_nothing(
     assert kind is tree.Binding.FOUND and found == tree._dir_id(str(entry))
     assert found != tree._dir_id(str(bare))  # it names itself, never the repository it belongs to
     git(bare, "config", "--file", str(bare / "config"), "remote.origin.url", B_URL)
-    result = identify(linked, {**bound(entry), **unbound_b()}, repo_defaults={"require_clone": True})
+    result = identify(
+        linked, {**bound(entry), **unbound_b()}, repo_defaults={"require_clone": True}
+    )
     assert result.repo_id is None
 
 
@@ -347,7 +349,10 @@ def test_a_bare_looking_core_setting_does_not_change_the_reading(
     main = make_repo(tmp_path / "main")
     commit_all(main)
     git(main, "config", "core.bare", "true")
-    assert tree.bound_common_dir(str(main)) == (tree.Binding.FOUND, tree._dir_id(str(main / ".git")))
+    assert tree.bound_common_dir(str(main)) == (
+        tree.Binding.FOUND,
+        tree._dir_id(str(main / ".git")),
+    )
 
 
 def test_a_work_tree_that_holds_files_named_like_a_git_dir_is_ambiguous(tmp_path: Path) -> None:

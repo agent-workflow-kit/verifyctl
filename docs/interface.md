@@ -2234,8 +2234,10 @@ non-blocking `flock`; for that instant a `run` with `--wait 0` can exit 20 `busy
 
 The lock file is opened in the private `locks/` directory without following a symlink, never
 blocking. A file that is not a regular file of this user with one link is `internal`, as is a
-`locks/` that is unusable. Its mode is set to 0600. Whatever is in it that is not exactly one
-entry is discarded. A wait ends early, with exit 12 (`interrupted`) and no record, on SIGINT,
+`locks/` that is unusable. Its mode is set to 0600. It is read as one entry (what a run writes
+unless it [runs packages in parallel](#parallel-packages), which appends lines: that section
+defines the form); whatever else is in it (a torn last line, a fragment, a line that is not an
+entry) is discarded. A wait ends early, with exit 12 (`interrupted`) and no record, on SIGINT,
 SIGTERM or SIGHUP. `--dry-run` and a repo that is not declared take no lock and create no state.
 
 While a step runs, the lock file records the run id and the step: its session id (also its

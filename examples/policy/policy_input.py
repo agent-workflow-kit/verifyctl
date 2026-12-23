@@ -5,9 +5,11 @@
     policy_input.py --exit-code "$code" [--expect-digest sha256:...] [--head SHA] < result.json
 
 Prints one JSON object. `verdict` is "pass" only for exit code 0 with `result` "pass" (a `run`
-document) or `verified` true (a `decide` document), of a schema_version this script knows, and,
-when asked, the expected declaration digest. Everything else is "not_pass", with the reason.
-Fields `verifyctl` has no source for are not invented. See docs/policy-feed.md.
+document) or `verified` true (a `decide` document), of a schema_version this script knows, a
+clean tree (`dirty` and `changed_during_run` false), coverage `all`, and, for a run, a commit and
+a run id; also, when asked, the expected declaration digest and the head. Everything else is
+"not_pass", with the first reason in `why_not`. This is a reference mapping, not a gate: it checks
+what the document says, and a document is only as good as its source. See docs/policy-feed.md.
 """
 
 from __future__ import annotations
@@ -18,6 +20,7 @@ import sys
 from typing import Any
 
 KNOWN_SCHEMA_VERSION = 1
+DIGEST_WHY = "declaration digest is not the expected one"
 
 
 def policy_input(
@@ -27,7 +30,8 @@ def policy_input(
     if not isinstance(doc, dict):
         out["why_not"] = "no document"
         return out
-    if doc.get("schema_version") != KNOWN_SCHEMA_VERSION:
+    version = doc.get("schema_version")
+    if type(version) is not int or version != KNOWN_SCHEMA_VERSION:  # not true, not 1.0
         out["why_not"] = "unknown schema_version"
         return out
     if "error" in doc:  # an error envelope, not a result
@@ -59,18 +63,28 @@ def policy_input(
             "changed_files_truncated": doc.get("changed_files_truncated"),
         }
 
-    passed = doc.get("verified") is True if is_decision else doc.get("result") == "pass"
-    if exit_code != 0:
-        out["why_not"] = f"exit code {exit_code}"
-    elif not passed:
-        out["why_not"] = "not a pass"
-    elif expect_digest is not None and digest != expect_digest:
-        out["why_not"] = "declaration digest is not the expected one"
-    else:
-        out["verdict"] = "pass"
     if head is not None:
         out["matches_head"] = doc.get("commit") == head
+    passed = doc.get("verified") is True if is_decision else doc.get("result") == "pass"
+    checks = [
+        (exit_code != 0, f"exit code {exit_code}"),
+        (not passed, "not a pass"),
+        (doc.get("dirty") is not False, "the tree was dirty (or unknown)"),
+        (doc.get("changed_during_run") is not False, "the tree changed during the run"),
+        (out["coverage"] != "all", "coverage is not all"),
+        (not is_decision and not _text(doc.get("commit")), "no commit"),
+        (not is_decision and not _text(doc.get("run_id")), "no run id"),
+        (expect_digest is not None and digest != expect_digest, DIGEST_WHY),
+        (head is not None and out["matches_head"] is not True, "not the commit asked for"),
+    ]
+    out["why_not"] = next((why for failed, why in checks if failed), None)
+    if out["why_not"] is None:
+        out["verdict"] = "pass"
     return out
+
+
+def _text(value: Any) -> bool:
+    return isinstance(value, str) and bool(value)
 
 
 def _get(doc: dict[str, Any], key: str, inner: str) -> Any:

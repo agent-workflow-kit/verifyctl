@@ -81,6 +81,10 @@ and answers the harness:
 | `allow`, `verified: false` | prints nothing; a line on stderr says it was **not** verified, and the `code` |
 | a non-zero exit, empty or malformed stdout, an error envelope, a `schema_version` other than 1 | prints nothing; a line on stderr says there is **no decision** and the work is not verified |
 
+Give the hook command an **absolute** `--verifyctl /abs/path/to/verifyctl`: a harness often runs
+hooks with a reduced `PATH`, and a `verifyctl` that cannot be found is "no decision" on every call,
+which is an unverified `allow` that never changes (the stderr line says `cannot start`).
+
 The worker's `--base` is the commit the task started from. With the default base (`HEAD`) a
 worker that has committed sees no changed file and gets `no_changes`, which verified nothing
 (`allow`, `verified: false`).
@@ -95,8 +99,9 @@ answer, shown on one line):
 After the worker fixes it and stops again the script prints nothing and exits 0. The
 `--output` file holds the whole `decide` document, validated against
 [`schemas/cli/decide.json`](../schemas/cli/decide.json); keep it outside the working tree (a file
-inside it makes the tree dirty and changes what is selected). The script uses a private
-temporary directory unless you pass `--output-dir`.
+inside it makes the tree dirty and changes what is selected). The script uses a new
+temporary directory (`tempfile.mkdtemp`) unless you pass `--output-dir`; **nothing removes that
+directory**, so pass `--output-dir` (outside every tree, one you clean yourself).
 
 The deadline: `--deadline` is the hook's time limit minus what `verifyctl` needs after it expires
 to stop the running step and finish (the repository's `kill_grace`, 10 seconds by default, plus 7
@@ -133,6 +138,18 @@ lead_stop.py --base <commit the item started from> [--hook-limit 1800] [--output
    and the table of section 2. `--scope all` is what lets the run count for `last` in a
    repository with several packages.
 
+**Sizing the `full` tier.** The worst case that step 2 reads is `total_s` = the sum of the step
+timeouts + 17 seconds per step (the stop allowance of [Deadline](interface.md#deadline), with the
+default `kill_grace`) + `hooks_s` + 60 seconds of lock wait. `decide` runs with a deadline of the
+hook limit minus 30 seconds, so the script starts the run only if `total_s` is **at most the hook
+limit minus 30**. Every `full` step therefore needs an explicit `timeout` (a step without one
+counts as 2 hours). For the default `--hook-limit 1800` the sum of the timeouts of a repository
+with `n` steps must be at most 1710 - 17n seconds (1693 for one step, 1659 for three). The three [skeletons](declaration-skeletons.md) are sized
+for that limit (25 minutes for `make verify`; 2 + 20 for ruff and pytest; 5 + 5 + 15 for the
+pnpm setup). If a `full` tier does not fit, the lead hook refuses to start it, says so on stderr
+and the work is **NOT verified**: shorten the timeouts or raise `--hook-limit` to what your
+harness allows. The tests run the hook against each skeleton at the default limit.
+
 The pass this records is a clean pass only if the tree was clean when the run started and did
 not change during it; commit before the lead stops.
 
@@ -146,6 +163,8 @@ is normative. What a hook author needs from it:
 | pass | allow | **true** | `pass` | no (resets) |
 | a step failed, timed out or the run was interrupted or hit `--deadline` after a step started | block | false | `step_failed`, `interrupted`, `deadline` | yes |
 | some package had no such tier, steps ran (`--partial block`, the default) | block | false | `tier_missing` | yes |
+| interrupted or `--deadline` reached with no step started, a record written | allow | false | `interrupted`, `deadline` | no |
+| the `interrupted` error envelope (signal or deadline before the first step, no record) | allow | false | `interrupted` or `deadline` | no |
 | the cap was already reached | allow | false | the code of the failure | no; `exhausted: true` |
 | nothing declared or not enabled, nothing selected, no changes | allow | false | `no_declaration`, `not_enabled`, `no_steps`, `no_changes` | no |
 | refused: `busy`, `stale_step`, `untrusted_tree` | allow | false | the reason | no |
@@ -166,9 +185,13 @@ Rules the scripts follow:
 - Stop `verifyctl` with SIGTERM only, never SIGKILL: it then stops the step and records
   `interrupted`. `hook_common.call` does exactly that when its own timeout expires. SIGKILL
   leaves the step running and writes no `--output`.
-- A hook killed before it read the answer finds the run id in its `--output` file, and reads the
-  stored result with `verifyctl show-run RUN_ID --json`
-  ([`show-run`](interface.md#show-run); `runs` lists them, see [`runs`](interface.md#runs)).
+- A hook killed before it read the answer reads the stored result with
+  `verifyctl show-run RUN_ID --json` ([`show-run`](interface.md#show-run)). The run id is in the
+  `--output` file, but that file exists only after `verifyctl` finished; otherwise find the run
+  with `verifyctl runs --tier T --json` ([`runs`](interface.md#runs)).
+- `verifyctl` that ignores SIGTERM is abandoned by the example scripts after 30 seconds (they send
+  SIGTERM only); it ends by its own `--deadline`. The hooks count the time of their own git and
+  `last` calls against the limit, so the deadline they pass is what is left.
 - Do not run it on a tree a session that read third-party content has written, unless every step
   runs in a [step wrapper](interface.md#tainted-trees-and-the-step-wrapper) you trust. A
   checked-out third-party branch is code you are about to execute.

@@ -17,9 +17,21 @@ is checked by the tests with `verifyctl validate` and a dry run.
 
 | File | Assumes | `lite` | `full` |
 |---|---|---|---|
-| [`uv-pytest.verifyctl.yaml`](../examples/skeletons/uv-pytest.verifyctl.yaml) | `uv.lock`, `ruff`, `pytest` | ruff, pytest `-x` | ruff, pytest, 30 minute timeout |
-| [`pnpm-vitest.verifyctl.yaml`](../examples/skeletons/pnpm-vitest.verifyctl.yaml) | `pnpm-lock.yaml`, `lint` and `typecheck` scripts, `vitest` | lint, vitest on changed files | lint, typecheck, vitest |
-| [`make.verifyctl.yaml`](../examples/skeletons/make.verifyctl.yaml) | a `Makefile` with `lint` and `verify` targets | `make lint` | `make verify` |
+| [`uv-pytest.verifyctl.yaml`](../examples/skeletons/uv-pytest.verifyctl.yaml) | `uv.lock`, `ruff`, `pytest` | ruff, pytest `-x` | ruff (2 min), pytest (20 min) |
+| [`pnpm-vitest.verifyctl.yaml`](../examples/skeletons/pnpm-vitest.verifyctl.yaml) | `pnpm-lock.yaml`, `lint` and `typecheck` scripts, `vitest` | lint, `vitest run --changed BASE_REF` | lint (5 min), typecheck (5 min), vitest (15 min) |
+| [`make.verifyctl.yaml`](../examples/skeletons/make.verifyctl.yaml) | a `Makefile` with `lint` and `verify` targets | `make lint` | `make verify` (25 min) |
+
+**Timeouts and the lead hook.** The `full` timeouts are sized so that the lead hook of the
+[hooks cookbook](hooks.md#3-the-lead-full-with-the-last-skip-rule-and---dry-run-sizing) starts
+the tier at its default `--hook-limit 1800`. The rule: every `full` step needs an explicit
+`timeout` (a step without one counts as 2 hours), and the sum of the timeouts + 17 seconds per
+step + 60 seconds of lock wait must be at most the hook limit minus 30 seconds. Otherwise the
+lead hook refuses to start the tier and says the work is NOT verified. Check yours with
+`verifyctl run --tier full --scope all --dry-run` (`time_bound.total_s`).
+
+In the pnpm skeleton, replace `BASE_REF` with the commit or branch your tasks start from:
+`vitest run --changed` without a reference looks only at uncommitted files and finds nothing for
+a worker that has committed.
 
 ## Using one
 

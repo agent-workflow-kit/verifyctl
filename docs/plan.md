@@ -42,7 +42,7 @@ D45); every issue is a `feat` and additive. Dependencies decide the order:
 | 5 | #59 | `changed_files` in the result | none |
 | 6 | #64 | `show-run` | #56 (log-tail helper) |
 | 7 | #60 (done) | `--deadline`, reason `deadline`, the hooks and worktree section | #55 for `decide`; verifies against a real second worktree |
-| 8 | #61, #62, #63 | docs and examples only: a suggest-a-declaration guide (no detecting command), a cookbook, a feed for a policy tool; they live in `docs/hooks.md` and `examples/hooks/` | the code above |
+| 8 | #61, #62, #63 | docs and examples only: a suggest-a-declaration guide (no detecting command), a cookbook, a feed for a policy tool; they live in `docs/hooks.md`, `docs/policy-feed.md`, `docs/declaration-skeletons.md` and `examples/` (`hooks/`, `policy/`, `skeletons/`) | the code above |
 
 The three docs issues are delivered by one pull request: [`hooks.md`](hooks.md) (#62),
 [`policy-feed.md`](policy-feed.md) (#63) and [`declaration-skeletons.md`](declaration-skeletons.md)

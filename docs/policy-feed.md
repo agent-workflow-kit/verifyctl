@@ -32,7 +32,7 @@ pass` is a pass ([Exit codes](interface.md#exit-codes)):
 
 | Exit | `result` | `reason` | What it is |
 |---|---|---|---|
-| 0 | `pass` | null | a pass **of that run**; check `scope.coverage`, `dirty` and `changed_during_run` for what it covered |
+| 0 | `pass` | null | a pass **of that run**; it covers what `scope.coverage`, `dirty` and `changed_during_run` say, and the script below accepts it only for coverage `all`, a clean tree and no change during the run |
 | 12 | `fail` | `step_failed`, `interrupted`, `deadline`, `hook_failed` (any new `fail` reason is additive) | not a pass |
 | 10 | `not_declared` | `no_declaration`, `not_enabled`, `no_steps` | nothing was verified; not a failure and **not a pass** |
 | 22 | `not_declared` | `no_changes` | the call was wrong (`--base` or `--scope all`); verified nothing |
@@ -70,9 +70,18 @@ Real output for a passing run (one line, wrapped here):
 
 and for a run that failed (exit 12, `verdict` `not_pass`, `why_not` `exit code 12`, `result`
 `fail`, `reason` `step_failed`). The script's `verdict` is `pass` only for exit 0 with a pass (or
-`verified: true`), a `schema_version` it knows, and, when you pass `--expect-digest`, that exact
-declaration digest. Everything else, including a missing or malformed document, is `not_pass`
-with the reason in `why_not`. The tests run it on real `run` and `decide` output.
+`verified: true`), a `schema_version` it knows (the integer 1, not `true` or `1.0`), `dirty` and
+`changed_during_run` both `false`, coverage `all`, a non-null `commit` and `run_id` (for a
+`run`), and, when you pass them, that exact declaration digest (`--expect-digest`) and a `commit`
+equal to the head (`--head`). Everything else, including a missing or malformed document, is
+`not_pass`, with the **first** reason in `why_not` (`matches_head` is also printed when `--head`
+is given). The tests run it on real `run` and `decide` output and on each negative case.
+
+The script is a reference mapping, not a gate. It checks what a document says, and a minimal
+hand-written document with the right fields passes its schema-level checks: `--expect-digest` and
+`--head` are what bind a document to the declaration you reviewed and to the commit the policy is
+about, and the document must come from an invocation your tool made itself (see "What it cannot
+prove").
 
 ## The mapping
 
@@ -85,7 +94,7 @@ middle column is only an example name.
 |---|---|---|
 | head sha | `commit` | `HEAD` at the start of the run (null in a repository without a commit). Compare it to the commit the policy is about; a pass of another commit says nothing about this one |
 | receipt id | `run_id` | the id of the stored record; stable, sortable by time. `show-run RUN_ID` returns the record. See "What it cannot prove" |
-| verdict | exit code **and** `result` | the only pass is exit 0 with `pass` (`decide`: `verified: true`) |
+| verdict | exit code **and** `result`, `dirty`, `changed_during_run`, `scope.coverage` | the only pass is exit 0 with `pass` (`decide`: `verified: true`), `dirty: false`, `changed_during_run: false`, coverage `all`, and for a run a non-null `commit` and `run_id` |
 | why not | `reason` (`decide`: `code` and `reason`) | for `fail`: `step_failed`, `interrupted`, `deadline`, `hook_failed`; `steps[].status` and `steps[].cause` say which step and how |
 | tier | `tier` | `lite` or `full`; the policy decides which it requires |
 | base | `base.commit` (also `base.ref`, `base.merge_base`) | what changes were measured from |

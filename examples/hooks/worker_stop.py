@@ -19,6 +19,10 @@ import hook_common as hc
 
 
 def main(argv: list[str], stdin: object) -> int:
+    return hc.guarded(lambda: _main(argv, stdin))
+
+
+def _main(argv: list[str], stdin: object) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--base", required=True, help="the commit the task started from")
     parser.add_argument("--verifyctl", default="verifyctl")
@@ -26,9 +30,10 @@ def main(argv: list[str], stdin: object) -> int:
     parser.add_argument("--hook-limit", type=int, default=600, help="the harness time limit (s)")
     args = parser.parse_args(argv)
 
+    budget = hc.Budget(args.hook_limit)
     payload = hc.read_payload(stdin)
     tree = hc.tree_of(payload)
-    deadline = hc.deadline_s(args.hook_limit)
+    deadline = hc.deadline_s(budget.remaining()) if hc.valid_limit(args.hook_limit) else None
     if tree is None or deadline is None:
         hc.note("no usable working directory or time limit")
         return hc.finish(None)
@@ -41,7 +46,7 @@ def main(argv: list[str], stdin: object) -> int:
             "--tree", tree, "decide", "--tier", "lite", "--base", args.base,
             "--deadline", f"{deadline}s", "--output", str(output),
         ],
-        args.hook_limit,
+        budget.left(args.hook_limit),
     )  # fmt: skip
     return hc.finish(hc.parse_decision(out) if code == 0 else None)
 

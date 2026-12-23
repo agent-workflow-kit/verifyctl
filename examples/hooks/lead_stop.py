@@ -37,7 +37,7 @@ def git(tree: str, *args: str) -> str | None:
     return done.stdout if done.returncode == 0 else None
 
 
-def clean_pass_at_head(exe: str, tree: str, limit: int) -> bool:
+def clean_pass_at_head(exe: str, tree: str, limit: float) -> bool:
     head = git(tree, "rev-parse", "HEAD")
     status = git(tree, "status", "--porcelain")
     if head is None or status is None or status.strip():
@@ -48,6 +48,10 @@ def clean_pass_at_head(exe: str, tree: str, limit: int) -> bool:
 
 
 def main(argv: list[str], stdin: object) -> int:
+    return hc.guarded(lambda: _main(argv, stdin))
+
+
+def _main(argv: list[str], stdin: object) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--base", required=True, help="the commit the item started from")
     parser.add_argument("--verifyctl", default="verifyctl")
@@ -55,27 +59,36 @@ def main(argv: list[str], stdin: object) -> int:
     parser.add_argument("--hook-limit", type=int, default=1800, help="the harness time limit (s)")
     args = parser.parse_args(argv)
 
+    if not hc.valid_limit(args.hook_limit):
+        hc.note(f"--hook-limit must be 1 to {hc.MAX_LIMIT_S} seconds")
+        return hc.finish(None)
+    budget = hc.Budget(args.hook_limit)
     payload = hc.read_payload(stdin)
     tree = hc.tree_of(payload)
     if tree is None:
         hc.note("no usable working directory")
         return hc.finish(None)
-    if clean_pass_at_head(args.verifyctl, tree, 60):
+    if clean_pass_at_head(args.verifyctl, tree, budget.left(60)):
         hc.note("a clean pass of the full tier exists at HEAD; not running it again")
         return 0
 
     flags = ["--tier", "full", "--base", args.base, "--scope", "all"]
-    code, out = hc.call(args.verifyctl, ["--tree", tree, "run", *flags, "--dry-run", "--json"], 120)
+    dry_run = ["--tree", tree, "run", *flags, "--dry-run", "--json"]
+    code, out = hc.call(args.verifyctl, dry_run, budget.left(120))
     plan = hc.parse_json(out) if code == 0 else None
     bound = plan.get("time_bound") if plan else None
     if not isinstance(bound, dict) or not isinstance(bound.get("total_s"), (int, float)):
         hc.note(f"the dry run gave no plan (exit {code}): nothing to run or a bad call")
         return hc.finish(None)
-    deadline = hc.deadline_s(args.hook_limit)
-    if deadline is None or bound["total_s"] > args.hook_limit:
+    # `decide` gets a deadline, so the worst case must fit the deadline, not the whole limit.
+    deadline = hc.deadline_s(budget.remaining())
+    if deadline is None:
+        hc.note(f"no time is left of the {args.hook_limit}s hook limit; not started, NOT verified")
+        return hc.finish(None)
+    if bound["total_s"] > deadline:
         hc.note(
             f"the full tier can take up to {bound['total_s']:.0f}s, over the hook limit "
-            f"of {args.hook_limit}s; not started, NOT verified"
+            f"of {args.hook_limit}s (its deadline is {deadline}s); not started, NOT verified"
         )
         return hc.finish(None)
 
@@ -85,7 +98,7 @@ def main(argv: list[str], stdin: object) -> int:
     code, out = hc.call(
         args.verifyctl,
         ["--tree", tree, "decide", *flags, "--deadline", f"{deadline}s", "--output", str(output)],
-        args.hook_limit,
+        budget.left(args.hook_limit),
     )
     return hc.finish(hc.parse_decision(out) if code == 0 else None)
 

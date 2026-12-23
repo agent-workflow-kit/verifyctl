@@ -9,6 +9,8 @@ import json
 import re
 import subprocess
 import sys
+import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -17,6 +19,8 @@ from typing import Any
 # config sets a larger `kill_grace`.
 STOP_ALLOWANCE_S = 17
 MARGIN_S = 13
+# The largest `--hook-limit` the scripts accept (a day); anything else is "no decision".
+MAX_LIMIT_S = 86400
 
 
 def note(text: str) -> None:
@@ -29,15 +33,18 @@ def read_payload(stream: Any) -> dict[str, Any]:
     `cwd`, `session_id` and `stop_hook_active`. Anything else is an empty payload."""
     try:
         payload = json.loads(stream.read())
-    except ValueError:
+    except (OSError, ValueError, RecursionError):  # invalid UTF-8 is a ValueError
         return {}
     return payload if isinstance(payload, dict) else {}
 
 
 def tree_of(payload: dict[str, Any]) -> str | None:
     cwd = payload.get("cwd")
-    if isinstance(cwd, str) and cwd and Path(cwd).is_dir():
-        return cwd
+    try:
+        if isinstance(cwd, str) and cwd and Path(cwd).is_dir():
+            return cwd
+    except (OSError, ValueError):  # a name too long for the file system, a NUL
+        pass
     return None
 
 
@@ -48,17 +55,39 @@ def safe_name(session_id: object) -> str:
     return "session"
 
 
-def deadline_s(limit_s: int) -> int | None:
+def valid_limit(limit_s: int) -> bool:
+    return 1 <= limit_s <= MAX_LIMIT_S
+
+
+def deadline_s(limit_s: float) -> int | None:
     """The `--deadline` for a hook that the harness stops after `limit_s` seconds."""
-    value = limit_s - STOP_ALLOWANCE_S - MARGIN_S
+    value = int(limit_s) - STOP_ALLOWANCE_S - MARGIN_S
     return value if value >= 5 else None
 
 
-def call(exe: str, args: list[str], limit_s: int) -> tuple[int | None, str]:
+class Budget:
+    """The hook's time limit, counted from a monotonic start: what git, `last` and the dry run
+    use up is not available to the run."""
+
+    def __init__(self, limit_s: int) -> None:
+        self.limit_s = limit_s
+        self._start = time.monotonic()
+
+    def remaining(self) -> float:
+        return max(0.0, self.limit_s - (time.monotonic() - self._start))
+
+    def left(self, cap_s: float) -> float:
+        """The time for one call: `cap_s`, but never more than what remains (at least 1s)."""
+        return max(1.0, min(cap_s, self.remaining()))
+
+
+def call(exe: str, args: list[str], limit_s: float) -> tuple[int | None, str]:
     """Run `verifyctl`. Returns (exit code, stdout); the code is None if it had to be abandoned.
 
     Never SIGKILL: on our own timeout the child gets SIGTERM, which makes it stop the running
-    step and record `interrupted`; a second wait is all we do after that.
+    step and record `interrupted`; a second wait (at most 30s, and at most `limit_s`) is all we
+    do after that. A `verifyctl` that ignores SIGTERM is abandoned, not killed: it ends by its own
+    `--deadline`.
     """
     try:
         child = subprocess.Popen(
@@ -67,16 +96,17 @@ def call(exe: str, args: list[str], limit_s: int) -> tuple[int | None, str]:
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
+            errors="replace",  # repository output may not be UTF-8
         )
-    except OSError as exc:
-        note(f"cannot start {exe}: {exc.strerror}")
+    except (OSError, ValueError) as exc:
+        note(f"cannot start {exe}: {getattr(exc, 'strerror', None) or exc}")
         return None, ""
     try:
         out, _ = child.communicate(timeout=limit_s)
     except subprocess.TimeoutExpired:
         child.terminate()
         try:
-            out, _ = child.communicate(timeout=30)
+            out, _ = child.communicate(timeout=min(30.0, limit_s))
         except subprocess.TimeoutExpired:
             note("verifyctl did not stop after SIGTERM; abandoned, not verified")
             return None, ""
@@ -137,3 +167,13 @@ def finish(doc: dict[str, Any] | None) -> int:
     if not doc["verified"]:
         note(f"allowed but NOT verified (code {doc.get('code')}): {doc.get('reason')}")
     return 0
+
+
+def guarded(run: Callable[[], int]) -> int:
+    """Run a hook; whatever goes wrong inside it is "no decision" (exit 0, NOT verified), never
+    a traceback: a crashing hook must not look like a block or a pass."""
+    try:
+        return run()
+    except Exception as exc:  # noqa: BLE001 - the hook must always answer
+        note(f"internal error ({type(exc).__name__}); not verified")
+        return finish(None)

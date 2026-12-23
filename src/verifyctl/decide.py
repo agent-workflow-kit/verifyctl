@@ -17,12 +17,13 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import Any
 
-from verifyctl import counter, records, run, tree
+from verifyctl import counter, labels, records, run, tree
 from verifyctl.config import load_config
 from verifyctl.counter import Counters, TreeId, Unusable
 from verifyctl.errors import DeadlineExpired, ErrorCode, ExitCode, VerifyctlError
 from verifyctl.gateway import SubprocessGateway, SystemClock
 from verifyctl.hardgit import HardGit
+from verifyctl.logs import secret_values
 from verifyctl.output import SCHEMA_VERSION, printable
 from verifyctl.statedir import state_root
 
@@ -219,8 +220,23 @@ def _started(payload: dict[str, Any]) -> bool:
     return any(step["status"] != "not_run" for step in payload["steps"])
 
 
+def _labels(args: argparse.Namespace, config: Any) -> dict[str, str]:
+    """The labels as ``run`` stores them. With an unusable config no ``mask_env`` is known, so
+    nothing is echoed: a secret could not be masked. A key that holds a secret is a usage error
+    (``ValueError`` from ``labels.masked``), as for ``run``."""
+    if config is None:
+        return {}
+    return labels.masked(
+        getattr(args, "labels", None) or {}, secret_values(os.environ, config.mask_env)
+    )
+
+
 def _document(
-    args: argparse.Namespace, cap: int, made: Decision, payload: dict[str, Any] | None
+    args: argparse.Namespace,
+    cap: int,
+    made: Decision,
+    payload: dict[str, Any] | None,
+    echo: dict[str, str],
 ) -> dict[str, Any]:
     payload = payload or {}
     base = payload.get("base")
@@ -247,6 +263,7 @@ def _document(
         "exhausted": made.exhausted,
         "counted": made.counted,
         "summary": payload.get("summary") if result == "fail" else None,
+        "labels": echo,
     }
 
 
@@ -272,6 +289,10 @@ def execute(args: argparse.Namespace) -> run.Outcome:
     except VerifyctlError:
         config = None  # ``run`` reports it; the cap is then the default
     cap = _cap(args, config)
+    try:
+        echo = _labels(args, config)
+    except ValueError as error:
+        raise VerifyctlError(ErrorCode.USAGE, str(error)) from None
     warnings: list[str] = []
 
     if args.output is not None:
@@ -279,7 +300,7 @@ def execute(args: argparse.Namespace) -> run.Outcome:
             records.clear_output(args.output)
         except VerifyctlError as error:
             args.output = None  # nothing to write to
-            return _failed(args, cap, error, warnings)
+            return _failed(args, cap, error, warnings, echo)
 
     ident = _identify(args, config)
     counters = Counters(state_root(), ident, args.tier, SystemClock()) if ident else None
@@ -294,12 +315,12 @@ def execute(args: argparse.Namespace) -> run.Outcome:
     try:
         outcome = run.execute(args)
     except (Exception, KeyboardInterrupt) as error:  # a run that fails still has a document
-        return _failed(args, cap, error, warnings)
+        return _failed(args, cap, error, warnings, echo)
 
     # The counter is changed once, after the steps and before the tree lock is released.
     try:
         made = _count(args, outcome.payload, cap, counters, reset_failed, warnings)
-        document = _document(args, cap, made, outcome.payload)
+        document = _document(args, cap, made, outcome.payload, echo)
     except BaseException:
         outcome.release()
         raise
@@ -307,7 +328,11 @@ def execute(args: argparse.Namespace) -> run.Outcome:
 
 
 def _failed(
-    args: argparse.Namespace, cap: int, error: BaseException, warnings: list[str]
+    args: argparse.Namespace,
+    cap: int,
+    error: BaseException,
+    warnings: list[str],
+    echo: dict[str, str],
 ) -> run.Outcome:
     facts = Facts(None, _error_row(error), False)
     made = decision_for(facts, cap, args.partial, None, wrote=False)
@@ -318,7 +343,7 @@ def _failed(
         warnings = [*warnings, f"unexpected {type(error).__name__}"]
         if args.verbose:
             _show_traceback(error)
-    return _outcome(_document(args, cap, made, None), warnings)
+    return _outcome(_document(args, cap, made, None, echo), warnings)
 
 
 def _show_traceback(error: BaseException) -> None:

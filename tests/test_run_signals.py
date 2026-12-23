@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 
 from tests import schema_util
-from tests.run_util import ID, project, record_dirs, statuses, touch
+from tests.run_util import ID, project, record_dirs, statuses, touch, without_empty_labels
 from verifyctl.gateway import ChildSpec, SubprocessGateway
 
 TEXT = """\
@@ -71,5 +71,5 @@ def test_a_signal_during_a_step_stops_it_skips_the_rest_and_records_interrupted(
     assert json.loads(out.read_text()) == document
     (directory,) = record_dirs(ID)
     record = json.loads((directory / "record.json").read_text())
-    assert record == document and record["finished"] is not None
+    assert record == without_empty_labels(document) and record["finished"] is not None
     assert child.stderr.read() == b""

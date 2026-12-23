@@ -18,7 +18,7 @@ document and in the installed `verifyctl`: `decide`, `--summary`, `declaration_p
 **Further post-1.0 additions** (issues #69, #72 to #77 and #79) are specified the same way: each
 has a "Planned" note naming its issue, which the implementing pull request removes. They are the
 [repository binding and `repo_defaults`](#binding-an-entry-to-its-repository) (#69, done),
-[hooks](#hooks) (#72), [labels](#labels) (#73), the [`runs`](#runs) command (#74),
+[hooks](#hooks) (#72), [labels](#labels) (#73, done), the [`runs`](#runs) command (#74),
 [`validate --probe`](#validate) (#75), [parallel packages](#parallel-packages) (#76),
 [`globs`](#globs) (#77, done) and the [per-repo overrides](#config) (#79). Each is additive: a new
 optional key, flag, field or command, or a new `reason` of `fail`; none changes what an existing
@@ -763,9 +763,6 @@ SIGINT or SIGHUP afterwards acts as a second signal.
 
 #### Labels
 
-> **Planned, not yet implemented (issue #73).** Specified ahead of the code; the implementing
-> pull request removes this note.
-
 `--label KEY=VALUE` (on `run` and [`decide`](#decide); repeatable; a usage error with `--dry-run`)
 attaches a short caller-chosen label to the run, so that a result, a record and a
 [listing](#runs) can be matched to the caller's own context (the name of a task, a hook).
@@ -775,15 +772,20 @@ attaches a short caller-chosen label to the run, so that a result, a record and 
   `=`, an empty value or any other character is a usage error (nothing runs). The first `=` splits.
 - **Masked.** A value is masked like step output ([Masking](#masking), with the `mask_env` of the
   config) before it is used anywhere, so a token passed by mistake is `[masked]` in the result,
-  the record and every listing. The masked form is the stored form; masking is not an error. A
-  masked value can be longer than the 128 characters given (`[masked]` replaces a shorter token),
-  so the schemas bound a stored value at 1024 characters; `runs --label` matches the stored form.
+  the record and every listing. The masked form is the stored form; masking a value is not an
+  error. A key is never masked: a key that holds a configured secret is a usage error (nothing
+  runs), and its message repeats neither key nor value (it names the position of the label). The
+  schemas bound a stored value at 1024 characters, which is headroom over the 128 given; masking
+  never lengthens a value. `runs --label` matches the stored form.
 - **Output.** `labels` is an object of key to value, `{}` when none was given, in the printed run
   result (not in a dry run, which takes no label), [`decide`'s document](#decide) (in every
-  document, also when no run started: it echoes what was given, masked) and `show-run`. Values
+  document, also when no run started: it echoes what was given, masked; `{}` when the config
+  cannot be loaded, because then no `mask_env` is known and nothing is echoed) and `show-run`. Values
   are `x-untrusted`: a caller may have built them from text it did not write. In `record.json`
   `labels` is written **only when there is at least one**, so a run that uses no label stays
-  readable by an earlier 1.x version; a record without it reads as `{}`.
+  readable by an earlier 1.x version; a record without it reads as `{}`. `schemas/cli/run.json`
+  describes both the printed result and the record, so it keeps `labels` optional and cannot
+  enforce that the printed result always has it; `schemas/cli/decide.json` requires it.
 - **No effect.** A label does not change the result, the [declaration digest](#declaration-digest),
   the counter key of `decide`, the lock, the steps' or hooks' environment, or any exit code. It is
   not written to `log.jsonl` (which holds ids, outcomes and counts).

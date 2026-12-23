@@ -295,6 +295,9 @@
         }
       ],
       "description": "Only with --summary, never in record.json: null unless the result is fail with a started failing step."
+    },
+    "labels": {
+      "$ref": "../defs.json#/$defs/labels"
     }
   },
   "allOf": [

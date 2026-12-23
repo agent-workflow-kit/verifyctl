@@ -492,6 +492,24 @@ def _max_attempts(value: str | None) -> int | None:
     return int(value)
 
 
+def _config_from_environment(args: argparse.Namespace) -> None:
+    """``VERIFYCTL_CONFIG`` names the config file when ``--config`` does not (#78, D53).
+
+    It is the only variable read as a setting. It is held to ``--config``'s rules and one more:
+    an absolute path, because a relative one would be read against the current directory, which
+    may be a tree that supplies a config of its own. The message names the variable, not the value.
+    """
+    value = os.environ.get("VERIFYCTL_CONFIG")
+    if value is None:
+        return
+    if not os.path.isabs(value) or not os.path.exists(value) or os.path.isdir(value):
+        raise _UsageError(
+            "VERIFYCTL_CONFIG must be the absolute path of an existing config file"
+            " (unset it to use the default)"
+        )
+    args.config = value
+
+
 def _check(args: argparse.Namespace, usage: str) -> None:
     """The flag rules that argparse does not express."""
     if args.version and args.command is not None:
@@ -502,6 +520,8 @@ def _check(args: argparse.Namespace, usage: str) -> None:
         raise _UsageError("--verbose and --quiet cannot be combined")
     if args.config is not None and (not os.path.exists(args.config) or os.path.isdir(args.config)):
         raise _UsageError(f"--config does not name a file: {args.config}")
+    if args.config is None:
+        _config_from_environment(args)
     if args.command == "schema" and args.list == (args.name is not None):
         raise _UsageError("schema takes a NAME or --list, not both and not neither", usage)
     if args.command == "prune":

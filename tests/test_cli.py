@@ -857,3 +857,183 @@ def test_an_interrupt_while_the_result_is_written(flags: list[str], unbuffered: 
     child.signal_group(signal.SIGINT)
     assert child.wait(timeout=60) == 1
     assert child.stderr.read() == b""
+
+
+# --- VERIFYCTL_CONFIG (#78) ---
+
+
+def test_the_variable_names_the_config(
+    seen: list[argparse.Namespace], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "c.yaml"
+    path.write_text("{}\n")
+    monkeypatch.setenv("VERIFYCTL_CONFIG", str(path))
+    assert cli.main(["validate"]) == 0
+    assert seen[0].config == str(path)
+
+
+def test_the_flag_beats_the_variable(
+    seen: list[argparse.Namespace], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    flag, variable = tmp_path / "flag.yaml", tmp_path / "var.yaml"
+    flag.write_text("{}\n")
+    variable.write_text("{}\n")
+    monkeypatch.setenv("VERIFYCTL_CONFIG", str(variable))
+    assert cli.main(["--config", str(flag), "validate"]) == 0
+    assert seen[0].config == str(flag)
+
+
+def test_the_flag_beats_a_bad_variable(
+    seen: list[argparse.Namespace], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    flag = tmp_path / "flag.yaml"
+    flag.write_text("{}\n")
+    monkeypatch.setenv("VERIFYCTL_CONFIG", "relative.yaml")  # not looked at: the flag decides
+    assert cli.main(["validate", "--config", str(flag)]) == 0
+    assert seen[0].config == str(flag)
+
+
+def test_an_unset_variable_changes_nothing(
+    seen: list[argparse.Namespace], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("VERIFYCTL_CONFIG", raising=False)
+    assert cli.main(["validate"]) == 0
+    assert seen[0].config is None
+
+
+@pytest.mark.parametrize("command", sorted(COMMANDS))
+def test_every_command_validates_the_variable(
+    command: str,
+    seen: list[argparse.Namespace],
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # COMMANDS holds a complete, valid argv for each command, so the usage error can only come
+    # from the variable.
+    monkeypatch.setenv("VERIFYCTL_CONFIG", "secret-name.yaml")
+    assert cli.main(["--json", *COMMANDS[command]]) == 2
+    out = capsys.readouterr().out
+    error = error_of(out)
+    assert error["code"] == "usage" and "VERIFYCTL_CONFIG" in error["message"]
+    assert "secret-name" not in out
+    assert seen == []
+
+
+@pytest.mark.parametrize("command", ["validate", "show-declaration", "last", "show-run", "schema"])
+def test_commands_use_a_good_variable(
+    command: str,
+    seen: list[argparse.Namespace],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    path = tmp_path / "c.yaml"
+    path.write_text("{}\n")
+    monkeypatch.setenv("VERIFYCTL_CONFIG", str(path))
+    assert cli.main(COMMANDS[command]) == 0
+    assert seen[0].config == str(path)
+
+
+def test_version_with_a_bad_variable_is_a_usage_error(
+    seen: list[argparse.Namespace],
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("VERIFYCTL_CONFIG", "relative.yaml")
+    assert cli.main(["--json", "--version"]) == 2
+    error = error_of(capsys.readouterr().out)
+    assert error["code"] == "usage" and "VERIFYCTL_CONFIG" in error["message"]
+    assert seen == []
+
+
+def test_version_with_a_good_variable_prints_the_version(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "c.yaml"
+    path.write_text("{}\n")
+    monkeypatch.setenv("VERIFYCTL_CONFIG", str(path))
+    assert cli.main(["--version"]) == 0
+    assert capsys.readouterr().out == f"verifyctl {__version__}\n"
+
+
+@pytest.mark.parametrize("kind", ["empty", "relative", "dot", "missing", "directory", "dangling"])
+def test_a_bad_variable_is_a_usage_error_naming_the_variable_not_its_value(
+    kind: str,
+    seen: list[argparse.Namespace],
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    dangling = tmp_path / "dangling.yaml"
+    dangling.symlink_to(tmp_path / "gone.yaml")
+    value = {
+        "empty": "",
+        "relative": "secret-name.yaml",
+        "dot": "./secret-name.yaml",
+        "missing": str(tmp_path / "secret-name.yaml"),
+        "directory": str(tmp_path),
+        "dangling": str(dangling),
+    }[kind]
+    monkeypatch.setenv("VERIFYCTL_CONFIG", value)
+    assert cli.main(["--json", "validate"]) == 2
+    out = capsys.readouterr().out
+    error = error_of(out)
+    assert error["code"] == "usage" and "VERIFYCTL_CONFIG" in error["message"]
+    assert "secret-name" not in out and str(tmp_path) not in out
+    assert seen == []
+
+
+def test_a_relative_variable_is_refused_even_if_the_file_exists_in_the_cwd(
+    seen: list[argparse.Namespace],
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    (tmp_path / "c.yaml").write_text("{}\n")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("VERIFYCTL_CONFIG", "c.yaml")
+    assert cli.main(["--json", "validate"]) == 2
+    assert error_of(capsys.readouterr().out)["code"] == "usage"
+    assert seen == []
+
+
+def test_a_symlink_to_a_file_is_accepted_like_the_flag(
+    seen: list[argparse.Namespace], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    target, link = tmp_path / "real.yaml", tmp_path / "link.yaml"
+    target.write_text("{}\n")
+    link.symlink_to(target)
+    monkeypatch.setenv("VERIFYCTL_CONFIG", str(link))
+    assert cli.main(["validate"]) == 0
+    assert seen[0].config == str(link)
+
+
+@pytest.mark.parametrize("value", ["", "relative.yaml", "/nonexistent/x.yaml"])
+@pytest.mark.parametrize("argv", [["--help"], ["validate", "--help"], ["run", "-h"]])
+def test_help_still_exits_zero_with_a_bad_variable(
+    argv: list[str],
+    value: str,
+    seen: list[argparse.Namespace],
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("VERIFYCTL_CONFIG", value)
+    assert cli.main(argv) == 0
+    assert "usage" in capsys.readouterr().out.lower()
+    assert seen == []
+
+
+def test_no_other_variable_is_a_setting(
+    seen: list[argparse.Namespace], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for name in (
+        "VERIFYCTL_CONFIG_FILE",
+        "VERIFYCTL_ENABLED",
+        "VERIFYCTL_TREE",
+        "VERIFYCTL_STATE",
+        "VERIFYCTL_STEP_WRAPPER",
+        "VERIFYCTL_DROP_ENV",
+        "VERIFYCTL_RETENTION",
+    ):
+        monkeypatch.setenv(name, str(tmp_path / "nope"))
+    assert cli.main(["validate"]) == 0
+    assert seen[0].config is None and seen[0].tree is None

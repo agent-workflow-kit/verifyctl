@@ -385,6 +385,15 @@ nothing but the record's `hooks.post_run` and a warning. A hook is not run throu
 wrapper, so one that reads or runs anything in the tree is unconfined repository code. A
 committed declaration cannot set a hook. See [`docs/interface.md`](docs/interface.md#hooks).
 
+**Parallel packages.** Opt-in twice: the declaration sets `parallel_packages: true` and the user
+config sets `max_parallel` above 1 (1 to 16, default 1, also per repo). Then up to that many
+independent packages run at the same time, each package's steps still in order; a package starts
+after the packages it depends on have ended (failed or not), the repo-wide steps run first, and
+`steps`, the summary and `decide` stay in the serial order. A failing step stops nothing, a signal
+or `--deadline` stops every running step, and the result has `concurrency`, only for a declaration
+that opted in. Steps share the machine and the tree: the repository promises that its packages do
+not write the same files. See [`docs/interface.md`](docs/interface.md#parallel-packages).
+
 **Keeping the result.** `--json` prints the result on stdout. `--output FILE` also writes it to
 a file, which should be outside the working tree: a file inside it makes the tree dirty and
 changes what is selected. It also survives the caller's stdout handling:
@@ -490,6 +499,11 @@ commands and flags arrive in minor versions; what is breaking and what is additi
 
 - [`docs/interface.md`](docs/interface.md): the normative command line, files and JSON.
 - [`docs/design.md`](docs/design.md): decisions; [`docs/plan.md`](docs/plan.md): order of work.
+- [`docs/hooks.md`](docs/hooks.md): a cookbook for Stop-type hooks that call `decide`, and for
+  `verifyctl`'s own `pre_run` and `post_run` hooks;
+  [`docs/policy-feed.md`](docs/policy-feed.md): how a result feeds a policy tool;
+  [`docs/declaration-skeletons.md`](docs/declaration-skeletons.md): starting points for a
+  declaration (`examples/skeletons/`; nothing is detected or enabled for you).
 - [`schemas/`](schemas/) and [`examples/`](examples/), including a small
   [example caller](examples/caller/) (a lead and workers) that uses only the command line.
 - awkit [architecture](https://github.com/agent-workflow-kit/awkit-docs/blob/main/architecture.md)

@@ -291,6 +291,8 @@ def digest(loaded: Loaded, config: Config, repo_id: str | None) -> str | None:
     wrapper = config.repo(repo_id).step_wrapper
     if wrapper:  # only when set: a setup without one keeps its digests
         form["step_wrapper"] = list(wrapper)
+    if declared.parallel_packages:  # only when true (#76): other declarations keep their digests
+        form["parallel_packages"] = True
     text = json.dumps(form, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
     return DIGEST_PREFIX + hashlib.sha256(text.encode("ascii")).hexdigest()
 

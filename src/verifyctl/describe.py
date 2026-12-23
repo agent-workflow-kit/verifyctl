@@ -306,10 +306,14 @@ def _document(declared: Declaration, timeouts: Mapping[str, float]) -> dict[str,
             }
             for name, package in declared.packages.items()
         }
+    if declared.parallel_packages:  # only when true (#76), so other documents stay as they were
+        document["parallel_packages"] = True
     return document
 
 
 def _step_lines(document: Mapping[str, Any]) -> Iterable[str]:
+    if document.get("parallel_packages"):
+        yield "parallel_packages: true"
     owners = [("", document)]
     for name, package in document.get("packages", {}).items():
         if "paths" in package:

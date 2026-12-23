@@ -140,6 +140,7 @@ Argv = Annotated[
     AfterValidator(_wrapper),
 ]
 EnvName = Annotated[str, AfterValidator(_env_name), Encodable]
+MaxParallel = Annotated[int, Field(ge=1, le=16)]
 
 
 class _Model(BaseModel):
@@ -192,6 +193,9 @@ class RepoEntry(_Model):
     kill_grace: Positive | None = None
     # Names added to the global ``drop_env`` for this repository, never removed from it.
     extra_drop_env: list[EnvName] | None = None
+    # How many packages of a ``parallel_packages`` declaration run at once for this repository
+    # (#76); replaces the global value.
+    max_parallel: MaxParallel | None = None
     # User config only (interface.md, Hooks, #72); the effective value is ``Config.hooks_for``.
     hooks: Hooks | None = None
 
@@ -216,6 +220,8 @@ class Config(_Model):
     log_max_bytes: LogMaxBytes = 5 * 1024 * 1024
     retention: Annotated[float, BeforeValidator(_retention)] = 30 * 86400.0
     max_attempts: Annotated[int, Field(ge=1, le=20)] = 3
+    # Above 1 lets a ``parallel_packages`` declaration run packages at the same time (#76).
+    max_parallel: MaxParallel = 1
     git_bin: Annotated[str, AfterValidator(_git_bin), Encodable] | None = None
     mask_env: list[EnvName] = Field(
         default_factory=lambda: [
@@ -270,6 +276,10 @@ class Config(_Model):
     def kill_grace_for(self, repo_id: str | None) -> float:
         own = self.repo(repo_id).kill_grace
         return self.kill_grace if own is None else own
+
+    def max_parallel_for(self, repo_id: str | None) -> int:
+        own = self.repo(repo_id).max_parallel
+        return self.max_parallel if own is None else own
 
     def drop_env_for(self, repo_id: str | None) -> list[str]:
         """The global ``drop_env`` plus the entry's ``extra_drop_env``, without duplicates."""

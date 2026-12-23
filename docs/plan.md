@@ -42,7 +42,12 @@ D45); every issue is a `feat` and additive. Dependencies decide the order:
 | 5 | #59 | `changed_files` in the result | none |
 | 6 | #64 | `show-run` | #56 (log-tail helper) |
 | 7 | #60 (done) | `--deadline`, reason `deadline`, the hooks and worktree section | #55 for `decide`; verifies against a real second worktree |
-| 8 | #61, #62, #63 | docs and examples only: a suggest-a-declaration guide (no detecting command), a cookbook, a feed for a policy tool; they live in `docs/hooks.md` and `examples/hooks/` | the code above |
+| 8 | #61, #62, #63 | docs and examples only: a suggest-a-declaration guide (no detecting command), a cookbook, a feed for a policy tool; they live in `docs/hooks.md`, `docs/policy-feed.md`, `docs/declaration-skeletons.md` and `examples/` (`hooks/`, `policy/`, `skeletons/`) | the code above |
+
+The three docs issues are delivered by one pull request: [`hooks.md`](hooks.md) (#62),
+[`policy-feed.md`](policy-feed.md) (#63) and [`declaration-skeletons.md`](declaration-skeletons.md)
+(#61: examples only, no command), with the files under `examples/hooks/`, `examples/policy/`
+and `examples/skeletons/`.
 
 Issues #55 to #58 form the first release group, then #59, #64, #60 and the docs; #57 and #58 share the
 config and digest code, so they are not run in parallel. Each pull request removes the Planned
@@ -63,13 +68,13 @@ to land with the code):
 |---|---|---|---|
 | 1 | #69 (done) | `clone` as a binding on any entry (structural comparison, fail closed), `repo_defaults` per key, `require_clone` (D46) | none; security work, so first; `repo_defaults` is where #72 adds `hooks` |
 | 2 | #78 | `VERIFYCTL_CONFIG` only, absolute path (D53) | none; touches `cli` and `config` |
-| 3 | #79 (done) | per-repo `log_max_bytes`, `kill_grace`, `extra_drop_env` (D54); `max_parallel` lands with #76 | after #69 and #78 (same config code and schema) |
+| 3 | #79 (done) | per-repo `log_max_bytes`, `kill_grace`, `extra_drop_env` (D54); `max_parallel` landed with #76 | after #69 and #78 (same config code and schema) |
 | 4 | #73 (done) | `--label`, `labels` | none |
 | 5 | #74 (done) | `runs` | after #73 for `--label` filtering (done) |
 | 6 | #77 (done) | `globs`, dry-run `selection` | none; changes `declaration`, `select` and the digest |
 | 7 | #72 (done) | hooks, `hook_failed`, `hooks_s` | after #69 (`repo_defaults`); uses the runner and the lock entry; touches `run`, `decide`, `show-run` |
 | 8 | #75 (done) | `validate --probe`, in one pull request | after #77 (`glob_unmatched`) and #72 (hook lookups): the whole feature is one change |
-| 9 | #76 | parallel packages, with the append-only lock form defined first | last and the largest; after #72 and #79; may be cut or deferred if the single-thread supervision rewrite is not safe |
+| 9 | #76 (done) | parallel packages: the append-only lock form first, then step tasks supervised by one `Loop` and the scheduler | last and the largest; after #72 and #79; built (single-thread supervision proved safe) |
 | 10 | #85 (done) | a bare repository as a bound `clone` (D46, cases 16 to 19); `tree` only | after #69 |
 
 Issues #69, #72 and #76 are the ones that touch behaviour of a run and need a live check; the

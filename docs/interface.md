@@ -19,8 +19,8 @@ document and in the installed `verifyctl`: `decide`, `--summary`, `declaration_p
 has a "Planned" note naming its issue, which the implementing pull request removes. They are the
 [repository binding and `repo_defaults`](#binding-an-entry-to-its-repository) (#69, done),
 [hooks](#hooks) (#72, done), [labels](#labels) (#73, done), the [`runs`](#runs) command (#74, done),
-[`validate --probe`](#validate) (#75, done), [parallel packages](#parallel-packages) (#76),
-[`globs`](#globs) (#77, done) and the [per-repo overrides](#config) (#79). Each is additive: a new
+[`validate --probe`](#validate) (#75, done), [parallel packages](#parallel-packages) (#76, done),
+[`globs`](#globs) (#77, done) and the [per-repo overrides](#config) (#79, done). Each is additive: a new
 optional key, flag, field or command, or a new `reason` of `fail`; none changes what an existing
 configuration, declaration or call does.
 
@@ -914,10 +914,6 @@ prevents that.
 
 #### Parallel packages
 
-> **Planned, not yet implemented (issue #76).** Specified ahead of the code; the implementing
-> pull request removes this note. It is the last of the additions and may be cut or deferred if
-> the implementation shows that supervising several steps from one thread is not safe.
-
 By default steps run one after another, and that is unchanged. A declaration may allow
 **packages** that do not depend on each other to run at the same time, to shorten a tier.
 
@@ -939,9 +935,12 @@ By default steps run one after another, and that is unchanged. A declaration may
   whatever finished first; so are `packages`, `missing` and every list derived from them, the
   failure summary and a `decide` document. A record written while packages are still running
   shows a step that has not ended as `not_run`. The result has `concurrency`, the limit that was in
-  force (an integer; 1 when `max_parallel` is 1), and **only for a run whose declaration opted in**,
-  so the result of every other run is unchanged. In `record.json` it is written under the same
-  condition, so a run that did not opt in stays readable by an earlier 1.x version.
+  force (an integer; 1 when `max_parallel` is 1), and **only for a run whose declaration opted in**
+  (`parallel_packages: true`), so the result of every other run is unchanged. In `record.json` it is
+  written under the same condition, so a run that did not opt in stays readable by an earlier 1.x
+  version. A run with `max_parallel: 1` runs exactly as the sequential run does (the old lock form
+  too) and only adds `concurrency: 1`. The warnings of the steps are in the serial order of the
+  steps. A [dry run](#run) does not show `concurrency`.
 - **Failure and stop.** A failing step does not stop the others. A signal or the
   [deadline](#deadline) stops **every** running step at once, each in its own process group as
   [Step execution](#step-execution) says (the stop takes the repository's `kill_grace` plus up to 7 seconds in
@@ -954,14 +953,17 @@ By default steps run one after another, and that is unchanged. A declaration may
   16 x (`log_max_bytes` + 64 KiB): with a raised `log_max_bytes` the product, not the single
   limit, is what a run can hold.
 - **Lock.** The tree lock stays one per tree and is held for the whole run. A run that opted in
-  records every running step in the lock file in a **torn-tolerant form**: the file holds one
+  (that is, `max_parallel` above 1) records every running step in the lock file in a
+  **torn-tolerant form**: the file holds one
   self-contained JSON entry per line, each line ending with a newline; a reader accepts every
   whole line that parses strictly and **ignores a torn final line**. A step is added by one
   append (a single write at the end), and its removal is a further line that names the ended
   session, never an in-place edit; when no step is running the file is truncated to empty in one
-  call, and a file that has grown past 16 KiB is rewritten by writing the live entries first and
-  truncating afterwards (a kill in between leaves extra whole lines of ended steps, which are
-  harmless because an entry only counts when it is verifiably alive, and never loses a live one).
+  call, and a file that has grown past 16 KiB is compacted: a copy of the live entries is first
+  appended at the end, then the head is overwritten with them and the file truncated after them
+  (a kill in between leaves extra whole lines of ended steps and a fragment of a line, which are
+  ignored or harmless because an entry only counts when it is verifiably alive, and never loses a
+  live one: each is whole in the head or in the copy at every moment).
   The lock file cannot be replaced by a rename (the `flock` is on its inode), which is why the
   form is append-only. After a harness kill the next run is `stale_step` while any entry is
   verifiably alive. A run that does not opt in keeps the exact single-entry form of 1.x, hooks
@@ -1106,7 +1108,8 @@ does not print a committed file of a repository that is not enabled. It exits 0 
 declaration and 10 without one; in both cases the JSON result is printed. Without one,
 `source` is `none`, `declaration` is null and `reason` is `no_declaration` or `not_enabled`
 (null with a declaration).
-A package with only `globs` has no `paths` key in the output. The JSON form carries the declared
+A package with only `globs` has no `paths` key in the output. A declaration that sets
+`parallel_packages: true` prints it as `parallel_packages: true`; one that does not has no such key. The JSON form carries the declared
 text as JSON escapes it (a glob with a bidirectional or zero-width character shows as a `\u`
 escape); the human form is cleaned, as the dry-run `selection` is (U+FFFD).
 Schema: [`schemas/cli/show-declaration.json`](../schemas/cli/show-declaration.json).
@@ -2294,7 +2297,7 @@ repos:
     log_max_bytes: 10485760    # per-repo overrides (#79)
     kill_grace: 30s
     extra_drop_env: [AWS_PROFILE]
-    # max_parallel: 4         # planned: #76, refused until then
+    max_parallel: 4            # packages at once, for a parallel_packages declaration (#76)
   local/notes:
     clone: ~/src/notes         # required for local/ ids; on other ids it binds the entry (#69)
     declaration:
@@ -2306,13 +2309,15 @@ repos:
 A `repos.<id>` entry may hold `enabled`, `declaration`, `clone` (required for `local/` ids, a binding on others), `step_timeout`,
 `declaration_policy` (`working_tree` or `base_only`, [Declaration policy](#declaration-policy)),
 `step_wrapper` ([Step wrapper](#step-wrapper)) and the per-repo overrides (below)
-`log_max_bytes`, `kill_grace` and `extra_drop_env`. These exist only in user config; the
+`log_max_bytes`, `kill_grace`, `extra_drop_env` and `max_parallel`. These exist only in user config; the
 declaration file has no key for them, and an older `verifyctl` rejects them.
 
-**Per-repo overrides (#79).** Three values may be set per repository (`repos.<id>`), all user config only, and each is read with
+**Per-repo overrides (#79, #76).** Four values may be set per repository (`repos.<id>`), all user config only, and each is read with
 the validation of the global key of the same name (a per-repo value has the same bounds, so it
 cannot exceed a hard limit the global one has):
 
+- `max_parallel` (an integer, 1 to 16) **replaces** the global value for that repository
+  ([Parallel packages](#parallel-packages), #76).
 - `log_max_bytes` (an integer, 1024 to 1000000000000) and `kill_grace` (a duration above zero)
   **replace** the global value for that repository. Nothing in a command line sets them. A
   repository with verbose output needs a larger log than the global limit, one with a slow
@@ -2333,14 +2338,13 @@ cannot exceed a hard limit the global one has):
   code goes in the global `drop_env`.
 - Not accepted, with the reasons in [design.md](design.md) (D54): `max_attempts`, `lock_wait`,
   `retention`, `mask_env`, `git_bin`, a default tier, a default `--deadline` and a per-repo
-  `hook_timeout`; each is refused as an unknown key. `max_parallel` per repo lands with #76.
+  `hook_timeout`; each is refused as an unknown key. `max_parallel` per repo is accepted (#76).
 
 **Planned additions** (the implementing pull request of each removes its mention):
 
 - `repo_defaults.hooks` ([Hooks](#hooks), #72); the other `repo_defaults` keys and the binding
   (`clone` on any entry) are done (#69).
 - `repos.<id>.hooks` (`pre_run`, `post_run`) and the top-level `hook_timeout` ([Hooks](#hooks), #72).
-- `max_parallel` (1 to 16, default 1), top level and per repo ([Parallel packages](#parallel-packages), #76; it lands with that issue, not with #79).
 - The per-repo overrides merge across `config.d/` drop-ins as the existing keys do (maps merge,
   lists and scalars are replaced).
 
@@ -2411,6 +2415,8 @@ The `VERIFYCTL_*` variables that [steps receive](#step-environment) are outputs,
 (`VERIFYCTL_CONFIG` is the one setting, and no step is given it by `verifyctl`).
 
 ## Calling from a hook
+
+Tested examples for the steps below are in the [hooks cookbook](hooks.md).
 
 A harness that runs a command when a session or a subagent is about to stop (a Stop-type hook)
 is a caller like any other; `verifyctl` knows nothing of it and takes no input from it. What

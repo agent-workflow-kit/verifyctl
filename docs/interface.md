@@ -1097,7 +1097,7 @@ verified** although nothing failed. `reason` is null only for `pass`.
 | `pass` | null | at least one step ran, every step passed, every selected package declares the tier | 0 |
 | `fail` | `step_failed` | any step failed, timed out or could not start | 12 |
 | `fail` | `interrupted` | SIGINT, SIGTERM or SIGHUP after the first step started | 12 |
-| `fail` | `deadline` | `--deadline` expired after the first step started (#60) | 12 |
+| `fail` | `deadline` | `--deadline` expired after the first step started, or after the record was written and before any step (#60) | 12 |
 | `fail` | `incomplete` | only in a stored record: the process died without finishing | - |
 | `not_declared` | `no_declaration` | neither a user-config declaration nor a committed file | 10 |
 | `not_declared` | `not_enabled` | a committed file exists and the repo is not enabled or has no repo id | 10 |
@@ -1756,7 +1756,8 @@ tests against real `git worktree add` worktrees under a root outside the reposit
   repo id, commit and declaration, not at a tree), `last --repo` and `show-run` still answer
   from it. A `prune` of an `incomplete` run whose tree is gone does not know whether the run is
   going (the tree's lock cannot be found); it only touches runs older than its age, and it keeps
-  the newest clean pass of the repo id and tier whatever its age or tree. A `decide` counter of
+  the newest clean pass of the repo id and tier whatever its age or tree, and the newest clean
+  pass of each of the three newest declarations (`records.KEPT_DECLARATIONS`). A `decide` counter of
   a removed tree stays until `prune` removes it (when its last update is older than the age).
 - A repository with no remote needs a `local/<name>` entry whose `clone` is the root of the main
   checkout or of any worktree of it; without one it has no repo id and nothing is declared

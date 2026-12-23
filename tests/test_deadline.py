@@ -11,6 +11,7 @@ import os
 import time
 from collections.abc import Callable
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -267,13 +268,41 @@ def test_a_deadline_during_the_lock_wait_is_interrupted_not_busy(
         real_sleep(min(seconds, 0.01))
         jump()
 
-    monkeypatch.setattr(lock.time, "sleep", sleep_then_jump)
+    # Only the lock's own wait moves the clock (a global ``time.sleep`` patch would also fire
+    # before the lock is asked for, and the wait itself would not be what the test sees).
+    monkeypatch.setattr(
+        lock, "time", SimpleNamespace(sleep=sleep_then_jump, monotonic=time.monotonic)
+    )
     with lock.acquire(str(state_root()), str(repo), 0, lambda: False):
         document, _ = verify(
             capsys, "run", "--tier", "lite", "--wait", "5m", "--deadline", "5m", code=12
         )
     assert document["error"]["code"] == "interrupted"
     assert "deadline" in document["error"]["message"]
+    assert document["error"]["message"] != "interrupted"
+
+
+def test_decide_names_the_deadline_when_it_ends_the_lock_wait(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from verifyctl import lock
+
+    repo = project(tmp_path, monkeypatch, TWO)
+    touch(repo)
+    real_sleep = time.sleep
+
+    def sleep_then_jump(seconds: float) -> None:
+        real_sleep(min(seconds, 0.01))
+        jump()
+
+    # Only the lock's own wait moves the clock (a global ``time.sleep`` patch would also fire
+    # before the lock is asked for, and the wait itself would not be what the test sees).
+    monkeypatch.setattr(
+        lock, "time", SimpleNamespace(sleep=sleep_then_jump, monotonic=time.monotonic)
+    )
+    with lock.acquire(str(state_root()), str(repo), 0, lambda: False):
+        document = decide_run(capsys, "--tier", "lite", "--wait", "5m", "--deadline", "5m")
+    assert document["code"] == "deadline"
 
 
 def test_a_lock_wait_shorter_than_the_deadline_is_still_busy(
@@ -490,3 +519,23 @@ def test_the_error_class_of_a_deadline_is_an_interrupted_error() -> None:
     assert error.code is errors.ErrorCode.INTERRUPTED and error.reason is None
     assert error.exit_code is errors.ExitCode.FAIL
     assert "deadline" in error.message
+
+
+def test_a_deadline_does_not_count_once_the_last_step_has_exited_even_with_a_child_left(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The first process of the last step exits 0 and leaves a child that ignores TERM; the
+    deadline passes while that is cleaned up. The step ended: the run passes (D43)."""
+    declaration = (
+        "version: 1\nlite:\n"
+        "  - {name: only, run: [sh, -c, '(trap \"\" TERM; exec sleep 20) & exit 0']}\n"
+    )
+    repo = project(tmp_path, monkeypatch, declaration, kill_grace="1s")
+    touch(repo)
+    from verifyctl import runner
+
+    # the first process has exited: the clock passes the deadline in the window before clean-up
+    after(runner.StepRunner, "_watch", jump, monkeypatch)
+    document, _ = verify(capsys, "run", "--tier", "lite", "--deadline", "5m")
+    assert (document["result"], document["reason"]) == ("pass", None)
+    assert statuses(document) == ["pass"]

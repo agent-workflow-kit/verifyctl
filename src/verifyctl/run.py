@@ -371,7 +371,16 @@ def _execute_steps(
             if interrupts.count:
                 break  # the rest stay not_run
             result, log_path, cut, text = _run_step(
-                runner, run, lease, step, context, index + 1, run_dir, secrets, warnings
+                runner,
+                run,
+                lease,
+                step,
+                context,
+                index + 1,
+                run_dir,
+                secrets,
+                warnings,
+                last=index + 1 == len(plan),
             )
             if text is not None:
                 texts[index] = text
@@ -459,6 +468,8 @@ def _run_step(
     run_dir: records.RunDir,
     secrets: tuple[str, ...],
     warnings: list[str],
+    *,
+    last: bool = False,
 ) -> tuple[StepResult, str | None, bool, bytes | None]:
     # An earlier step can have replaced the directory: it is resolved again when the step starts.
     if declaration.resolve_dir(run.root, step.dir) is None:
@@ -474,7 +485,7 @@ def _run_step(
         )
     log = StepLog(run.config.log_max_bytes, secrets)
     result = runner.run(
-        step, context, sink=log.write, observer=lock.LeaseObserver(lease, run.run_id)
+        step, context, sink=log.write, observer=lock.LeaseObserver(lease, run.run_id), last=last
     )
     if result.status is StepStatus.NOT_RUN:
         return result, None, False, None

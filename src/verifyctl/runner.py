@@ -304,9 +304,14 @@ class StepRunner:
         # TODO(#11): the log writer (bounded buffer, cleaning, masking) is this sink.
         sink: Callable[[bytes], object] = _discard,
         observer: StepObserver | None = None,
+        *,
+        last: bool = False,
     ) -> StepResult:
         """Run ``step`` and return once its processes are stopped. ``sink`` gets the raw output,
-        stdout and stderr joined. If it raises, the step is killed and the error propagates."""
+        stdout and stderr joined. If it raises, the step is killed and the error propagates.
+
+        ``last``: nothing follows this step, so a ``--deadline`` that expires after its first
+        process exited on its own counts for nothing (the clean-up reads must not latch it)."""
         if self._interrupts.count:
             return StepResult(StepStatus.NOT_RUN)
         began = self._clock.monotonic()
@@ -324,6 +329,8 @@ class StepRunner:
             assert child.stdout is not None
             output = _Output(child.stdout, sink)
             ended = self._watch(child, output, began + step.timeout_s)
+            if last and ended is None:
+                self._interrupts.stop_deadline()
             # Counted from here, where the first process exited or was told to.
             drain_by = self._clock.monotonic() + self._kill_grace + self._drain_s
             self._stop(child, output)

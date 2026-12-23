@@ -231,10 +231,12 @@ wins over the remote id of the same repository (`validate` warns `remote_entry_s
 is the root of the main checkout or of a linked worktree (it may be a symlink to it); a leading
 `~/` is expanded.
 Because identity is the common git dir, a linked worktree always has the same repo id as its
-main checkout. A `clone` that does not exist matches nothing and only warns (`validate`: `clone_missing`), so a
-stale entry does not stop commands in other repositories. A `clone` that exists but whose common
-dir cannot be derived (no `.git`, so also a directory below a root or a deinitialized submodule;
-a `.git` that is a symlink, malformed or points nowhere) is a binding that cannot be checked:
+main checkout. A `clone` that does not exist, or is an empty directory (an unmounted mount point),
+matches nothing and only warns (`validate`: `clone_missing`), so a stale entry does not stop
+commands in other repositories. A `clone` that exists but whose common
+dir cannot be derived (no `.git`, so also a directory below a root;
+a `.git` that is a symlink, malformed or points nowhere; a path that cannot be examined, such as
+one below a directory that cannot be searched) is a binding that cannot be checked:
 see Fail closed below. Its working tree is not run through the health checks of [Working
 tree](#working-tree) (owner, back-pointer): the tree that is run has passed them, and a match is
 the same directory.
@@ -256,7 +258,9 @@ config only; a committed declaration has no key for either.
 - **How a binding is compared.** The common git dir of a `clone` is found **structurally**, not
   with the health checks of [Working tree](#working-tree): `<clone>/.git` that is a directory is
   the common dir itself (a `commondir` file in it is ignored, so writing one cannot shed the
-  binding); a `.git` file is followed to its git dir and that dir's `commondir`. Two common dirs
+  binding); a `.git` file is followed to its git dir, and when that dir is `<common>/worktrees/<x>`
+the common dir is `<common>`, taken from the path: the `commondir` file there is session-writable
+and is not read either. Two common dirs
   are the same when they are the same directory, by **device and inode** (as the lock key is), so
   a file system that spells a path another way (case folding, normalisation, a bind mount) still
   matches. The tree being run still has to pass every check of Working tree.
@@ -271,16 +275,20 @@ config only; a committed declaration has no key for either.
   that repository, a copy, or a tree whose git dir was replaced), the tree has **no repo id**, as
   in rule 3. The result is the existing `not_declared` with `reason` `not_enabled` (exit 10) when
   a committed file exists, and `no_declaration` (exit 10) otherwise; `repo` is null and a line on
-  stderr says that an entry is bound to another checkout. It is never mapped to another entry.
+  stderr says why (an entry is bound to another checkout, or `require_clone` is on and the entry
+  has no `clone`). It is never mapped to another entry. `show-declaration` and `last` print the
+  same line on stderr; their output and exit codes are unchanged.
   `validate` warns `no_repo_id` (its message then says an entry is bound to another checkout)
   and, when a committed file exists, `not_enabled`. (A second clone of a `local/` entry's
   repository already gets this, [D12](design.md).)
 - **Fail closed.** When rule 1 found no entry and **any** entry with a `clone` has a `clone` path
   that exists but whose common dir cannot be determined (a `.git` that is unreadable, malformed
-  or points nowhere, or no `.git` at that path), the tree has no repo id as above, whatever its
+  or points nowhere, or no `.git` at that path, or the path cannot be examined), the tree has no repo id as above, whatever its
   remote says: a binding that cannot be checked must not become a way round it. A `clone` that
-  does not exist at all only warns (`clone_missing`, which `validate` also gives for the
-  unreadable one), so a stale entry does not stop other repositories. This also tightens a
+  does not exist at all (only `ENOENT` and `ENOTDIR` say so), or is an **empty directory** (an
+  unmounted mount point), only warns (`clone_missing`, which `validate` also gives for the
+  unreadable one), so a stale entry does not stop other repositories. Every other existing
+  `clone` that gives no common dir stays fail closed, also an inode of 0, which is no identity. This also tightens a
   damaged `local/` clone, which used to match nothing (see the release note in D46).
 - **`repo_defaults`.** A top-level `repo_defaults` mapping holds `declaration_policy`,
   `step_wrapper` and `require_clone` (and `hooks` from #72), with the same values as the
@@ -303,8 +311,9 @@ config only; a committed declaration has no key for either.
 every entry is then reachable only by a tree whose git dir is its own. Without `require_clone`, a
 session that **replaces the git dir** of its tree (or sheds a binding in a way the structural
 comparison and the fail-closed rule do not catch) and rewrites the URL reaches an **unbound**
-entry B; `repo_defaults` then still give B the policy, the wrapper and the default hooks, but B's
-own `enabled`, user-config declaration and its own hooks apply, and a hook runs unwrapped.
+entry B; `repo_defaults` then still give B the policy, the wrapper and (from #72) the default
+hooks, but B's own `enabled`, user-config declaration and (from #72) its own hooks apply, and a
+hook runs unwrapped.
 The guarantee is "no unprotected run of the wrong entry", **not** "verification is enforced": the
 outcomes above are exit 10, which `decide` maps to `allow` with `verified` false. A caller that
 expects a bound tree treats `repo: null`, `not_enabled` or `no_declaration` as a failure, never as
@@ -314,9 +323,9 @@ By case (design.md, D46, lists the attack cases, including the `commondir` rewri
 
 | Tree | With a binding on the real entry | Notes |
 |---|---|---|
-| The bound checkout or a linked worktree of it | its own entry, whatever `remote.origin.url` says | `.git/config`, `GIT_*` variables and `config.worktree` do not change it: the git dir is compared, the id is not read; a `commondir` written into the bound `.git` is ignored |
+| The bound checkout or a linked worktree of it | its own entry, whatever `remote.origin.url` says | `.git/config`, `GIT_*` variables and `config.worktree` do not change it: the git dir is compared, the id is not read; a `commondir` written into the bound `.git`, or into `.git/worktrees/<x>` of a bound linked worktree, is ignored |
 | A copy, another clone or a tree whose `.git` was replaced, with the true URL | `no_repo_id`: `not_enabled` / `no_declaration` | a second clone needs its own entry |
-| The same, URL rewritten to an **unbound** entry B | B applies, with the defaults, **unless `require_clone`**; B's hooks run unwrapped | only binding plus `require_clone` prevents this |
+| The same, URL rewritten to an **unbound** entry B | B applies, with the defaults, **unless `require_clone`**; (from #72) B's hooks run unwrapped | only binding plus `require_clone` prevents this |
 | The same, with `require_clone` | `not_enabled` / `no_declaration` | |
 | A bound `clone` that exists but cannot be read | no repo id for every tree that matched no entry (fail closed) | `validate` says which entry |
 | A repository with no remote and a `local/` entry | unchanged | the entry's `clone` already binds it |

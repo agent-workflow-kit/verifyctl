@@ -255,16 +255,21 @@ def _dir_id(path: str) -> DirId | None:
         found = os.stat(path)
     except (OSError, ValueError):
         return None
-    return (found.st_dev, found.st_ino) if stat.S_ISDIR(found.st_mode) else None
+    # an inode of 0 is no identity: two unrelated directories could both show it
+    if not stat.S_ISDIR(found.st_mode) or found.st_ino == 0:
+        return None
+    return (found.st_dev, found.st_ino)
 
 
 def _structural_common_dir(clone: str) -> str | None:
     """The common git dir of the checkout at ``clone`` from its ``.git`` entry alone.
 
     A ``.git`` directory is the common dir; a ``commondir`` file in it is ignored, so writing
-    one cannot shed a binding. A ``.git`` file is followed to its git dir and that dir's
-    ``commondir``. None of the health checks of ``locate`` is made: the tree being run has
-    passed them, and this only says which directory the clone is of.
+    one cannot shed a binding. A ``.git`` file is followed to its git dir; one inside a
+    ``worktrees`` directory is a linked worktree's, and the common dir is the directory that
+    holds ``worktrees`` (its ``commondir`` file is session-writable and ignored too). None of
+    the health checks of ``locate`` is made: the tree being run has passed them, and this only
+    says which directory the clone is of.
     """
     dot_git = os.path.join(clone, ".git")
     try:
@@ -277,21 +282,27 @@ def _structural_common_dir(clone: str) -> str | None:
         if not pointer.startswith("gitdir: "):
             return None
         git_dir = _resolve(clone, pointer.removeprefix("gitdir: "))
-        commondir_file = os.path.join(git_dir, "commondir")
-        if os.path.lexists(commondir_file):
-            return _resolve(git_dir, _read_path(commondir_file))
-        return git_dir
+        parent = os.path.dirname(git_dir)
+        return os.path.dirname(parent) if os.path.basename(parent) == "worktrees" else git_dir
     except (OSError, ValueError, VerifyctlError):
         return None
 
 
 def bound_common_dir(clone: str) -> tuple[Binding, DirId | None]:
     """The common git dir of the repository a ``clone`` path names (interface.md, Binding an
-    entry to its repository). ``MISSING`` when nothing exists at the path, ``UNREADABLE`` when
-    something does and no git dir can be derived from it (a directory with no ``.git``, a
-    malformed or dangling pointer): that must not read as "matches nothing"."""
-    if not os.path.exists(clone):
+    entry to its repository). ``MISSING`` when nothing exists at the path (only ``ENOENT`` and
+    ``ENOTDIR`` say so) or it is an empty directory (an unmounted mount point), ``UNREADABLE``
+    when something does and no git dir can be derived from it (a directory with no ``.git``, a
+    malformed or dangling pointer, a path that cannot be examined): that must not read as
+    "matches nothing"."""
+    try:
+        found = os.stat(clone)
+        if stat.S_ISDIR(found.st_mode) and not os.listdir(clone):
+            return Binding.MISSING, None
+    except (FileNotFoundError, NotADirectoryError, ValueError):
         return Binding.MISSING, None
+    except OSError:
+        return Binding.UNREADABLE, None
     common = _structural_common_dir(clone)
     found = None if common is None else _dir_id(common)
     return (Binding.UNREADABLE, None) if found is None else (Binding.FOUND, found)

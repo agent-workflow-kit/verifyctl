@@ -117,8 +117,12 @@ def _last(args: argparse.Namespace) -> Result:
     else:
         git = HardGit.find(SubprocessGateway(), os.environ, config.git_bin)
         found = tree.locate(args.tree or ".", git)
-        repo = tree.repo_id(found, git, config)
+        identity = tree.identify(found, git, config)
+        repo = identity.repo_id
         if repo is None:
+            if identity.note is not None:  # the error follows: it cannot carry a warning
+                text = printable(f"no repo id: {identity.note}")
+                _write(sys.stderr, f"{PROG}: warning: {text}\n")
             raise VerifyctlError(ErrorCode.NOT_FOUND, "this working tree has no repo id")
         # The declaration in force now, loaded as `run` loads it: a pass recorded under another
         # one (or a repo that declares nothing now) is not a pass.
@@ -199,7 +203,7 @@ def _validate(args: argparse.Namespace) -> Result:
 def _show_declaration(args: argparse.Namespace) -> Result:
     found = describe.show_declaration(args.config, args.tree)
     code = ExitCode.OK if found.declared else ExitCode.NOT_FOUND
-    return Result(found.payload, found.human, code)
+    return Result(found.payload, found.human, code, found.warnings)
 
 
 def _run_command(args: argparse.Namespace) -> Result:

@@ -167,6 +167,8 @@ def test_no_repo_id(repo: Path, capsys) -> None:
 
 def test_clone_missing(repo: Path, tmp_path: Path, capsys) -> None:
     (repo / "sub").mkdir()
+    # an empty directory would count as missing
+    (repo / "sub" / "file").write_text("x", encoding="utf-8")
     configure(
         {
             "local/gone": {"clone": str(tmp_path / "gone")},
@@ -181,10 +183,10 @@ def test_clone_missing(repo: Path, tmp_path: Path, capsys) -> None:
     assert "local/below" in message(document, "clone_missing")
 
 
-def test_clone_missing_message_covers_refused_clones(repo: Path, tmp_path: Path, capsys) -> None:
+def test_clone_missing_message_covers_underivable(repo: Path, tmp_path: Path, capsys) -> None:
     configure({"local/gone": {"clone": str(tmp_path / "gone")}})
     text = message(validate(capsys), "clone_missing")
-    assert "does not name a usable working tree root (missing, not a root, or refused)" in text
+    assert "(missing, or no git directory can be derived from it)" in text
 
 
 def test_a_local_entry_shadows_the_remote_entry(repo: Path, capsys) -> None:

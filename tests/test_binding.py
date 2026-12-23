@@ -18,7 +18,7 @@ from tests.git_util import commit_all, git, make_repo
 from tests.hardgit_util import hard_git
 from tests.run_util import configure, verify
 from verifyctl import cli, config, declaration, tree
-from verifyctl.errors import ErrorCode, VerifyctlError
+from verifyctl.errors import ErrorCode, ExitCode, VerifyctlError
 
 A = "github.com/example/shop"  # the entry the user binds
 B = "github.com/example/other"  # another entry, never bound
@@ -138,6 +138,24 @@ def test_the_commondir_file_of_a_git_directory_is_ignored(
     assert found == tree._dir_id(str(main / ".git"))
 
 
+def test_a_redirected_worktree_commondir_cannot_shed_the_binding(
+    main: Path, tmp_path: Path
+) -> None:
+    """R1: a bound linked worktree is clone of ``main``; its ``worktrees/<x>/commondir`` is
+    session-writable, so it is not trusted: the common dir is the one holding ``worktrees/``."""
+    linked = tmp_path / "linked"
+    git(main, "worktree", "add", "-q", str(linked), "-b", "side")
+    copy = tmp_path / "gitcopy"
+    shutil.copytree(main / ".git", copy)
+    entry = next((main / ".git" / "worktrees").iterdir())
+    (entry / "commondir").write_text(f"{copy}\n", encoding="utf-8")
+    git(main, "config", "remote.origin.url", B_URL)
+    repos = {**bound(linked), **unbound_b()}
+    kind, found = tree.bound_common_dir(str(linked))
+    assert (kind, found) == (tree.Binding.FOUND, tree._dir_id(str(main / ".git")))
+    assert repo_id(main, repos) == A
+
+
 # --- a tree that is not the bound one ---
 
 
@@ -194,7 +212,7 @@ def broken_clone(tmp_path: Path, how: str) -> Path:
     elif how == "garbage":
         (clone / ".git").write_text("not a pointer\n", encoding="utf-8")
     elif how == "no .git":
-        pass
+        (clone / "readme").write_text("x", encoding="utf-8")
     elif how == "symlink":
         (clone / ".git").symlink_to(tmp_path)
     elif how == "fifo":
@@ -213,6 +231,57 @@ def test_an_existing_clone_that_cannot_be_read_gives_no_repo_id(
         result = identify(main, repos)
         assert result.repo_id is None
         assert result.note is not None and "cannot be read" in result.note
+
+
+def test_an_empty_directory_clone_counts_as_missing(main: Path, tmp_path: Path) -> None:
+    """R2: an unmounted mount point is an empty directory: warn only, as for a missing path."""
+    empty = tmp_path / "mount"
+    empty.mkdir()
+    assert tree.bound_common_dir(str(empty)) == (tree.Binding.MISSING, None)
+    git(main, "remote", "set-url", "origin", B_URL)
+    result = identify(main, {**unbound_b(), "local/x": {"clone": str(empty)}})
+    assert result == tree.Identity(B)
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root can read everything")
+def test_a_clone_that_cannot_be_stated_is_unreadable_not_missing(
+    main: Path, tmp_path: Path
+) -> None:
+    """R3: only ENOENT and ENOTDIR mean missing."""
+    locked = tmp_path / "locked"
+    locked.mkdir()
+    clone = locked / "repo"
+    clone.mkdir()
+    locked.chmod(0)
+    try:
+        assert tree.bound_common_dir(str(clone)) == (tree.Binding.UNREADABLE, None)
+        git(main, "remote", "set-url", "origin", B_URL)
+        result = identify(main, {**unbound_b(), "local/x": {"clone": str(clone)}})
+        assert result.repo_id is None
+        assert result.note is not None and "cannot be read" in result.note
+    finally:
+        locked.chmod(0o700)
+
+
+def test_an_inode_of_zero_is_never_an_identity(main: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """R4: a (device, 0) pair is no identity: the clone is unreadable, the tree matches nothing."""
+    target = str(main / ".git")
+    real = os.stat
+
+    def stat(path: Any, *args: Any, **kwargs: Any) -> os.stat_result:
+        found = real(path, *args, **kwargs)
+        if path == target:
+            values = list(tuple(found))
+            values[1] = 0
+            return os.stat_result(values)
+        return found
+
+    monkeypatch.setattr(tree.os, "stat", stat)
+    assert tree._dir_id(target) is None
+    assert tree.bound_common_dir(str(main)) == (tree.Binding.UNREADABLE, None)
+    result = identify(main, bound(main))
+    assert result.repo_id is None
+    assert result.note is not None and "cannot be read" in result.note
 
 
 def test_a_missing_clone_only_warns_and_stops_nothing(main: Path, tmp_path: Path) -> None:
@@ -531,6 +600,7 @@ def test_validate_says_why_there_is_no_repo_id(
     assert codes == ["not_enabled", "no_repo_id"]
     text = document["warnings"][1]["message"]
     assert "bound to another checkout" in text
+    assert "only a local/ entry" not in text
     # without a committed file: no_repo_id only
     (second / ".verifyctl.yaml").unlink()
     capsys.readouterr()
@@ -571,4 +641,40 @@ def test_validate_reports_an_unreadable_clone(
     document = json.loads(capsys.readouterr().out)
     assert document["repo"] == A
     assert [w["code"] for w in document["warnings"]] == ["clone_missing"]
-    assert "local/x" in document["warnings"][0]["message"]
+    message = document["warnings"][0]["message"]
+    assert "local/x" in message
+    assert "(missing, or no git directory can be derived from it)" in message
+
+
+def test_show_declaration_and_last_say_why_there_is_no_repo_id(
+    main: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """R5: the note reaches stderr as for ``run``; outputs and exit codes do not change."""
+    second = tmp_path / "second"
+    git(tmp_path, "clone", "-q", str(main), str(second))
+    git(second, "remote", "set-url", "origin", A_URL)
+    project(tmp_path, monkeypatch, second, bound(main))
+    capsys.readouterr()
+    assert cli.main(["--json", "show-declaration"]) == ExitCode.NOT_FOUND
+    captured = capsys.readouterr()
+    assert json.loads(captured.out)["repo"] is None
+    assert "bound to another checkout" in captured.err
+    assert cli.main(["last", "--tier", "lite"]) == ExitCode.NOT_FOUND
+    assert "bound to another checkout" in capsys.readouterr().err
+
+
+def test_run_and_validate_say_that_require_clone_closed_the_entry(
+    main: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """R8: the line says why, not only that the entry is bound elsewhere."""
+    project(
+        tmp_path, monkeypatch, main, {A: {"enabled": True}}, repo_defaults={"require_clone": True}
+    )
+    document, err = verify(capsys, "run", "--tier", "lite", code=10)
+    assert document["repo"] is None
+    assert "require_clone is on" in err
+    capsys.readouterr()
+    assert cli.main(["validate", "--json"]) == 0
+    warnings = json.loads(capsys.readouterr().out)["warnings"]
+    text = next(w["message"] for w in warnings if w["code"] == "no_repo_id")
+    assert "require_clone is on" in text

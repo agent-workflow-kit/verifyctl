@@ -404,13 +404,19 @@ def test_a_clone_with_a_broken_git_config_matches_nothing(repo: Path, tmp_path: 
     assert repo_id(repo, {"local/notes": {"clone": str(broken)}}) == "github.com/example/shop"
 
 
-@pytest.mark.parametrize("state", ["emptied", "plain subdirectory"])
-def test_a_clone_that_is_not_a_tree_root_gives_no_repo_id(repo: Path, state: str) -> None:
+def test_a_clone_below_a_tree_root_gives_no_repo_id(repo: Path) -> None:
     """It exists and has no git dir to derive: a binding that cannot be checked fails closed."""
     git(repo, "remote", "add", "origin", "https://github.com/example/shop")
     nested = repo / "vendor" / "dep"
-    nested.mkdir(parents=True)  # a deinitialized submodule, or a removed nested repository
-    if state == "plain subdirectory":
-        (nested / "file").write_text("x")
+    nested.mkdir(parents=True)
+    (nested / "file").write_text("x")
     assert repo_id(repo, {"local/dep": {"clone": str(nested)}}) is None
+
+
+def test_an_emptied_clone_counts_as_missing(repo: Path) -> None:
+    """A deinitialized submodule or an unmounted mount point is an empty directory (R2)."""
+    git(repo, "remote", "add", "origin", "https://github.com/example/shop")
+    nested = repo / "vendor" / "dep"
+    nested.mkdir(parents=True)
+    assert repo_id(repo, {"local/dep": {"clone": str(nested)}}) == "github.com/example/shop"
     assert repo_id(repo, {}) == "github.com/example/shop"

@@ -8,7 +8,6 @@ from pathlib import Path
 import pytest
 
 from tests import schema_util
-from tests.git_util import commit_all
 from tests.run_util import project, verify
 from verifyctl import cli
 
@@ -69,7 +68,7 @@ def test_the_dry_run_selection_says_why_and_counts(
             "matched_count": 0,
             "globs": [{"glob": "app-*", "count": 0}],
         },
-]
+    ]
 
 
 def test_an_unmatched_file_is_why_everything_is_selected(

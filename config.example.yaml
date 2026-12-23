@@ -21,6 +21,13 @@ lock_wait: 60s
 log_max_bytes: 5242880
 # How long each hook (`pre_run` and `post_run`, see repos and repo_defaults) may run. Above zero.
 hook_timeout: 60s
+# How many packages of a declaration that sets `parallel_packages: true` run at the same time
+# (#76). 1 to 16. The default 1 runs everything one after another; the declaration's key alone
+# changes nothing. Packages that write the same files must not be declared parallel: the
+# repository owns that promise, nothing checks it. Each step is bounded by its own timeout in
+# wall time, so a step that is slow beside others can time out; output memory is up to this
+# many times the log size limit.
+max_parallel: 1
 # How long records and logs are kept. Above zero.
 retention: 30d
 # `decide`: how many counted failed attempts block before it lets the worker go. 1 to 20.
@@ -51,7 +58,7 @@ repo_defaults: {}
 #   clone         the absolute or ~/ path of a checkout's root; required for a local/ id, and on
 #                 any other id it binds the entry to that repository (see repo_defaults)
 #   step_timeout  overrides the one above, per tier
-#   log_max_bytes, kill_grace
+#   log_max_bytes, kill_grace, max_parallel
 #                 replace the global values of the same name for this repository (same limits)
 #   hooks         pre_run and post_run, each an argv whose first entry is an absolute path: run
 #                 before the first step and after the last, in /, outside the step wrapper (so
@@ -70,6 +77,7 @@ repos: {}
 #       full: 45m
 #     log_max_bytes: 10485760   # a verbose repository
 #     kill_grace: 30s           # a slow teardown
+#     max_parallel: 4           # a repository whose packages are independent and light
 #     extra_drop_env: [AWS_PROFILE]
 #     # Put in front of every step; absolute first entry, last entry ends the wrapper's options.
 #     # step_wrapper: [/usr/local/bin/confine, --no-network, --]

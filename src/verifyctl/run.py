@@ -566,7 +566,6 @@ def _execute_steps(
             if index + 1 < len(plan):
                 _progress(run_dir, run, steps, warnings)
 
-
     started_any = any(r is not None and r.status is not StepStatus.NOT_RUN for r in results)
     changed = _changed_during_run(repo, found) if started_any else False
     # The result is final once the record is written: signals are read here, as late as

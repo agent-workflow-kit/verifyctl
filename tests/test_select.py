@@ -461,3 +461,215 @@ def test_a_delete_selects_its_package(repo: Path, staged: bool) -> None:
 def test_the_declaration_and_root_files_select_everything(repo: Path, name: str) -> None:
     (repo / name).write_text("changed\n")
     assert chosen(repo) == EVERY
+
+
+# --- globs (#77) ---
+
+
+def gpackage(*globs: str, paths: tuple[str, ...] = (), on: tuple[str, ...] = ()) -> dict[str, Any]:
+    data: dict[str, Any] = {"globs": list(globs), "depends_on": list(on), "lite": STEPS}
+    if paths:
+        data["paths"] = list(paths)
+    return data
+
+
+def gauto(
+    declaration: Declaration,
+    *changed: str | bytes,
+    scope: tuple[str, ...] = ("auto",),
+    entries: tuple[str, ...] = (),
+) -> Selection:
+    """Like ``auto``, but the changed paths are regular files unless listed in ``entries``."""
+    paths = [c if isinstance(c, bytes) else c.encode() for c in changed]
+    return select(declaration, "lite", paths, scope, [e.encode() for e in entries])
+
+
+PLUGINS = declared(
+    {
+        "plug": gpackage("plugins/*/src"),
+        "tests": gpackage("**/tests"),
+        "app": gpackage("app/*.py", paths=("app/legacy",), on=("plug",)),
+        "star": package("libs/*"),  # `paths`: a * is a literal
+    }
+)
+
+
+def test_a_package_with_globs_is_selected_by_a_matching_file() -> None:
+    assert gauto(PLUGINS, "plugins/a/src/main.c").packages == ("plug", "app")
+
+
+def test_globs_use_the_prefix_rule_through_an_ancestor() -> None:
+    assert gauto(PLUGINS, "x/y/tests/z/q.py").packages == ("tests",)
+
+
+def test_a_file_a_glob_does_not_match_selects_everything() -> None:
+    assert set(gauto(PLUGINS, "plugins/a/lib/x.c").packages) == {"plug", "tests", "app", "star"}
+
+
+def test_a_star_in_paths_stays_literal() -> None:
+    assert gauto(PLUGINS, "libs/*/x").packages == ("star",)
+    assert set(gauto(PLUGINS, "libs/core/x").packages) == {"plug", "tests", "app", "star"}
+
+
+def test_a_package_matches_by_either_paths_or_globs() -> None:
+    assert gauto(PLUGINS, "app/legacy/x.txt").packages == ("app",)
+    assert gauto(PLUGINS, "app/main.py").packages == ("app",)
+
+
+def test_dependents_of_a_glob_matched_package_are_selected() -> None:
+    declaration = declared(
+        {"base": gpackage("mods/*/lib"), "top": package("top", on=("base",)), "z": package("z")}
+    )
+    assert gauto(declaration, "mods/a/lib/x").packages == ("base", "top")
+
+
+def test_globs_are_matched_as_bytes() -> None:
+    declaration = declared({"u": gpackage("d*/x"), "o": package("o")})
+    assert gauto(declaration, "d\u00e9/x/1").packages == ("u",)
+    assert gauto(declaration, b"d\xff\xfe/x/1").packages == ("u",)
+    assert gauto(declaration, "caf\u00e9/x").packages == ("o", "u")  # unmatched: everything
+
+
+@pytest.mark.parametrize(
+    ("entry", "expected"),
+    [
+        ("vendor/sub", ("b", "up")),  # a glob could match below it: selected, no unmatched file
+        ("vendor/sub/", ("b", "up")),
+        ("vendor", ("b", "up")),
+        ("other/sub", ("a", "b", "up")),  # nothing below it: an unmatched entry selects everything
+    ],
+)
+def test_a_glob_that_could_match_below_an_entry_selects_its_package(
+    entry: str, expected: tuple[str, ...]
+) -> None:
+    declaration = declared(
+        {
+            "a": gpackage("a/*"),
+            "b": gpackage("vendor/*/src"),
+            "up": gpackage("vendor/**", on=()),
+        }
+    )
+    assert gauto(declaration, entry, entries=(entry,)).packages == expected
+    # With no information every path may be an entry.
+    assert auto(declaration, entry).packages == expected
+
+
+def test_a_glob_below_an_entry_does_not_own_it() -> None:
+    declaration = declared({"b": gpackage("vendor/*/src"), "c": package("c")})
+    # b is below the entry but does not own it: nothing owns it, so everything is selected.
+    assert gauto(declaration, "vendor/sub", entries=("vendor/sub",)).packages == ("b", "c")
+
+
+def test_a_symlink_entry_the_glob_matches_itself_is_owned() -> None:
+    declaration = declared({"v": gpackage("vendor/**"), "c": package("c")})
+    assert gauto(declaration, "vendor/link", entries=("vendor/link",)).packages == ("v",)
+
+
+def test_a_regular_file_is_not_an_entry_for_a_leading_double_star() -> None:
+    # `**/tests` could match below any name, so below-ness is for symlinks and submodules only.
+    found = gauto(PLUGINS, "plugins/a/src/main.c")
+    assert found.packages == ("plug", "app")
+    assert gauto(PLUGINS, "tools/x", entries=("tools/x",)).packages == (
+        "plug",
+        "app",
+        "star",
+        "tests",
+    )  # tools/x is unowned either way
+
+
+def test_a_submodule_makes_a_leading_double_star_package_matched() -> None:
+    declaration = declared({"t": gpackage("**/tests"), "o": package("vendor")})
+    assert gauto(declaration, "vendor/sub", entries=("vendor/sub",)).packages == ("o", "t")
+    assert gauto(declaration, "vendor/sub").packages == ("o",)
+
+
+def test_the_declaration_file_selects_everything_even_if_a_glob_matches_it() -> None:
+    declaration = declared({"dots": gpackage(".verifyctl.*"), "c": package("c")})
+    assert gauto(declaration, ".verifyctl.yaml").packages == ("c", "dots")
+    assert gauto(declaration, ".VERIFYCTL.YAML").packages == ("c", "dots")
+
+
+def test_hostile_changed_paths_are_matched_as_text() -> None:
+    declaration = declared({"g": gpackage("a/*/b"), "c": package("c")})
+    for path in (b"a/\xe2\x80\xae/b/x", b"a/\x1b[2J/b", b"a/\n/b", b"a/" + b"\xff" * 300 + b"/b"):
+        assert gauto(declaration, path).packages == ("g",)
+
+
+def test_many_changed_files_and_many_globs() -> None:
+    declaration = declared(
+        {f"p{n}": gpackage(*[f"d{n}/{i}/*/x" for i in range(32)]) for n in range(8)}
+    )
+    paths = [f"d3/{i % 32}/m{i}/x/y" for i in range(3000)]
+    assert gauto(declaration, *paths).packages == ("p3",)
+
+
+def test_selection_does_not_use_the_file_system(monkeypatch: pytest.MonkeyPatch) -> None:
+    import os
+
+    def refuse(*args: object, **kwargs: object) -> None:
+        raise AssertionError("the file system was used")
+
+    with monkeypatch.context() as patched:
+        for name in ("stat", "lstat", "scandir", "listdir", "readlink"):
+            patched.setattr(os, name, refuse)
+        assert gauto(PLUGINS, "plugins/a/src/m.c", "vendor/link").packages
+
+
+# The dry run's `selection`.
+
+
+def why(
+    selection: Selection,
+) -> dict[str, tuple[bool, str | None, int, tuple[tuple[str, int], ...]]]:
+    return {d.package: (d.selected, d.reason, d.matched_count, d.globs) for d in selection.details}
+
+
+def test_the_details_follow_the_serial_order_of_the_whole_declaration() -> None:
+    found = gauto(PLUGINS, "plugins/a/src/main.c")
+    assert [d.package for d in found.details] == ["plug", "app", "star", "tests"]
+
+
+def test_the_details_say_why_and_count() -> None:
+    found = gauto(PLUGINS, "plugins/a/src/main.c", "plugins/b/src/x/y.c", "plugins/a/tests/t.c")
+    assert why(found) == {
+        "plug": (True, "matched", 2, (("plugins/*/src", 2),)),
+        "tests": (True, "matched", 1, (("**/tests", 1),)),
+        "app": (True, "dependent", 0, (("app/*.py", 0),)),
+        "star": (False, None, 0, ()),
+    }
+
+
+def test_an_unmatched_file_marks_the_unmatched_packages() -> None:
+    found = gauto(PLUGINS, "plugins/a/src/main.c", "zzz")
+    assert why(found) == {
+        "plug": (True, "matched", 1, (("plugins/*/src", 1),)),
+        "tests": (True, "unmatched_file", 0, (("**/tests", 0),)),
+        "app": (True, "unmatched_file", 0, (("app/*.py", 0),)),
+        "star": (True, "unmatched_file", 0, ()),
+    }
+
+
+def test_named_and_all_reasons() -> None:
+    assert [d.reason for d in gauto(PLUGINS, "q", scope=("all",)).details] == ["all"] * 4
+    named = gauto(PLUGINS, "plugins/a/src/m.c", scope=("star", "app"))
+    assert why(named)["star"][:2] == (True, "named")
+    assert why(named)["plug"][:2] == (False, None)
+    assert why(named)["plug"][2] == 1  # the count is of the changed files, selected or not
+
+
+def test_no_changes_selects_nothing_with_zero_counts() -> None:
+    found = gauto(PLUGINS)
+    assert all(d == (False, None, 0) for d in (v[:3] for v in why(found).values()))
+
+
+def test_glob_counts_are_sorted_by_bytes_and_count_each_file_once_per_glob() -> None:
+    declaration = declared({"g": gpackage("z/*", "a/*", "\u00e9/*", "a/b/*", "z/*")})
+    found = gauto(declaration, "a/b/c", "a/x", "z/1", "\u00e9/q")
+    assert found.details[0].globs == (
+        ("a/*", 2),
+        ("a/b/*", 1),
+        ("z/*", 1),
+        ("z/*", 1),
+        ("\u00e9/*", 1),
+    )
+    assert found.details[0].matched_count == 4  # a file counts once for the package

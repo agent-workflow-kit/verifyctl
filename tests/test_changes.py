@@ -803,3 +803,43 @@ def test_a_head_naming_a_missing_object_is_internal(repo: Path, name: str) -> No
     with pytest.raises(VerifyctlError) as caught:
         detect(repo)
     assert caught.value.code is ErrorCode.INTERNAL
+
+
+# --- entries: the paths that stand for a whole directory (#77) ---
+
+
+def test_entries_are_symlinks_submodules_and_nested_repositories(
+    repo: Path, tmp_path: Path
+) -> None:
+    source = make_repo(tmp_path / "source")
+    write(source, "inner")
+    commit_all(source)
+    start = head(repo)
+    git(repo, "-c", "protocol.file.allow=always", "submodule", "add", "-q", str(source), "mod")
+    (repo / "link").symlink_to("keep")
+    write(repo, "plain")
+    make_repo(repo / "nested")
+    found = detect(repo)
+    assert found.entries == frozenset({b"mod", b"link", b"nested/"})
+    assert set(found.paths) >= {b"plain", b".gitmodules", b"mod", b"link", b"nested/"}
+    shutil.rmtree(repo / "nested")
+    commit_all(repo)
+    assert detect(repo, start).entries == frozenset({b"mod", b"link"})
+    assert detect(repo).entries == frozenset()
+
+
+def test_a_symlink_that_replaces_a_directory_is_an_entry_with_its_deleted_files(
+    repo: Path,
+) -> None:
+    shutil.rmtree(repo / "dir")
+    (repo / "dir").symlink_to("keep")
+    found = detect(repo)
+    assert found.paths == (b"dir", b"dir/nested")
+    assert found.entries == frozenset({b"dir"})  # dir/nested is a deleted regular file
+
+
+def test_a_deleted_symlink_is_still_an_entry(repo: Path) -> None:
+    (repo / "link").symlink_to("keep")
+    commit_all(repo)
+    (repo / "link").unlink()
+    assert detect(repo).entries == frozenset({b"link"})

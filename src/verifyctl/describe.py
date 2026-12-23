@@ -279,7 +279,9 @@ def _document(declared: Declaration, timeouts: Mapping[str, float]) -> dict[str,
     if declared.packages or len(document) == 1:
         document["packages"] = {
             name: {
-                "paths": list(package.paths),
+                # A package of globs only has no paths (the schema wants at least one).
+                **({"paths": list(package.paths)} if package.paths else {}),
+                **({"globs": list(package.globs)} if package.globs else {}),
                 "depends_on": list(package.depends_on),
                 **tiers(package),
             }
@@ -291,7 +293,10 @@ def _document(declared: Declaration, timeouts: Mapping[str, float]) -> dict[str,
 def _step_lines(document: Mapping[str, Any]) -> Iterable[str]:
     owners = [("", document)]
     for name, package in document.get("packages", {}).items():
-        yield f"package {name}: paths {json.dumps(package['paths'], ensure_ascii=False)}"
+        if "paths" in package:
+            yield f"package {name}: paths {json.dumps(package['paths'], ensure_ascii=False)}"
+        if "globs" in package:
+            yield f"package {name}: globs {json.dumps(package['globs'], ensure_ascii=False)}"
         if package["depends_on"]:
             yield f"package {name}: depends on {', '.join(package['depends_on'])}"
         owners.append((f"{name} ", package))

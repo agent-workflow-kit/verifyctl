@@ -70,6 +70,9 @@ VALID = [
     doc(full=[]),
     doc(packages={}),
     package(paths=["a/", "b c", "h\u00e9", "-x", "...", ".github", "a/.gitignore"]),
+    doc(packages={"p": {"globs": ["libs/*", "**/tests/"]}}),
+    doc(packages={"p": {"paths": ["a"], "globs": ["libs/*"], "depends_on": []}}),
+    package(globs=["plugins/*/src", "a/.*", "h\u00e9/*"]),
     step(timeout=1.5),
     step(timeout=1_000_000_000),
     step(timeout="500ms"),
@@ -132,7 +135,8 @@ INVALID: list[tuple[dict[str, Any], str]] = [
     (doc(packages={"a b": {"paths": ["a"]}}), "packages"),
     (doc(packages={"a/b": {"paths": ["a"]}}), "packages"),
     (doc(packages={"core": None}), "packages.core"),
-    (doc(packages={"core": {}}), "packages.core.paths"),
+    (doc(packages={"core": {}}), "packages.core"),
+    (doc(packages={"core": {"depends_on": []}}), "packages.core"),
     (package(paths=[]), "packages.core.paths"),
     (package(paths="libs"), "packages.core.paths"),
     *[
@@ -155,6 +159,42 @@ INVALID: list[tuple[dict[str, Any], str]] = [
             "a//",
             "a\0",
             "a\udcff",
+        )
+    ],
+    (package(globs=[]), "packages.core.globs"),
+    (package(globs="libs/*"), "packages.core.globs"),
+    (package(globs=None), "packages.core: globs"),
+    (package(globs=["a/*"] * 33), "packages.core.globs"),
+    (doc(packages={"p": {"globs": []}}), "packages.p.globs"),
+    *[
+        (package(globs=[bad]), "packages.core.globs.0")
+        for bad in (
+            "",
+            "/",
+            "/a",
+            ".",
+            "a/..",
+            "a/.git",
+            "a//b",
+            "a?",
+            "a[b]",
+            "a{b,c}",
+            "a\\b",
+            "!a",
+            "a**",
+            "a/***",
+            "*",
+            "**",
+            "*/**",
+            "**/*/",
+            "a\0",
+            "a\n",
+            "a\udcff",
+            "a" * 257,
+            "/".join(["a"] * 17),
+            "a*b*c*d*e*f",
+            "/".join(["**"] * 5 + ["a"]),
+            1,
         )
     ],
     (package(depends_on=["nope"]), "packages.core.depends_on"),
@@ -207,3 +247,60 @@ def test_the_message_holds_no_value_and_no_control_character() -> None:
     message = str(caught.value)
     assert "s3cret" not in message
     assert message.isprintable() and len(message) < 2000
+
+
+def test_globs_are_in_the_model_and_a_package_may_have_only_globs() -> None:
+    parsed = parse_declaration(
+        doc(
+            packages={
+                "a": {"globs": ["libs/*", "x/"]},
+                "b": {"paths": ["p"], "globs": ["q/*"]},
+                "c": {"paths": ["r"]},
+            }
+        )
+    )
+    assert parsed.packages["a"] == Package((), (), None, None, ("libs/*", "x"))
+    assert parsed.packages["b"].paths == ("p",)
+    assert parsed.packages["b"].globs == ("q/*",)
+    assert parsed.packages["c"].globs == ()
+
+
+def test_a_declaration_holds_at_most_256_globs() -> None:
+    def many(count: int) -> dict[str, Any]:
+        packages = {
+            f"p{n}": {"globs": [f"d{n}/{i}/*" for i in range(32)]} for n in range(count // 32)
+        }
+        return doc(packages=packages)
+
+    parse_declaration(many(256))
+    data = many(256)
+    data["packages"]["extra"] = {"globs": ["z/*"]}
+    with pytest.raises(DeclarationError, match=r"^packages: .*256"):
+        parse_declaration(data)
+
+
+def test_the_error_for_a_glob_names_the_key_and_never_the_value() -> None:
+    with pytest.raises(DeclarationError) as caught:
+        parse_declaration(package(globs=["s3cret?value/*"]))
+    assert str(caught.value).startswith("packages.core.globs.0:")
+    assert "s3cret" not in str(caught.value)
+
+
+GLOB_SCHEMA_REFUSED: list[Any] = [
+    package(globs=[]),
+    package(globs=["/a"]),
+    package(globs=["a/../b"]),
+    package(globs=["a/.git"]),
+    package(globs=["a//b"]),
+    package(globs=["a?"]),
+    package(globs=["a[b]"]),
+    package(globs=["a\\b"]),
+    package(globs=["a" * 257]),
+    package(globs=["a/*"] * 33),
+    doc(packages={"core": {"depends_on": []}}),
+]
+
+
+@pytest.mark.parametrize("data", GLOB_SCHEMA_REFUSED)
+def test_the_schema_refuses_bad_globs_too(data: dict[str, Any]) -> None:
+    assert schema_util.errors("declaration", data)

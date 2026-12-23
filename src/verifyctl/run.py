@@ -257,6 +257,7 @@ def _dry_run(run: _Run, reason: str | None, code: ExitCode, planned: Sequence[St
     keep += ("changed_files", "changed_files_truncated", "changed_files_altered")
     keep += ("scope", "packages", "missing", "declaration")
     shown: dict[str, Any] = {key: document[key] for key in keep}
+    shown["selection"] = _selection_json(run.selection)
     shown["dry_run"] = True
     shown["result"] = None if reason is None else "not_declared"
     shown["reason"] = reason
@@ -280,6 +281,27 @@ def _dry_run(run: _Run, reason: str | None, code: ExitCode, planned: Sequence[St
     lines = [text]
     lines += [f"  {s.name}" + (f" [{s.package}]" if s.package else "") for s in planned]
     return Outcome(shown, "\n".join(lines), code)
+
+
+def _selection_json(selection: Selection | None) -> list[dict[str, Any]]:
+    """``selection`` of the dry run (interface.md, Run result). The glob strings are repository
+    text and are shown as a changed path is."""
+    if selection is None:
+        return []
+    return [
+        {
+            "package": item.package,
+            "selected": item.selected,
+            "reason": item.reason,
+            "matched_count": item.matched_count,
+            **(
+                {"globs": [{"glob": changes.shown_text(g), "count": n} for g, n in item.globs]}
+                if item.globs
+                else {}
+            ),
+        }
+        for item in selection.details
+    ]
 
 
 def _time_bound(run: _Run, reason: str | None, planned: Sequence[Step]) -> dict[str, float]:
@@ -668,7 +690,7 @@ def _decide_and_run(
         anchor = found.base.commit
     run.differs = declaration.differs_from_base(repo, anchor, loaded, run.root)
     # ``--scope`` is passed as typed; select checks the names.
-    selection = select.select(loaded.declaration, run.tier, found.paths, args.scope)
+    selection = select.select(loaded.declaration, run.tier, found.paths, args.scope, found.entries)
     run.selection = selection
     _check(interrupts)
 

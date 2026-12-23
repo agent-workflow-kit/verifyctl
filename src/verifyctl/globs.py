@@ -79,16 +79,20 @@ def _component(pieces: tuple[bytes, ...], name: bytes) -> bool:
     return True
 
 
+def _step(here: set[int], component: _Component, names: Sequence[bytes]) -> set[int]:
+    """The positions in ``names`` after one more pattern component, from the positions ``here``."""
+    if component is None:  # zero or more whole components
+        return set(range(min(here), len(names) + 1))
+    return {i + 1 for i in here if i < len(names) and _component(component, names[i])}
+
+
 def _reached(compiled: Sequence[_Component], names: Sequence[bytes]) -> set[int]:
     """The numbers of leading components of ``names`` that the whole of ``compiled`` matches."""
     here = {0}
     for component in compiled:
         if not here:
             break
-        if component is None:  # zero or more whole components
-            here = set(range(min(here), len(names) + 1))
-        else:
-            here = {i + 1 for i in here if i < len(names) and _component(component, names[i])}
+        here = _step(here, component, names)
     return here
 
 
@@ -107,9 +111,14 @@ def below(pattern: str, entry: bytes) -> bool:
     ``**`` remains."""
     compiled = _compile(pattern)
     names = entry.removesuffix(b"/").split(b"/")
-    for j in range(len(compiled)):
-        if len(names) in _reached(compiled[:j], names) and any(
-            part is not None for part in compiled[j:]
-        ):
+    real_after = [False] * (len(compiled) + 1)  # a component other than ** at or after j
+    for j in range(len(compiled) - 1, -1, -1):
+        real_after[j] = real_after[j + 1] or compiled[j] is not None
+    here = {0}
+    for j, component in enumerate(compiled):
+        if len(names) in here and real_after[j]:
             return True
+        here = _step(here, component, names)
+        if not here:
+            break
     return False

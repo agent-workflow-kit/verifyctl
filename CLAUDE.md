@@ -26,8 +26,8 @@ it on Python 3.12 and 3.13; `uv sync --python 3.12` switches the local environme
 | `gateway` | every child process, the clock and signal handlers |
 | `cli`, `output`, `errors` | command line (`cli._config_from_environment`: `VERIFYCTL_CONFIG`, the only environment setting, #78), the JSON form of output, the error types |
 | `config`, `duration`, `yamlio` | user config, durations, strict YAML |
-| `tree`, `hardgit`, `changes` | working tree and repo id (`tree.identify`: a `clone` binds an entry, derived structurally, #69), hardened git, changed files (`changes.shown_paths`: the bounded `changed_files` text of the result, D42) |
-| `select` | changed files to packages, run order |
+| `tree`, `hardgit`, `changes` | working tree and repo id (`tree.identify`: a `clone` binds an entry, derived structurally, #69), hardened git, changed files (`changes.shown_paths`: the bounded `changed_files` text of the result, D42; `Changes.entries`: the changed paths that stand for a directory, #77) |
+| `globs`, `select` | `globs`: the `globs` dialect of a package (#77: checking a pattern, the prefix rule, the "could match below an entry" test; text only, never the file system). `select`: changed files to packages (`paths` and `globs`), run order, the dry run's `selection` details |
 | `runner` | one step: environment, timeout, signals (`Interrupts`, which also counts `--deadline` as a first signal, #60), session, the `step_wrapper` prefix (#58) |
 | `declaration`, `declschema` | opt-in and loading of `.verifyctl.yaml`, its shape |
 | `describe` | `validate` and `show-declaration` |

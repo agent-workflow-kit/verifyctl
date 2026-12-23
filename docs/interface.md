@@ -20,7 +20,7 @@ has a "Planned" note naming its issue, which the implementing pull request remov
 [repository binding and `repo_defaults`](#binding-an-entry-to-its-repository) (#69, done),
 [hooks](#hooks) (#72), [labels](#labels) (#73), the [`runs`](#runs) command (#74),
 [`validate --probe`](#validate) (#75), [parallel packages](#parallel-packages) (#76),
-[`globs`](#packages) (#77) and the [per-repo overrides](#config) (#79). Each is additive: a new
+[`globs`](#globs) (#77, done) and the [per-repo overrides](#config) (#79). Each is additive: a new
 optional key, flag, field or command, or a new `reason` of `fail`; none changes what an existing
 configuration, declaration or call does.
 
@@ -406,7 +406,7 @@ Package names follow the step name grammar; `auto` and `all` are reserved.
 | Key | Required | Meaning |
 |---|---|---|
 | `paths` | yes, unless `globs` is set | non-empty list of directories or files, relative to the tree root |
-| `globs` | no | non-empty list of [glob patterns](#globs) (#77) |
+| `globs` | no | non-empty list of [glob patterns](#globs), at most 32 |
 | `depends_on` | no | list of package names this package depends on |
 | `lite`, `full` | no | the package's [steps](#steps) |
 
@@ -422,9 +422,6 @@ different packages may overlap. A `depends_on` name that is not a package is inv
 Dependency cycles are allowed and do not loop.
 
 #### Globs
-
-> **Planned, not yet implemented (issue #77).** Specified ahead of the code; the implementing
-> pull request removes this note.
 
 `globs` lists patterns for layouts with many sibling directories of one shape. It is a new key
 next to `paths`; `paths` is unchanged, byte for byte. A declaration that uses `globs` needs a
@@ -447,7 +444,9 @@ next to `paths`; `paths` is unchanged, byte for byte. A declaration that uses `g
   (through `libs/core`), `**/tests` matches `a/b/tests/x.py`, and `plugins/*/src` matches
   `plugins/a/src/main.c`.
 - **A changed entry listed as one entry** (a submodule, symlink or nested repository,
-  [Selection](#selection) step 4) with components `e1 .. en` makes a package matched when a
+  [Selection](#selection) step 4; a regular file is never one, since `**/tests` could match
+  below any file name and every change would select its package; a symlink is told from a file
+  by the mode git holds, or by an `lstat` of an unstaged or untracked path) with components `e1 .. en` makes a package matched when a
   pattern of components `p1 .. pk` **could match a path strictly below it**: there is a `j < k`
   such that `p1 .. pj` match `e1 .. en` exactly (a `**` takes zero or more of them) and
   `p(j+1) .. pk` hold at least one component that is not `**`. The entry's components must all be
@@ -467,7 +466,8 @@ next to `paths`; `paths` is unchanged, byte for byte. A declaration that uses `g
   that matches none of them: a finding, never a failure, since a package may be created later.
   `run --dry-run` adds a `selection` field ([Run result](#run-result)): for every declared package
   whether it is selected and why, how many changed files it matched, and, for a package with
-  `globs`, the count per pattern. A pattern that matched nothing shows `0`. The `glob` strings
+  `globs`, the count per pattern (a file counts once for the package and once for each pattern
+  that matches it). A pattern that matched nothing shows `0`. The `glob` strings
   echoed there are shown with the path-text rule of [Changed files in the
   result](#changed-files-in-the-result) and marked `x-untrusted`; patterns are sorted by bytes.
 - **Digest.** `globs`, sorted by bytes, are part of the [declaration digest](#declaration-digest)
@@ -1573,8 +1573,9 @@ With `--scope auto`:
    the declaration's source.
 4. Otherwise the matched packages are selected, and every package that depends on a selected
    one, directly or indirectly. A package with a path strictly below a changed entry (a
-   submodule, symlink or nested repository listed as one entry) counts as matched too, but does
-   not make that entry match a package for step 3.
+   submodule, symlink or nested repository listed as one entry), or with a [glob that could
+   match below it](#globs) (for an entry only, never a regular file), counts as matched too, but
+   does not make that entry match a package for step 3.
 5. The repo-wide (top-level) steps are selected whenever anything changed.
 
 `--scope all` selects the repo-wide steps and every package, whatever changed. Naming packages
@@ -1979,11 +1980,14 @@ A run that has the features below also prints, always in a version that has them
 only in older records: `labels` ([Labels](#labels), #73), `hooks` ([Hooks](#hooks), #72, with
 `pre_run` and `post_run` each null or a step-like object), and, **only for a run whose declaration
 set `parallel_packages`**, `concurrency` ([Parallel packages](#parallel-packages), #76). A dry
-run also has `selection` (#77): one entry per declared package, in the serial order of the whole
-declaration, with `package`, `selected`, `reason` (`matched`, `dependent`, `unmatched_file` for a
-package selected because some changed file matched no package, `named`, `all`, or null when not
-selected), `matched_count` (changed files at, below or matched by its `paths` and `globs`) and,
-for a package with `globs`, `globs`: a list of `{"glob", "count"}` (`glob` is `x-untrusted`).
+run also has `selection`: one entry per declared package, in the serial order of the whole
+declaration (an empty list when nothing is declared), with `package`, `selected`, `reason`
+(`matched`, `dependent`, `unmatched_file` for a package selected only because some changed file
+matched no package (or the declaration file changed), `named`, `all`, or null when not selected;
+a package that owns a changed file is `matched` even then), `matched_count` (changed files at,
+below or matched by its `paths` and `globs`; the count of the changed files of the run, whether
+or not the package is selected) and, for a package with `globs`, `globs`: a list of
+`{"glob", "count"}` sorted by bytes (`glob` is `x-untrusted`, shown as a changed path is).
 
 `declaration` also has `read_from` (`working_tree` or `base` for a committed declaration, null
 otherwise; [Declaration policy](#declaration-policy)) and `wrapped` (true when a

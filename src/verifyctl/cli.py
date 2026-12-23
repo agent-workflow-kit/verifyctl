@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import dataclasses
 import json
 import os
 import signal
@@ -53,6 +54,8 @@ class Result:
     # Called once the result has been delivered: a command whose result is final before that
     # keeps its signal handlers until then.
     release: Callable[[], None] = lambda: None
+    # The ``post_run`` hook of a run (#72): called once, after the result is final and written.
+    post: Callable[[], run.PostRun] | None = None
 
 
 # The namespace has every global flag (json, config, tree, verbose, quiet) and the command's own;
@@ -210,14 +213,24 @@ def _show_declaration(args: argparse.Namespace) -> Result:
 def _run_command(args: argparse.Namespace) -> Result:
     outcome = run.execute(args)
     return Result(
-        outcome.payload, outcome.human, outcome.exit_code, outcome.warnings, outcome.release
+        outcome.payload,
+        outcome.human,
+        outcome.exit_code,
+        outcome.warnings,
+        outcome.release,
+        outcome.post,
     )
 
 
 def _decide_command(args: argparse.Namespace) -> Result:
     outcome = decide.execute(args)
     return Result(
-        outcome.payload, outcome.human, outcome.exit_code, outcome.warnings, outcome.release
+        outcome.payload,
+        outcome.human,
+        outcome.exit_code,
+        outcome.warnings,
+        outcome.release,
+        outcome.post,
     )
 
 
@@ -697,6 +710,8 @@ def _run(argv: list[str], delivered: list[int]) -> int:
                 # The result is final (a ``run`` keeps its handlers until ``release``): signals
                 # change nothing from here to the end of the output.
                 records.write_output(output, result.payload)
+            if result.post is not None:
+                result = _after_hook(result, output)
         except SystemExit as exit_:  # argparse, for --help
             return int(exit_.code or 0)
         except VerifyctlError as error:
@@ -719,6 +734,24 @@ def _run(argv: list[str], delivered: list[int]) -> int:
                 # A signal after delivery changes nothing (``main`` returns the delivered code).
                 if not delivered:
                     raise
+
+
+def _after_hook(result: Result, output: str | None) -> Result:
+    """The ``post_run`` hook, once everything is written: its outcome is added to the printed
+    result and to ``--output``, and nothing else changes. A failure to write it again is a
+    warning: the first file is the complete result."""
+    assert result.post is not None
+    found = result.post()
+    payload = result.payload
+    warnings = (*result.warnings, *found.warnings)
+    if "hooks" in payload:  # a run's result; the document of ``decide`` has no such field
+        payload = {**payload, "hooks": found.hooks}
+        if output is not None:
+            try:
+                records.write_output(output, payload)
+            except VerifyctlError as error:
+                warnings = (*warnings, f"--output could not be updated: {error.message}")
+    return dataclasses.replace(result, payload=payload, warnings=warnings, post=None)
 
 
 def _internal_error(exc: Exception, *, as_json: bool, verbose: bool, output: str | None) -> int:

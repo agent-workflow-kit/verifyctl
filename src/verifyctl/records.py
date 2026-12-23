@@ -150,6 +150,10 @@ class RunDir:
         if not result.get("labels"):
             # Only written when there is one, so that an older reader still reads the record.
             result = {key: value for key, value in result.items() if key != "labels"}
+        hooks = result.get("hooks")
+        if hooks is not None and all(value is None for value in hooks.values()):
+            # Only written when a hook is configured (#72), so an older reader still reads it.
+            result = {key: value for key, value in result.items() if key != "hooks"}
         try:
             data = render_json(result).encode("ascii")
         except ValueError:  # NaN or infinity

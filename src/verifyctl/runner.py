@@ -165,6 +165,11 @@ class Interrupts:
         """No later expiry counts (the last step ended): one that was already seen stays."""
         self._deadline_off = True
 
+    def resume_deadline(self) -> None:
+        """For a hook that runs after the result is final: the deadline counts again, and one that
+        is past is a signal that came first (so the hook does not start)."""
+        self._deadline_off = False
+
     def _note(self, _signum: int) -> None:
         self._look()
         self._signals += 1
@@ -208,6 +213,33 @@ def step_environment(
     env["VERIFYCTL_PACKAGES"] = " ".join(context.packages)
     env["VERIFYCTL_BASE"] = context.base_commit
     env["VERIFYCTL_CHANGED_FILES"] = context.changed_files
+    return env
+
+
+@dataclass(frozen=True)
+class HookRun:
+    """What a hook is told, besides the run (interface.md, Hooks)."""
+
+    name: Literal["pre_run", "post_run"]
+    repo: str | None
+    result: str = ""  # post_run only
+    reason: str = ""
+
+
+def hook_environment(
+    caller: Mapping[str, str], drop_env: Iterable[str], context: StepContext, hook: HookRun
+) -> dict[str, str]:
+    """The environment of a hook: a step's, without any inherited ``VERIFYCTL_*`` variable
+    (``VERIFYCTL_CONFIG`` and those of an enclosing run) and with the fixed set of the hook."""
+    inherited = {name: v for name, v in caller.items() if not name.startswith("VERIFYCTL_")}
+    env = step_environment(inherited, drop_env, context, None)
+    for name in ("VERIFYCTL_PACKAGE", "VERIFYCTL_PACKAGES", "VERIFYCTL_CHANGED_FILES"):
+        del env[name]
+    env["VERIFYCTL_HOOK"] = hook.name
+    env["VERIFYCTL_REPO"] = hook.repo or ""
+    if hook.name == "post_run":
+        env["VERIFYCTL_RESULT"] = hook.result
+        env["VERIFYCTL_REASON"] = hook.reason
     return env
 
 
@@ -306,17 +338,21 @@ class StepRunner:
         observer: StepObserver | None = None,
         *,
         last: bool = False,
+        hook: HookRun | None = None,
     ) -> StepResult:
         """Run ``step`` and return once its processes are stopped. ``sink`` gets the raw output,
         stdout and stderr joined. If it raises, the step is killed and the error propagates.
 
         ``last``: nothing follows this step, so a ``--deadline`` that expires after its first
-        process exited on its own counts for nothing (the clean-up reads must not latch it)."""
+        process exited on its own counts for nothing (the clean-up reads must not latch it).
+
+        ``hook``: ``step`` is a hook of the user, run in ``/`` with the hook environment and never
+        through the wrapper."""
         if self._interrupts.count:
             return StepResult(StepStatus.NOT_RUN)
         began = self._clock.monotonic()
         try:
-            child = self._start(step, context)
+            child = self._start(step, context, hook)
         except OSError as error:
             return self._not_started(began, error.strerror or str(error))
         except ValueError:  # NUL, or a character that cannot be passed to a program
@@ -370,11 +406,16 @@ class StepRunner:
             StepStatus.ERROR, duration_s=duration, error=reason, cause=StepCause.NOT_STARTED
         )
 
-    def _start(self, step: Step, context: StepContext) -> Child:
-        cwd = _step_dir(context.tree, step.dir)
-        env = step_environment(self._env, self._drop_env, context, step.package)
+    def _start(self, step: Step, context: StepContext, hook: HookRun | None) -> Child:
+        wrapper = () if hook is not None else self._wrapper
+        if hook is None:
+            cwd = _step_dir(context.tree, step.dir)
+            env = step_environment(self._env, self._drop_env, context, step.package)
+        else:
+            cwd = "/"
+            env = hook_environment(self._env, self._drop_env, context, hook)
         spec = ChildSpec(
-            (*self._wrapper, *step.argv),
+            (*wrapper, *step.argv),
             env=env,
             cwd=cwd,
             stderr=Stderr.STDOUT,
@@ -382,7 +423,7 @@ class StepRunner:
             die_with_parent=True,
         )
         # The wrapper's path is absolute and never looked up; it looks the command up itself.
-        executable = self._wrapper[0] if self._wrapper else _executable(spec.argv[0], env)
+        executable = wrapper[0] if wrapper else _executable(spec.argv[0], env)
         return self._gateway.start(replace(spec, executable=executable))
 
     def _watch(self, child: Child, output: _Output, deadline: float) -> StepStatus | None:

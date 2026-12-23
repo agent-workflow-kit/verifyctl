@@ -74,7 +74,24 @@ class _Step(_Model):
     cause: Literal["not_started", "not_stopped"] | None = None
 
 
-_FAIL = ("step_failed", "interrupted", "deadline", "incomplete")
+class _Hook(_Model):
+    """A hook: a step's fields without package, name and argv (interface.md, Hooks)."""
+
+    status: Literal["pass", "fail", "timeout", "error", "interrupted", "not_run"]
+    exit_code: int | None
+    signal: int | None
+    duration_s: Seconds | None
+    log: str | None
+    truncated: bool
+    cause: Literal["not_started", "not_stopped"] | None
+
+
+class _Hooks(_Model):
+    pre_run: _Hook | None = None
+    post_run: _Hook | None = None
+
+
+_FAIL = ("step_failed", "interrupted", "deadline", "incomplete", "hook_failed")
 _NOTHING = ("no_declaration", "not_enabled")
 
 
@@ -103,6 +120,7 @@ class RunResult(_Model):
             "interrupted",
             "deadline",
             "incomplete",
+            "hook_failed",
             "no_declaration",
             "not_enabled",
             "no_changes",
@@ -133,6 +151,8 @@ class RunResult(_Model):
     steps: list[_Step]
     # Written only when there is at least one; absent reads as none (#73).
     labels: _Labels = Field(default_factory=dict)
+    # Written only when a hook is configured; absent reads as both null (#72).
+    hooks: _Hooks = Field(default_factory=_Hooks)
     # Only in the printed result, never stored: a record holding one is not valid.
     summary: Annotated[dict[str, Any] | None, Field(exclude=True)] = None
 
@@ -172,4 +192,10 @@ class RunResult(_Model):
                 )
         if self.reason in ("no_changes", "no_steps") and self.steps:
             raise ValueError("no step can have run")
+        if self.reason == "hook_failed":
+            pre = self.hooks.pre_run
+            if pre is None or pre.status in ("pass", "not_run"):
+                raise ValueError("hook_failed needs a pre_run hook that did not pass")
+            if any(s.status != "not_run" for s in self.steps):
+                raise ValueError("no step can have run after a failed pre_run")
         return self

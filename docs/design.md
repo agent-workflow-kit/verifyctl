@@ -210,9 +210,9 @@ changes the schema, the model and the golden tests together:
 | #55 (done) | `cli/prune.json` | optional `counters_removed` (integer) |
 | #64 (done) | `cli/show-run-log.json` (new) | the `--log --json` document; the record itself has the `cli/run` schema |
 | #69 (done) | `config.json` | `repos.<id>.clone` allowed on any id (the `local/`-only rule becomes "required for `local/`"); top-level `repo_defaults` (`declaration_policy`, `step_wrapper`, `require_clone`; `hooks` lands with #72) |
-| #72 | `defs.json` `reason`; `log.json` follows | add `hook_failed` |
-| #72 | `config.json` | `repos.<id>.hooks` and `repo_defaults.hooks` (`pre_run`, `post_run`: 1 to 64 strings, the first matching `^/`); top-level `hook_timeout` (duration) |
-| #72 | `cli/run.json`, `cli/run-dry-run.json`, `cli/decide.json` | `cli/run.json`: optional `hooks` (`pre_run`, `post_run`, each null or a step-like object without `package`, `name`, `argv`); `cli/run-dry-run.json`: `time_bound.hooks_s`; `cli/decide.json`: only the `code` `hook_failed` in its documented list (the document has no `hooks` field); the record model writes `hooks` only when a hook is configured |
+| #72 (done) | `defs.json` `reason`; `log.json` follows | add `hook_failed` |
+| #72 (done) | `config.json` | `repos.<id>.hooks` and `repo_defaults.hooks` (`pre_run`, `post_run`: 1 to 64 strings, the first matching `^/`); top-level `hook_timeout` (duration) |
+| #72 (done) | `cli/run.json`, `cli/run-dry-run.json`, `cli/decide.json`, `cli/show-run-log.json` | `cli/run.json`: optional `hooks` (`pre_run`, `post_run`, each null or a step-like object without `package`, `name`, `argv`); `cli/run-dry-run.json`: `time_bound.hooks_s`; `cli/decide.json`: only the `code` `hook_failed` in its documented list (the document has no `hooks` field); the record model writes `hooks` only when a hook is configured |
 | #73 (done) | `cli/run.json`, `cli/decide.json` | optional `labels` (object, at most 8 keys, `x-untrusted` string values of at most 1024 characters); the record model writes it only when non-empty |
 | #74 | `cli/runs.json` (new) | the listing document of `runs` |
 | #75 | `cli/validate.json` | optional `probe` (`checked`, `omitted`); the new warning codes (`executable_not_found`, `executable_not_executable`, `executable_outside_tree`, `wrapper_not_found`, `wrapper_not_executable`, `hook_not_found`, `hook_not_executable`, `glob_unmatched`) |

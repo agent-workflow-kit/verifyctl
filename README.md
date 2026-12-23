@@ -374,6 +374,15 @@ stored in the record. See [`docs/interface.md`](docs/interface.md#failure-summar
 else: not the declaration digest, the retry counter, the lock or the steps' environment. See
 [`docs/interface.md`](docs/interface.md#labels).
 
+**Hooks.** User config only (`repos.<id>.hooks` or `repo_defaults.hooks`, each `pre_run` and
+`post_run` an argv whose first entry is an absolute path; `hook_timeout`, default 60s): a command
+that runs before the first step and after the last, in `/`, under the tree lock, in a session of
+its own, with the steps' environment minus every inherited `VERIFYCTL_*` variable. A failing
+`pre_run` is `fail` with `reason: hook_failed` and no step runs; a failing `post_run` changes
+nothing but the record's `hooks.post_run` and a warning. A hook is not run through the step
+wrapper, so one that reads or runs anything in the tree is unconfined repository code. A
+committed declaration cannot set a hook. See [`docs/interface.md`](docs/interface.md#hooks).
+
 **Keeping the result.** `--json` prints the result on stdout. `--output FILE` also writes it to
 a file, which should be outside the working tree: a file inside it makes the tree dirty and
 changes what is selected. It also survives the caller's stdout handling:

@@ -18,7 +18,7 @@ document and in the installed `verifyctl`: `decide`, `--summary`, `declaration_p
 **Further post-1.0 additions** (issues #69, #72 to #77 and #79) are specified the same way: each
 has a "Planned" note naming its issue, which the implementing pull request removes. They are the
 [repository binding and `repo_defaults`](#binding-an-entry-to-its-repository) (#69, done),
-[hooks](#hooks) (#72), [labels](#labels) (#73, done), the [`runs`](#runs) command (#74),
+[hooks](#hooks) (#72, done), [labels](#labels) (#73, done), the [`runs`](#runs) command (#74),
 [`validate --probe`](#validate) (#75), [parallel packages](#parallel-packages) (#76),
 [`globs`](#globs) (#77, done) and the [per-repo overrides](#config) (#79). Each is additive: a new
 optional key, flag, field or command, or a new `reason` of `fail`; none changes what an existing
@@ -291,7 +291,7 @@ parent is called, as `locate` reads it). Two common dirs
   `clone` that gives no common dir stays fail closed, also an inode of 0, which is no identity. This also tightens a
   damaged `local/` clone, which used to match nothing (see the release note in D46).
 - **`repo_defaults`.** A top-level `repo_defaults` mapping holds `declaration_policy`,
-  `step_wrapper` and `require_clone` (and `hooks` from #72), with the same values as the
+  `step_wrapper` and `require_clone` (and `hooks`), with the same values as the
   per-repo keys; any other key is `invalid_config`.
   Inheritance is **per key**: an entry that sets `step_wrapper` still gets the default
   `declaration_policy`, and one that sets `hooks.pre_run` still gets the default `post_run`. This
@@ -793,9 +793,6 @@ attaches a short caller-chosen label to the run, so that a result, a record and 
   [`last`](#last) and [`prune`](#prune) do not.
 
 #### Hooks
-
-> **Planned, not yet implemented (issue #72).** Specified ahead of the code; the implementing
-> pull request removes this note.
 
 A **hook** is a command of the user that runs before the first step (`pre_run`) or after the last
 (`post_run`) of a [`run`](#run) or [`decide`](#decide), for example to tell a person or to write
@@ -2297,7 +2294,7 @@ Config is read strictly, and every refusal is `invalid_config`:
   first absolute. A `clone`, `git_bin`, `mask_env`, `drop_env` or `extra_drop_env` value that cannot be encoded as UTF-8 (it holds a
   lone surrogate) is refused.
 - **`repo_defaults`:** only `declaration_policy`, `step_wrapper` (as for an entry) and
-  `require_clone` (a boolean); other keys, `null` and a `hooks` key (until #72) are refused.
+  `require_clone` (a boolean); other keys and `null` are refused. `hooks` is a mapping of `pre_run` and `post_run`, as for an entry.
 - **Merge:** each file is validated on its own, also where a later one overrides it. That a
   `local/` id has a `clone` is checked after the merge.
 
@@ -2398,7 +2395,7 @@ tests against real `git worktree add` worktrees under a root outside the reposit
 ## Hooks, audit and TUI
 
 `verifyctl` has [hooks](#hooks) of its own since #72 (user-configured `pre_run` and `post_run`
-commands); until that issue is implemented it has none. It has no `audit.jsonl` as it takes
+commands). It has no `audit.jsonl` as it takes
 no external action, no `--actor` or `--decision-id`, no scheduled command and no TUI (the
 [`runs`](#runs) command is the non-interactive browse view);
 [Calling from a hook](#calling-from-a-hook) is about being called from someone else's. See [`design.md`](design.md#deviations-from-the-design-guide).

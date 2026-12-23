@@ -28,7 +28,7 @@ it on Python 3.12 and 3.13; `uv sync --python 3.12` switches the local environme
 | `config`, `duration`, `yamlio` | user config, durations, strict YAML (per-repo `log_max_bytes`, `kill_grace`, `extra_drop_env`, #79: use `Config.log_max_bytes_for`, `kill_grace_for`, `drop_env_for`, never the global fields, where a repository applies) |
 | `tree`, `hardgit`, `changes` | working tree and repo id (`tree.identify`: a `clone` binds an entry, derived structurally, #69), hardened git, changed files (`changes.shown_paths`: the bounded `changed_files` text of the result, D42; `Changes.entries`: the changed paths that stand for a directory, #77) |
 | `globs`, `select` | `globs`: the `globs` dialect of a package (#77: checking a pattern, the prefix rule, the "could match below an entry" test; text only, never the file system). `select`: changed files to packages (`paths` and `globs`), run order, the dry run's `selection` details |
-| `runner` | one step: environment, timeout, signals (`Interrupts`, which also counts `--deadline` as a first signal, #60), session, the `step_wrapper` prefix (#58) |
+| `runner` | one step: environment, timeout, signals (`Interrupts`, which also counts `--deadline` as a first signal, #60), session, the `step_wrapper` prefix (#58); a hook (#72, `HookRun`, `hook_environment`): the same machinery in `/`, no wrapper, no inherited `VERIFYCTL_*` |
 | `declaration`, `declschema` | opt-in and loading of `.verifyctl.yaml`, its shape |
 | `describe` | `validate` and `show-declaration` |
 | `schemadoc` | `schema`: the JSON Schemas shipped in the package |
@@ -37,7 +37,7 @@ it on Python 3.12 and 3.13; `uv sync --python 3.12` switches the local environme
 | `records`, `recordschema` | run directories, `record.json`, `log.jsonl`, `prune`, clean-pass lookup (`last`), `--output` |
 | `showrun` | `show-run` #64: the run id form check, the step selector and the documents; reads through `records.find_run` and `records.read_stored_log` (open without following links), builds the record or the `show-run-log` document with `logtail` |
 | `labels` | `--label` (#73): the form (`parse`) and the stored, masked form (`masked`); `run` masks with the config's `mask_env`, and `decide` echoes the same form even when no run started |
-| `run` | the `run` command: composes the modules above |
+| `run` | the `run` command: composes the modules above; hooks (#72): `pre_run` after the first record, `post_run` as `Outcome.post`, called by `cli` after `--output` and `decide`'s counter, never changing the result |
 | `counter`, `decide` | `counter`: the retry counter of `decide` (one file per tree and tier, one `flock` on `counters/`); `decide`: the mapping table and the command, composed on `run.execute` |
 | `lock` | the per-tree `flock`, the step entry in the lock file, the stale-step check, `prune`'s in-progress question |
 

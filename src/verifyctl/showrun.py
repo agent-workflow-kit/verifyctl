@@ -25,6 +25,7 @@ from verifyctl.summary import HEADER, MAX_BYTES, MIN_BYTES
 DEFAULT_BYTES = 1500
 # More digits than any position: the number is not built, it is out of range.
 _MAX_POSITION_DIGITS = 6
+HOOK_SELECTORS = ("hook:pre_run", "hook:post_run")
 _RUN_ID = re.compile(RUN_ID_PATTERN)
 
 
@@ -97,18 +98,26 @@ def execute(
             del document["declaration"]["wrapped"]
         if log is None:
             return Shown(document, _record_text(document), tuple(warnings))
-        position = _step_position(document["steps"], log)
-        step = document["steps"][position - 1]
-        if step["log"] is None:
-            raise VerifyctlError(
-                ErrorCode.NOT_FOUND, f"step {position} of {run_id} has no stored log"
-            )
-        name = log_name(position, step["name"])
+        position: int | None = None
+        if log in HOOK_SELECTORS:
+            # A hook has no position and no step name: the file name is built here (#72).
+            hook = document["hooks"][log.removeprefix("hook:")]
+            if hook is None or hook["log"] is None:
+                raise VerifyctlError(ErrorCode.NOT_FOUND, f"{run_id} has no stored log for {log}")
+            kind = log.removeprefix("hook:")
+            what, name, shown = log, f"hook-{kind}.log", kind
+        else:
+            position = _step_position(document["steps"], log)
+            step = document["steps"][position - 1]
+            if step["log"] is None:
+                raise VerifyctlError(
+                    ErrorCode.NOT_FOUND, f"step {position} of {run_id} has no stored log"
+                )
+            what, shown = f"step {position}", step["name"]
+            name = log_name(position, step["name"])
         data = records.read_stored_log(stored, name)
     if data is None:
-        raise VerifyctlError(
-            ErrorCode.NOT_FOUND, f"the log of step {position} of {run_id} is gone (pruned?)"
-        )
+        raise VerifyctlError(ErrorCode.NOT_FOUND, f"the log of {what} of {run_id} is gone (pruned?)")
     limit = DEFAULT_BYTES if size is None else size
     assert MIN_BYTES <= limit <= MAX_BYTES
     tail = log_tail(strip_dropped(data), limit)
@@ -116,7 +125,7 @@ def execute(
         "schema_version": SCHEMA_VERSION,
         "run_id": run_id,
         "position": position,
-        "name": step["name"],
+        "name": shown,
         "header": HEADER,
         "tail": tail,
         "bytes": len(tail.encode("utf-8")),

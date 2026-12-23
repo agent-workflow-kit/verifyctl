@@ -15,14 +15,14 @@ document and in the installed `verifyctl`: `decide`, `--summary`, `declaration_p
 [Schema evolution](#schema-evolution); none changes an existing exit code, `reason` or enum
 (`deadline` is a new `reason` of `fail`, which the policy lists as additive).
 
-**Further post-1.0 additions** (issues #69, #72 to #77 and #79) are specified the same way: each has a
-"Planned" note naming its issue, which the implementing pull request removes. They are the
+**Further post-1.0 additions** (issues #69, #72 to #77 and #79) are specified the same way: each
+has a "Planned" note naming its issue, which the implementing pull request removes. They are the
 [repository binding and `repo_defaults`](#binding-an-entry-to-its-repository) (#69),
 [hooks](#hooks) (#72), [labels](#labels) (#73), the [`runs`](#runs) command (#74),
 [`validate --probe`](#validate) (#75), [parallel packages](#parallel-packages) (#76),
 [`globs`](#packages) (#77) and the [per-repo overrides](#config) (#79). Each is additive: a new
-optional key, flag, field or command, or a new `reason` of `fail`; none changes what an existing configuration, declaration or call
-does.
+optional key, flag, field or command, or a new `reason` of `fail`; none changes what an existing
+configuration, declaration or call does.
 
 ## Concepts
 

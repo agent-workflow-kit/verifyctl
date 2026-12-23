@@ -212,7 +212,7 @@ def test_a_clone_that_is_missing_or_no_repository_matches_nothing(
     bare = tmp_path / "bare.git"
     git(tmp_path, "init", "-q", "--bare", str(bare))
     clones = [tmp_path / "gone", tmp_path / "plain", tmp_path / "file", tmp_path / "dangling"]
-    clones += [bare, repo / ".git"]
+    clones += [repo / ".git"]  # a bare repository is a clone from #85 (test_bare_binding.py)
     repos = {f"local/{i}": {"clone": str(c)} for i, c in enumerate(clones)}
     assert repo_id(repo, repos) is None
 

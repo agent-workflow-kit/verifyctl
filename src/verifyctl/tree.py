@@ -263,7 +263,11 @@ def _dir_id(path: str) -> DirId | None:
 
 def _is_bare_shape(path: str) -> bool:
     """Whether ``path`` has the three things a git dir has: a ``HEAD`` file and ``objects`` and
-    ``refs`` directories. A linked worktree's git dir has no ``objects``, so it is not one."""
+    ``refs`` directories. A linked worktree's git dir has no ``objects``, so it is not one. The
+    ``.git`` directory of a checkout is not one either (bind the checkout): that was never
+    supported and stays unreadable."""
+    if os.path.basename(real_path(path)) == ".git":
+        return False
     return (
         os.path.isfile(os.path.join(path, "HEAD"))
         and os.path.isdir(os.path.join(path, "objects"))

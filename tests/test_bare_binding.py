@@ -329,14 +329,14 @@ def test_a_plain_directory_and_a_subdirectory_of_a_work_tree_fail_closed(
         assert tree.bound_common_dir(str(clone)) == (tree.Binding.UNREADABLE, None)
 
 
-def test_a_git_dir_with_a_work_tree_directory_inside_is_still_a_clone_of_its_git_dir(
-    tmp_path: Path,
-) -> None:
-    """A non-bare repository whose ``.git`` directory is named as the clone: it names the same
-    git dir as its checkout, which gives no more than binding the checkout does."""
+def test_the_git_dir_of_a_non_bare_checkout_is_not_a_bare_repository(tmp_path: Path) -> None:
+    """A non-bare repository mistaken for a bare one: its ``.git`` directory named as the clone
+    stays unreadable, also through a link (bind the checkout)."""
     main = make_repo(tmp_path / "main")
     commit_all(main)
-    assert tree.bound_common_dir(str(main / ".git")) == tree.bound_common_dir(str(main))
+    (tmp_path / "alias").symlink_to(main / ".git")
+    for clone in (main / ".git", tmp_path / "alias"):
+        assert tree.bound_common_dir(str(clone)) == (tree.Binding.UNREADABLE, None)
 
 
 def test_a_bare_looking_core_setting_does_not_change_the_reading(

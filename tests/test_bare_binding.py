@@ -220,11 +220,12 @@ def test_a_tree_cannot_borrow_the_bare_binding_by_pointing_at_it(
 # --- what is not a bare repository fails closed ---
 
 
-def test_a_dot_git_entry_in_the_bare_repository_is_ambiguous_and_fails_closed(
+def test_a_dot_git_entry_beside_the_bare_shape_is_read_as_before(
     bare: Path, linked: Path, tmp_path: Path
 ) -> None:
-    """The session writes ``<bare>/.git`` to make the binding name another git dir (the #69
-    round-2 attack): both readings exist, so neither is taken."""
+    """With any ``.git`` entry only the old ``.git`` logic applies; the bare shape is read only
+    when there is none. A session that writes ``<bare>/.git`` can repoint the binding (documented,
+    same class as the #69 cases); a symlink, fifo, dangling or garbage entry fails closed."""
     other = tmp_path / "other-gitdir"
     shutil.copytree(bare, other)
     git(tmp_path, "config", "--file", str(bare / "config"), "remote.origin.url", B_URL)
@@ -246,10 +247,16 @@ def test_a_dot_git_entry_in_the_bare_repository_is_ambiguous_and_fails_closed(
             dot_git.write_text("not a pointer\n", encoding="utf-8")
         else:
             os.mkfifo(dot_git)
-        assert tree.bound_common_dir(str(bare)) == (tree.Binding.UNREADABLE, None), how
-        result = identify(linked, {**bound(bare), **unbound_b()})
-        assert result.repo_id is None, how
-        assert result.note is not None and "cannot be read" in result.note, how
+        found = tree.bound_common_dir(str(bare))
+        if how == "file":
+            assert found == (tree.Binding.FOUND, tree._dir_id(str(other))), how
+        elif how == "dir":
+            assert found == (tree.Binding.FOUND, tree._dir_id(str(dot_git))), how
+        else:
+            assert found == (tree.Binding.UNREADABLE, None), how
+            result = identify(linked, {**bound(bare), **unbound_b()})
+            assert result.repo_id is None, how
+            assert result.note is not None and "cannot be read" in result.note, how
 
 
 def test_the_git_dir_of_a_linked_worktree_is_not_a_bare_repository(
@@ -355,15 +362,51 @@ def test_a_bare_looking_core_setting_does_not_change_the_reading(
     )
 
 
-def test_a_work_tree_that_holds_files_named_like_a_git_dir_is_ambiguous(tmp_path: Path) -> None:
-    """A checkout with ``HEAD``, ``objects/`` and ``refs/`` at its root next to its ``.git``
-    entry has two readings; neither is taken (documented tightening)."""
+def test_a_work_tree_that_holds_files_named_like_a_git_dir_binds_as_before(
+    tmp_path: Path,
+) -> None:
+    """A checkout with ``HEAD``, ``objects/`` and ``refs/`` at its root beside its ``.git``
+    directory is read by ``.git`` alone, as on 1.0: found, the same common dir, the same id."""
     main = make_repo(tmp_path / "main")
     commit_all(main)
+    git(main, "remote", "add", "origin", A_URL)
+    before = tree.bound_common_dir(str(main))
+    assert before == (tree.Binding.FOUND, tree._dir_id(str(main / ".git")))
     (main / "HEAD").write_text("ref: refs/heads/x\n", encoding="utf-8")
     (main / "objects").mkdir()
     (main / "refs").mkdir()
-    assert tree.bound_common_dir(str(main)) == (tree.Binding.UNREADABLE, None)
+    assert tree.bound_common_dir(str(main)) == before
+    git(main, "remote", "set-url", "origin", B_URL)
+    result = identify(main, {**bound(main), **unbound_b()})
+    assert result.repo_id == A
+
+
+def test_files_named_like_a_git_dir_do_not_shed_a_bound_checkout_binding(tmp_path: Path) -> None:
+    """``touch HEAD; mkdir objects refs`` in a bound work tree still matches its worktrees."""
+    main = make_repo(tmp_path / "main")
+    commit_all(main)
+    side = tmp_path / "side"
+    git(main, "worktree", "add", "-q", str(side), "-b", "side")
+    git(main, "remote", "add", "origin", B_URL)
+    repos = {**bound(main), **unbound_b()}
+    assert repo_id(side, repos) == A
+    (main / "HEAD").write_text("x\n", encoding="utf-8")
+    (main / "objects").mkdir()
+    (main / "refs").mkdir()
+    assert repo_id(side, repos) == A
+    assert repo_id(main, repos) == A
+
+
+def test_a_dot_git_file_beside_the_shape_reads_the_pointer(tmp_path: Path) -> None:
+    main = make_repo(tmp_path / "main")
+    commit_all(main)
+    moved = tmp_path / "moved-gitdir"
+    shutil.move(str(main / ".git"), str(moved))
+    (main / ".git").write_text(f"gitdir: {moved}\n", encoding="utf-8")
+    (main / "HEAD").write_text("x\n", encoding="utf-8")
+    (main / "objects").mkdir()
+    (main / "refs").mkdir()
+    assert tree.bound_common_dir(str(main)) == (tree.Binding.FOUND, tree._dir_id(str(moved)))
 
 
 # --- missing, empty, several entries ---

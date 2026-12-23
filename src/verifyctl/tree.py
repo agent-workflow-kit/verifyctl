@@ -279,10 +279,11 @@ def _structural_common_dir(clone: str) -> str | None:
     """The common git dir of the checkout at ``clone`` from its ``.git`` entry alone, or of the
     bare repository ``clone`` is (#85).
 
-    A directory with no ``.git`` entry that has the shape of a git dir (``_is_bare_shape``) is
-    a bare repository and is its own common dir; a ``commondir`` file in it is ignored, as in a
-    ``.git`` directory. With a ``.git`` entry as well it has two readings, which a session can
-    produce by writing ``.git``: neither is taken. ``core.bare`` is never read.
+    The bare shape is considered only when there is no ``.git`` entry (``ENOENT`` or
+    ``ENOTDIR``): a directory that then has the shape of a git dir (``_is_bare_shape``) is a
+    bare repository and is its own common dir; a ``commondir`` file in it is ignored, as in a
+    ``.git`` directory. With any ``.git`` entry only the logic below applies, as before #85, so
+    nothing a 1.0 checkout was read as changes. ``core.bare`` is never read.
 
     A ``.git`` directory is the common dir; a ``commondir`` file in it is ignored, so writing
     one cannot shed a binding. A ``.git`` file is followed to its git dir; one that has a
@@ -299,8 +300,6 @@ def _structural_common_dir(clone: str) -> str | None:
             mode = os.lstat(dot_git).st_mode
         except (FileNotFoundError, NotADirectoryError):
             return clone if _is_bare_shape(clone) else None
-        if _is_bare_shape(clone):
-            return None
         if stat.S_ISDIR(mode):
             return dot_git
         if not stat.S_ISREG(mode):  # a symlink has no back-pointer to check, as in locate

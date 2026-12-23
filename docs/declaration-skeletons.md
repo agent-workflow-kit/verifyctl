@@ -25,7 +25,8 @@ is checked by the tests with `verifyctl validate` and a dry run.
 [hooks cookbook](hooks.md#3-the-lead-full-with-the-last-skip-rule-and---dry-run-sizing) starts
 the tier at its default `--hook-limit 1800`. The rule: every `full` step needs an explicit
 `timeout` (a step without one counts as 2 hours), and the sum of the timeouts + 17 seconds per
-step + 60 seconds of lock wait must be at most the hook limit minus 30 seconds. Otherwise the
+step + the `pre_run`/`post_run` hook timeouts (`hooks_s`, 0 when none are declared) + 60 seconds
+of lock wait must be at most the hook limit minus 30 seconds. Otherwise the
 lead hook refuses to start the tier and says the work is NOT verified. Check yours with
 `verifyctl run --tier full --scope all --dry-run` (`time_bound.total_s`).
 

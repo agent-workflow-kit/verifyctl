@@ -140,11 +140,11 @@ lead_stop.py --base <commit the item started from> [--hook-limit 1800] [--output
 
 **Sizing the `full` tier.** The worst case that step 2 reads is `total_s` = the sum of the step
 timeouts + 17 seconds per step (the stop allowance of [Deadline](interface.md#deadline), with the
-default `kill_grace`) + `hooks_s` + 60 seconds of lock wait. `decide` runs with a deadline of the
+default `kill_grace`) + the `pre_run`/`post_run` hook timeouts (`hooks_s`, 0 when none are declared) + 60 seconds of lock wait. `decide` runs with a deadline of the
 hook limit minus 30 seconds, so the script starts the run only if `total_s` is **at most the hook
 limit minus 30**. Every `full` step therefore needs an explicit `timeout` (a step without one
 counts as 2 hours). For the default `--hook-limit 1800` the sum of the timeouts of a repository
-with `n` steps must be at most 1710 - 17n seconds (1693 for one step, 1659 for three). The three [skeletons](declaration-skeletons.md) are sized
+with `n` steps must be at most 1710 - 17n seconds minus the hook timeouts (1693 for one step, 1659 for three, with no hooks). The three [skeletons](declaration-skeletons.md) are sized
 for that limit (25 minutes for `make verify`; 2 + 20 for ruff and pytest; 5 + 5 + 15 for the
 pnpm setup). If a `full` tier does not fit, the lead hook refuses to start it, says so on stderr
 and the work is **NOT verified**: shorten the timeouts or raise `--hook-limit` to what your

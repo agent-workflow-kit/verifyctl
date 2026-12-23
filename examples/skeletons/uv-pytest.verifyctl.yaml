@@ -7,7 +7,8 @@
 # docs/declaration-skeletons.md.
 #
 # Sizing: every `full` step needs an explicit `timeout`, and the lead hook (docs/hooks.md) starts
-# the tier only if the sum of the timeouts + 17s per step + 60s lock wait fits the hook limit
+# the tier only if the sum of the timeouts + 17s per step + 60s lock wait + the pre_run/post_run
+# hook timeouts (`hooks_s`, 0 when none are declared) fits the hook limit
 # minus 30s. These timeouts are sized for the default `--hook-limit 1800`.
 version: 1
 lite:                       # what a worker runs on its change: fast

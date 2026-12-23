@@ -3,7 +3,8 @@
 Committed and staged changes come from comparing listings; only unstaged and untracked ones come
 from ``git status``. Paths are the bytes git prints, relative to the tree root; they are compared
 and written. No listed file is opened. Only submodule paths are looked at on disk (``lstat``, and
-the names in the directory), because ``git status`` is told to ignore submodules.
+the names in the directory), because ``git status`` is told to ignore submodules, and the
+unstaged and untracked ones (``lstat`` alone, to tell a symlink from a file).
 """
 
 from __future__ import annotations
@@ -46,6 +47,7 @@ class WorktreeState:
     staged: frozenset[bytes]
     unstaged: frozenset[bytes]  # every path ``git status`` reports for a tracked file
     untracked: frozenset[bytes]  # a nested repository is one entry with a trailing "/"
+    links: frozenset[bytes] = frozenset()  # paths the index holds as a symlink or a gitlink
 
     @property
     def dirty(self) -> bool:
@@ -58,6 +60,10 @@ class Changes:
     base: Base | None
     paths: tuple[bytes, ...]  # unique, sorted by bytes
     dirty: bool
+    # Of ``paths``, those that stand for a whole directory: a symlink or a submodule (in the
+    # base, ``HEAD`` or the index) and a nested repository (a trailing "/"). Glob patterns are
+    # tried below these only (interface.md, Selection).
+    entries: frozenset[bytes] = frozenset()
 
 
 def _bad_base(message: str) -> VerifyctlError:
@@ -136,6 +142,30 @@ def _index_entries(repo: RepoGit) -> tuple[Entries, set[bytes]]:
     return entries, unmerged
 
 
+_LINK_MODES = (b"120000", b"160000")
+
+
+def _links(entries: Entries) -> frozenset[bytes]:
+    return frozenset(path for path, (mode, _) in entries.items() if mode in _LINK_MODES)
+
+
+def _symlinks(root: bytes, paths: Iterable[bytes]) -> frozenset[bytes]:
+    """The ``paths`` that are a symlink on disk now (``lstat``, nothing is followed or opened).
+
+    ``lstat`` follows the links of the directories above a path, so a path below a directory that
+    was replaced by a symlink may be marked: this can over-mark (more is selected), never
+    under-mark.
+    """
+    found = set()
+    for path in paths:
+        try:
+            if stat.S_ISLNK(os.lstat(os.path.join(root, path)).st_mode):
+                found.add(path)
+        except OSError:
+            continue
+    return frozenset(found)
+
+
 def _differing(old: Entries, new: Entries) -> set[bytes]:
     """Paths added, deleted or changed (a rename is both of its names)."""
     return {path for path in old.keys() | new.keys() if old.get(path) != new.get(path)}
@@ -192,7 +222,7 @@ def _worktree_state(repo: RepoGit, head_entries: Entries) -> WorktreeState:
     tracked, untracked = _status(repo)
     staged = _differing(head_entries, index) | unmerged
     tracked |= _damaged_submodules(repo, index)
-    return WorktreeState(frozenset(staged), frozenset(tracked), frozenset(untracked))
+    return WorktreeState(frozenset(staged), frozenset(tracked), frozenset(untracked), _links(index))
 
 
 def worktree_state(repo: RepoGit, head: str | None) -> WorktreeState:
@@ -216,10 +246,16 @@ def detect(
     head_entries = {} if head is None else _tree_entries(repo, head)
     state = _worktree_state(repo, head_entries)
     committed: set[bytes] = set()
+    links = _links(head_entries) | state.links
     if base is not None and base.merge_base != head:
-        committed = _differing(_tree_entries(repo, base.merge_base), head_entries)
+        base_entries = _tree_entries(repo, base.merge_base)
+        committed = _differing(base_entries, head_entries)
+        links |= _links(base_entries)
     paths = committed | state.staged | state.unstaged | state.untracked
-    return Changes(head, base, tuple(sorted(paths)), state.dirty)
+    # Not in the index as a link: a symlink that was just made or put in the place of a file.
+    links |= _symlinks(os.fsencode(repo.root), state.unstaged | state.untracked)
+    entries = frozenset(path for path in paths if path in links or path.endswith(b"/"))
+    return Changes(head, base, tuple(sorted(paths)), state.dirty, entries)
 
 
 def base_file(repo: RepoGit, commit: str, name: str) -> bytes | None:
@@ -268,6 +304,11 @@ def _shown(path: bytes) -> tuple[str, bool]:
         text = encoded[:MAX_SHOWN_PATH_BYTES].decode("utf-8", errors="ignore")
         return text, True
     return text, text.encode("utf-8", errors="surrogateescape") != path
+
+
+def shown_text(text: str) -> str:
+    """Repository text (a glob pattern) as a path is shown: the same replacements and cut."""
+    return _shown(text.encode("utf-8", errors="surrogateescape"))[0]
 
 
 def shown_paths(paths: Iterable[bytes]) -> ShownPaths:

@@ -20,7 +20,7 @@ has a "Planned" note naming its issue, which the implementing pull request remov
 [repository binding and `repo_defaults`](#binding-an-entry-to-its-repository) (#69, done),
 [hooks](#hooks) (#72), [labels](#labels) (#73), the [`runs`](#runs) command (#74),
 [`validate --probe`](#validate) (#75), [parallel packages](#parallel-packages) (#76),
-[`globs`](#packages) (#77) and the [per-repo overrides](#config) (#79). Each is additive: a new
+[`globs`](#globs) (#77, done) and the [per-repo overrides](#config) (#79). Each is additive: a new
 optional key, flag, field or command, or a new `reason` of `fail`; none changes what an existing
 configuration, declaration or call does.
 
@@ -406,7 +406,7 @@ Package names follow the step name grammar; `auto` and `all` are reserved.
 | Key | Required | Meaning |
 |---|---|---|
 | `paths` | yes, unless `globs` is set | non-empty list of directories or files, relative to the tree root |
-| `globs` | no | non-empty list of [glob patterns](#globs) (#77) |
+| `globs` | no | non-empty list of [glob patterns](#globs), at most 32 |
 | `depends_on` | no | list of package names this package depends on |
 | `lite`, `full` | no | the package's [steps](#steps) |
 
@@ -422,9 +422,6 @@ different packages may overlap. A `depends_on` name that is not a package is inv
 Dependency cycles are allowed and do not loop.
 
 #### Globs
-
-> **Planned, not yet implemented (issue #77).** Specified ahead of the code; the implementing
-> pull request removes this note.
 
 `globs` lists patterns for layouts with many sibling directories of one shape. It is a new key
 next to `paths`; `paths` is unchanged, byte for byte. A declaration that uses `globs` needs a
@@ -447,7 +444,12 @@ next to `paths`; `paths` is unchanged, byte for byte. A declaration that uses `g
   (through `libs/core`), `**/tests` matches `a/b/tests/x.py`, and `plugins/*/src` matches
   `plugins/a/src/main.c`.
 - **A changed entry listed as one entry** (a submodule, symlink or nested repository,
-  [Selection](#selection) step 4) with components `e1 .. en` makes a package matched when a
+  [Selection](#selection) step 4; a regular file is never one, since `**/tests` could match
+  below any file name and every change would select its package; a symlink is told from a file
+  by the mode git holds, or by an `lstat` of an unstaged or untracked path; the `lstat` follows
+  the links in the directories above the path, so a path below a directory replaced by a symlink
+  may be marked an entry: it can over-mark, which selects more, and never under-marks) with
+  components `e1 .. en` makes a package matched when a
   pattern of components `p1 .. pk` **could match a path strictly below it**: there is a `j < k`
   such that `p1 .. pj` match `e1 .. en` exactly (a `**` takes zero or more of them) and
   `p(j+1) .. pk` hold at least one component that is not `**`. The entry's components must all be
@@ -459,15 +461,22 @@ next to `paths`; `paths` is unchanged, byte for byte. A declaration that uses `g
   none is ever listed); **not made only of `*` and `**` components** (it would match every file, a
   catch-all package that [D3](design.md) rules out); at most 256 bytes, 16 components, 4 `*` in
   one component and 4 `**` in one pattern; a package has at most 32 patterns and a declaration at
-  most 256. A trailing `/` is dropped as for `paths`. A violation is `invalid_declaration`, naming
+  most 256. The 256 bytes are UTF-8 bytes (the JSON Schema `maxLength` counts characters, so it
+  admits more), and the loader also refuses what the schema's `$` would let through, such as a
+  trailing newline. A trailing `/` is dropped as for `paths`. A violation is `invalid_declaration`, naming
   the key and the package, never the value. Matching uses no regular expression, so it cannot
-  backtrack badly.
+  backtrack badly. The cost of a selection is linear in the changed paths times the packages: a real
+  run stops at the first changed path that selects every package, a dry run (which reports
+  counts) goes through them all, trying a glob only for paths that start with its first literal
+  component.
 - **What `validate` and a dry run show.** Plain `validate` checks the shape only. `validate
-  --probe` ([validate](#validate)) lists the tracked files and warns `glob_unmatched` for a pattern
-  that matches none of them: a finding, never a failure, since a package may be created later.
+  --probe` ([validate](#validate)) will list the tracked files and warn `glob_unmatched` for a
+  pattern that matches none of them (planned, #75, not yet
+  implemented): a finding, never a failure, since a package may be created later.
   `run --dry-run` adds a `selection` field ([Run result](#run-result)): for every declared package
   whether it is selected and why, how many changed files it matched, and, for a package with
-  `globs`, the count per pattern. A pattern that matched nothing shows `0`. The `glob` strings
+  `globs`, the count per pattern (a file counts once for the package and once for each pattern
+  that matches it). A pattern that matched nothing shows `0`. The `glob` strings
   echoed there are shown with the path-text rule of [Changed files in the
   result](#changed-files-in-the-result) and marked `x-untrusted`; patterns are sorted by bytes.
 - **Digest.** `globs`, sorted by bytes, are part of the [declaration digest](#declaration-digest)
@@ -515,7 +524,7 @@ is JSON with sorted keys, no spaces and ASCII escapes, of an object with:
   `globs` has `paths` empty);
 - `parallel_packages`: `true`, **only when the declaration sets it** (#76).
 
-The two conditional keys, like `step_wrapper`, are absent for every declaration that does not use
+The three conditional keys (`step_wrapper`, `globs`, `parallel_packages`), like `step_wrapper`, are absent for every declaration that does not use
 the feature, so the form, `version` and every existing digest are unchanged. `labels`, hooks,
 `max_parallel`, `log_max_bytes`, `kill_grace` and `declaration_policy` are not part of it.
 
@@ -1013,7 +1022,7 @@ What is probed, when run in a working tree:
 - **The first entry of the step wrapper and of each hook** (`wrapper_not_found`,
   `wrapper_not_executable`, `hook_not_found`, `hook_not_executable`), by the same lookup. These
   come from the user's config, not the tree.
-- **Globs.** With [`globs`](#globs) in the declaration in force, the tracked files (`git ls-files`,
+- **Globs (planned, not yet implemented, #75).** With [`globs`](#globs) in the declaration in force, the tracked files (`git ls-files`,
   with the hardened invocation, the only git call `--probe` adds) are matched against every
   pattern: `glob_unmatched` for a pattern that matches none. A repository with no commit or index
   has none to match, and the probe says nothing about it.
@@ -1037,6 +1046,9 @@ does not print a committed file of a repository that is not enabled. It exits 0 
 declaration and 10 without one; in both cases the JSON result is printed. Without one,
 `source` is `none`, `declaration` is null and `reason` is `no_declaration` or `not_enabled`
 (null with a declaration).
+A package with only `globs` has no `paths` key in the output. The JSON form carries the declared
+text as JSON escapes it (a glob with a bidirectional or zero-width character shows as a `\u`
+escape); the human form is cleaned, as the dry-run `selection` is (U+FFFD).
 Schema: [`schemas/cli/show-declaration.json`](../schemas/cli/show-declaration.json).
 
 ### last
@@ -1573,8 +1585,9 @@ With `--scope auto`:
    the declaration's source.
 4. Otherwise the matched packages are selected, and every package that depends on a selected
    one, directly or indirectly. A package with a path strictly below a changed entry (a
-   submodule, symlink or nested repository listed as one entry) counts as matched too, but does
-   not make that entry match a package for step 3.
+   submodule, symlink or nested repository listed as one entry), or with a [glob that could
+   match below it](#globs) (for an entry only, never a regular file), counts as matched too, but
+   does not make that entry match a package for step 3.
 5. The repo-wide (top-level) steps are selected whenever anything changed.
 
 `--scope all` selects the repo-wide steps and every package, whatever changed. Naming packages
@@ -1979,11 +1992,15 @@ A run that has the features below also prints, always in a version that has them
 only in older records: `labels` ([Labels](#labels), #73), `hooks` ([Hooks](#hooks), #72, with
 `pre_run` and `post_run` each null or a step-like object), and, **only for a run whose declaration
 set `parallel_packages`**, `concurrency` ([Parallel packages](#parallel-packages), #76). A dry
-run also has `selection` (#77): one entry per declared package, in the serial order of the whole
-declaration, with `package`, `selected`, `reason` (`matched`, `dependent`, `unmatched_file` for a
-package selected because some changed file matched no package, `named`, `all`, or null when not
-selected), `matched_count` (changed files at, below or matched by its `paths` and `globs`) and,
-for a package with `globs`, `globs`: a list of `{"glob", "count"}` (`glob` is `x-untrusted`).
+run also has `selection`: one entry per declared package, in the serial order of the whole
+declaration (an empty list when nothing is declared), with `package`, `selected`, `reason`
+(`matched`, `dependent`, `unmatched_file` for a package selected only because some changed file
+matched no package (or the declaration file changed), `named`, `all`, or null when not selected;
+a package that owns a changed file is `matched` even then), `matched_count` (changed files it owns,
+by its `paths` and `globs`; a package selected only through a glob that could match below a
+changed entry is `matched` with `0`; the count of the changed files of the run, whether
+or not the package is selected) and, for a package with `globs`, `globs`: a list of
+`{"glob", "count"}` sorted by bytes (`glob` is `x-untrusted`, shown as a changed path is).
 
 `declaration` also has `read_from` (`working_tree` or `base` for a committed declaration, null
 otherwise; [Declaration policy](#declaration-policy)) and `wrapped` (true when a

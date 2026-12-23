@@ -23,6 +23,7 @@ from pydantic import (
     model_validator,
 )
 
+from verifyctl import globs as glob_dialect
 from verifyctl.duration import parse_duration
 
 FILE_NAME = ".verifyctl.yaml"  # at the root of the working tree
@@ -49,10 +50,11 @@ class Step:
 class Package:
     """A tier is ``None`` when missing and ``()`` when declared as empty."""
 
-    paths: tuple[str, ...]  # without a trailing "/"
+    paths: tuple[str, ...]  # without a trailing "/"; empty for a package of ``globs`` only
     depends_on: tuple[str, ...] = ()
     lite: tuple[Step, ...] | None = None
     full: tuple[Step, ...] | None = None
+    globs: tuple[str, ...] = ()  # checked patterns (``verifyctl.globs``), as declared
 
 
 @dataclass(frozen=True)
@@ -141,10 +143,25 @@ Steps = Annotated[list[_Step], AfterValidator(_unique_names)]
 
 
 class _Package(_Model):
-    paths: Annotated[list[Annotated[Text, AfterValidator(_path)]], Field(min_length=1)]
+    paths: Annotated[list[Annotated[Text, AfterValidator(_path)]], Field(min_length=1)] | None = (
+        None
+    )
+    globs: (
+        Annotated[
+            list[Annotated[Text, AfterValidator(glob_dialect.check)]],
+            Field(min_length=1, max_length=glob_dialect.MAX_PER_PACKAGE),
+        ]
+        | None
+    ) = None
     depends_on: list[Name] = Field(default_factory=list)
     lite: Steps | None = None
     full: Steps | None = None
+
+    @model_validator(mode="after")
+    def _selects_something(self) -> _Package:
+        if self.paths is None and self.globs is None:
+            raise ValueError("paths or globs: at least one is required")
+        return self
 
 
 def _version(value: object) -> object:
@@ -192,11 +209,21 @@ def parse_declaration(data: Mapping[str, Any]) -> Declaration:
             raise DeclarationError(
                 f"packages.{name}.depends_on: must name declared packages, each once"
             )
+    if sum(len(p.globs or ()) for p in packages.values()) > glob_dialect.MAX_PER_DECLARATION:
+        raise DeclarationError(
+            f"packages: at most {glob_dialect.MAX_PER_DECLARATION} globs in one declaration"
+        )
     return Declaration(
         _steps(model.lite),
         _steps(model.full),
         {
-            name: Package(tuple(p.paths), tuple(p.depends_on), _steps(p.lite), _steps(p.full))
+            name: Package(
+                tuple(p.paths or ()),
+                tuple(p.depends_on),
+                _steps(p.lite),
+                _steps(p.full),
+                tuple(p.globs or ()),
+            )
             for name, p in packages.items()
         },
     )

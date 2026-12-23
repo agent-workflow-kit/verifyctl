@@ -261,8 +261,24 @@ def _dir_id(path: str) -> DirId | None:
     return (found.st_dev, found.st_ino)
 
 
+def _is_bare_shape(path: str) -> bool:
+    """Whether ``path`` has the three things a git dir has: a ``HEAD`` file and ``objects`` and
+    ``refs`` directories. A linked worktree's git dir has no ``objects``, so it is not one."""
+    return (
+        os.path.isfile(os.path.join(path, "HEAD"))
+        and os.path.isdir(os.path.join(path, "objects"))
+        and os.path.isdir(os.path.join(path, "refs"))
+    )
+
+
 def _structural_common_dir(clone: str) -> str | None:
-    """The common git dir of the checkout at ``clone`` from its ``.git`` entry alone.
+    """The common git dir of the checkout at ``clone`` from its ``.git`` entry alone, or of the
+    bare repository ``clone`` is (#85).
+
+    A directory with no ``.git`` entry that has the shape of a git dir (``_is_bare_shape``) is
+    a bare repository and is its own common dir; a ``commondir`` file in it is ignored, as in a
+    ``.git`` directory. With a ``.git`` entry as well it has two readings, which a session can
+    produce by writing ``.git``: neither is taken. ``core.bare`` is never read.
 
     A ``.git`` directory is the common dir; a ``commondir`` file in it is ignored, so writing
     one cannot shed a binding. A ``.git`` file is followed to its git dir; one that has a
@@ -275,7 +291,12 @@ def _structural_common_dir(clone: str) -> str | None:
     """
     dot_git = os.path.join(clone, ".git")
     try:
-        mode = os.lstat(dot_git).st_mode
+        try:
+            mode = os.lstat(dot_git).st_mode
+        except (FileNotFoundError, NotADirectoryError):
+            return clone if _is_bare_shape(clone) else None
+        if _is_bare_shape(clone):
+            return None
         if stat.S_ISDIR(mode):
             return dot_git
         if not stat.S_ISREG(mode):  # a symlink has no back-pointer to check, as in locate

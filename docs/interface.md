@@ -2210,7 +2210,7 @@ repos:
     log_max_bytes: 10485760    # per-repo overrides (#79)
     kill_grace: 30s
     extra_drop_env: [AWS_PROFILE]
-    max_parallel: 4
+    max_parallel: 4            # planned: #76
   local/notes:
     clone: ~/src/notes         # required for local/ ids; on other ids it binds the entry (#69)
     declaration:
@@ -2220,10 +2220,36 @@ repos:
 ```
 
 A `repos.<id>` entry may hold `enabled`, `declaration`, `clone` (required for `local/` ids, a binding on others), `step_timeout`,
-`declaration_policy` (`working_tree` or `base_only`, [Declaration policy](#declaration-policy))
-and `step_wrapper` ([Step wrapper](#step-wrapper)). `declaration_policy`, `step_wrapper` and
-`max_attempts` exist only
-in user config; the declaration file has no key for them, and an older `verifyctl` rejects them.
+`declaration_policy` (`working_tree` or `base_only`, [Declaration policy](#declaration-policy)),
+`step_wrapper` ([Step wrapper](#step-wrapper)) and the per-repo overrides (below)
+`log_max_bytes`, `kill_grace` and `extra_drop_env`. These exist only in user config; the
+declaration file has no key for them, and an older `verifyctl` rejects them.
+
+**Per-repo overrides (#79).** Three values may be set per repository (`repos.<id>`), all user config only, and each is read with
+the validation of the global key of the same name (a per-repo value has the same bounds, so it
+cannot exceed a hard limit the global one has):
+
+- `log_max_bytes` (an integer, 1024 to 1000000000000) and `kill_grace` (a duration above zero)
+  **replace** the global value for that repository. Nothing in a command line sets them. A
+  repository with verbose output needs a larger log than the global limit, one with a slow
+  teardown a longer `kill_grace`. The effective `kill_grace` is also the one in the `time_bound` of
+  a dry run.
+- `extra_drop_env` (a list of variable names, as for `drop_env`) **adds** names to `drop_env` for
+  that repository: a way to withhold more, never to un-drop a global name, so there is no per-repo
+  key that replaces `drop_env`. Steps (and, from #72, hooks) see the effective list. The digest follows it
+  (the effective `drop_env`, [Declaration digest](#declaration-digest)); none of the others enters
+  the digest.
+- They are **not inherited** from `repo_defaults`, which holds only `declaration_policy`,
+  `step_wrapper` and `require_clone`. They are not part of the declaration.
+- **Reliability of `extra_drop_env`.** An entry without a `clone` that `require_clone` makes count as
+  absent has no overrides (it is as if it did not exist). So `extra_drop_env` withholds a variable
+  from a tree reliably only for an entry that is bound and where `require_clone` is on; without
+  both, a tree that reaches the entry through another URL is not held to it
+  ([Binding](#binding-an-entry-to-its-repository)). A variable that must be withheld from tainted
+  code goes in the global `drop_env`.
+- Not accepted, with the reasons in [design.md](design.md) (D54): `max_attempts`, `lock_wait`,
+  `retention`, `mask_env`, `git_bin`, a default tier, a default `--deadline` and a per-repo
+  `hook_timeout`; each is refused as an unknown key. `max_parallel` per repo lands with #76.
 
 **Planned additions** (the implementing pull request of each removes its mention):
 
@@ -2231,16 +2257,8 @@ in user config; the declaration file has no key for them, and an older `verifyct
   (`clone` on any entry) are done (#69).
 - `repos.<id>.hooks` (`pre_run`, `post_run`) and the top-level `hook_timeout` ([Hooks](#hooks), #72).
 - `max_parallel` (1 to 16, default 1), top level and per repo ([Parallel packages](#parallel-packages), #76; it lands with that issue, not with #79).
-- **Per-repo overrides (#79).** Four values may be set per repository, all user config only, with
-  the validation of the global key of the same name: `log_max_bytes`, `kill_grace` and
-  `max_parallel` (the last with #76) replace the global value for that repository (nothing in a command line sets
-  them), and `extra_drop_env` **adds** variable names to `drop_env` for that repository (a way to
-  withhold more, never a way to un-drop a global name). They are not part of the declaration, and
-  of the digest only through the effective `drop_env`. Not accepted, with the reasons in
-  [design.md](design.md) (D54): `max_attempts`, `lock_wait`, `retention`, `mask_env`, `git_bin`,
-  a default tier, a default `--deadline` and a per-repo `hook_timeout`.
-- The same keys in a `repos.<id>` entry of a `config.d/` drop-in merge as the existing ones do
-  (maps merge, lists and scalars are replaced).
+- The per-repo overrides merge across `config.d/` drop-ins as the existing keys do (maps merge,
+  lists and scalars are replaced).
 
 Config is read strictly, and every refusal is `invalid_config`:
 

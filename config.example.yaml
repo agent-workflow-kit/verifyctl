@@ -47,12 +47,23 @@ repo_defaults: {}
 #   clone         the absolute or ~/ path of a checkout's root; required for a local/ id, and on
 #                 any other id it binds the entry to that repository (see repo_defaults)
 #   step_timeout  overrides the one above, per tier
+#   log_max_bytes, kill_grace
+#                 replace the global values of the same name for this repository (same limits)
+#   extra_drop_env
+#                 variable names added to drop_env for this repository; it can only withhold
+#                 more. Reliable only for an entry bound with `clone` while repo_defaults
+#                 requires one (require_clone: true); a variable that must be withheld from
+#                 untrusted code otherwise belongs in the global drop_env. None of the three is
+#                 taken from repo_defaults.
 repos: {}
 #   github.com/example/shop:
 #     enabled: true
 #     clone: ~/src/shop
 #     step_timeout:
 #       full: 45m
+#     log_max_bytes: 10485760   # a verbose repository
+#     kill_grace: 30s           # a slow teardown
+#     extra_drop_env: [AWS_PROFILE]
 #     # Put in front of every step; absolute first entry, last entry ends the wrapper's options.
 #     # step_wrapper: [/usr/local/bin/confine, --no-network, --]
 #   github.com/example/legacy:

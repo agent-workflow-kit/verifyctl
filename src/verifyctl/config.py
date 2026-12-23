@@ -131,6 +131,7 @@ def _wrapper(value: list[str]) -> list[str]:
 
 
 Positive = Annotated[float, BeforeValidator(_positive)]
+LogMaxBytes = Annotated[int, BeforeValidator(_byte_count), Field(ge=1024, le=MAX_LOG_BYTES)]
 Encodable = AfterValidator(_encodable)
 EnvName = Annotated[str, AfterValidator(_env_name), Encodable]
 
@@ -178,6 +179,13 @@ class RepoEntry(_Model):
         | None
     ) = None
     step_timeout: StepTimeoutOverride = Field(default_factory=StepTimeoutOverride)
+    # User config only (interface.md, Config, per-repo overrides, #79): replace the global value
+    # of the same name for this repository, with its validation. Not inherited from
+    # ``repo_defaults``.
+    log_max_bytes: LogMaxBytes | None = None
+    kill_grace: Positive | None = None
+    # Names added to the global ``drop_env`` for this repository, never removed from it.
+    extra_drop_env: list[EnvName] | None = None
 
 
 class RepoDefaults(_Model):
@@ -202,9 +210,7 @@ class Config(_Model):
     step_timeout: StepTimeouts = Field(default_factory=StepTimeouts)
     kill_grace: Positive = 10.0
     lock_wait: Annotated[float, BeforeValidator(_wait)] = 60.0
-    log_max_bytes: Annotated[
-        int, BeforeValidator(_byte_count), Field(ge=1024, le=MAX_LOG_BYTES)
-    ] = 5 * 1024 * 1024
+    log_max_bytes: LogMaxBytes = 5 * 1024 * 1024
     retention: Annotated[float, BeforeValidator(_retention)] = 30 * 86400.0
     max_attempts: Annotated[int, Field(ge=1, le=20)] = 3
     git_bin: Annotated[str, AfterValidator(_git_bin), Encodable] | None = None
@@ -244,6 +250,19 @@ class Config(_Model):
                 "step_wrapper": found.step_wrapper or defaults.step_wrapper,
             }
         )
+
+    def log_max_bytes_for(self, repo_id: str | None) -> int:
+        own = self.repo(repo_id).log_max_bytes
+        return self.log_max_bytes if own is None else own
+
+    def kill_grace_for(self, repo_id: str | None) -> float:
+        own = self.repo(repo_id).kill_grace
+        return self.kill_grace if own is None else own
+
+    def drop_env_for(self, repo_id: str | None) -> list[str]:
+        """The global ``drop_env`` plus the entry's ``extra_drop_env``, without duplicates."""
+        extra = self.repo(repo_id).extra_drop_env or []
+        return list(dict.fromkeys([*self.drop_env, *extra]))
 
     def step_timeout_s(self, repo_id: str | None, tier: Literal["lite", "full"]) -> float:
         """For a step with no ``timeout`` of its own."""

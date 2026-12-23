@@ -227,7 +227,7 @@ def test_extra_drop_env_is_withheld_from_steps_with_the_global_list_still_applie
     assert document["declaration"]["digest"] != digest_before  # the effective drop_env counts
 
 
-def test_an_unbound_entry_under_require_clone_withholds_nothing_extra(
+def test_a_bound_entry_under_require_clone_withholds_its_extra_names(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     monkeypatch.setenv("EXTRA_V", "e")
@@ -236,4 +236,5 @@ def test_an_unbound_entry_under_require_clone_withholds_nothing_extra(
     entry = {"enabled": True, "extra_drop_env": ["EXTRA_V"], "clone": str(repo)}
     configure({ID: entry}, repo_defaults={"require_clone": True})
     document, _ = verify(capsys, "run", "--tier", "lite")
+    # EXTRA_V is withheld; the unbound twin of this entry gets none (config-level test above)
     assert Path(document["steps"][0]["log"]).read_text() == "[gone][gone][gone]\n"

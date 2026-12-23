@@ -14,7 +14,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
-from verifyctl import declaration, tree
+from verifyctl import declaration, probe, tree
 from verifyctl.config import Config, load_config
 from verifyctl.declaration import NotDeclared, Source
 from verifyctl.declschema import Declaration, Step
@@ -177,7 +177,9 @@ def _filter_warnings(found: tree.WorkTree, git: HardGit) -> Warnings:
 # --- validate ---
 
 
-def _check_tree(config: Config, start: str) -> tuple[str | None, Source, Warnings]:
+def _check_tree(
+    config: Config, start: str, probing: bool
+) -> tuple[str | None, Source, Warnings, probe.ProbeResult | None]:
     git = _git(config)
     found = tree.locate(start, git)
     identity = tree.identify(found, git, config)
@@ -219,19 +221,29 @@ def _check_tree(config: Config, start: str) -> tuple[str | None, Source, Warning
         warnings += _declaration_warnings(declared, found.root, origin)
     warnings += _mask_warnings(config)
     warnings += _filter_warnings(found, git)
-    return repo_id, loaded.source, warnings
+    result = None
+    if probing:
+        in_force = None
+        if loaded.declaration is not None:
+            in_force = (checked[0][0], loaded.declaration)
+        result = probe.probe(config, repo_id, found.root, in_force, found.git(git))
+        warnings += result.findings[: probe.MAX_FINDINGS]
+    return repo_id, loaded.source, warnings, result
 
 
-def validate(config_flag: str | None, tree_flag: str | None) -> Report:
-    """Raises ``VerifyctlError`` for anything that does not parse."""
+def validate(config_flag: str | None, tree_flag: str | None, probing: bool = False) -> Report:
+    """Raises ``VerifyctlError`` for anything that does not parse. ``probing`` is ``--probe``:
+    it adds findings and ``probe`` and changes nothing else."""
     config = load_config(config_flag)
     start = tree_flag or "."
     repo_id: str | None = None
     source = Source.NONE
+    result = probe.ProbeResult() if probing else None
     if tree.find_root(start) is None:
         warnings = _require_clone_warnings(config) + _mask_warnings(config)
     else:
-        repo_id, source, warnings = _check_tree(config, start)
+        repo_id, source, warnings, found_by_probe = _check_tree(config, start, probing)
+        result = found_by_probe
     payload = {
         "schema_version": SCHEMA_VERSION,
         "valid": True,
@@ -241,6 +253,13 @@ def validate(config_flag: str | None, tree_flag: str | None) -> Report:
     }
     lines = [f"valid (repo: {repo_id or 'none'}, source: {source.value})"]
     lines += [f"warning: {code}: {text}" for code, text in warnings]
+    if result is not None:
+        omitted = max(0, len(result.findings) - probe.MAX_FINDINGS)
+        payload["probe"] = {"checked": result.checked, "omitted": omitted}
+        lines.append(
+            f"probe: {result.checked} checked"
+            + (f", {omitted} findings omitted" if omitted else "")
+        )
     return Report(payload, "\n".join(map(printable, lines)))
 
 

@@ -191,6 +191,12 @@ def _search_path(env: Mapping[str, str]) -> list[str]:
     return [entry for entry in env.get("PATH", "").split(os.pathsep) if entry.startswith("/")]
 
 
+def search_path(caller: Mapping[str, str], drop_env: Iterable[str]) -> list[str]:
+    """The ``PATH`` entries a step would search: those of ``caller`` unless ``drop_env`` names
+    ``PATH``, and only absolute ones (``validate --probe`` reads the same rule)."""
+    return [] if "PATH" in set(drop_env) else _search_path(caller)
+
+
 def step_environment(
     caller: Mapping[str, str], drop_env: Iterable[str], context: StepContext, package: str | None
 ) -> dict[str, str]:

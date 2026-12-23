@@ -19,7 +19,7 @@ document and in the installed `verifyctl`: `decide`, `--summary`, `declaration_p
 has a "Planned" note naming its issue, which the implementing pull request removes. They are the
 [repository binding and `repo_defaults`](#binding-an-entry-to-its-repository) (#69, done),
 [hooks](#hooks) (#72, done), [labels](#labels) (#73, done), the [`runs`](#runs) command (#74, done),
-[`validate --probe`](#validate) (#75), [parallel packages](#parallel-packages) (#76),
+[`validate --probe`](#validate) (#75, done), [parallel packages](#parallel-packages) (#76),
 [`globs`](#globs) (#77, done) and the [per-repo overrides](#config) (#79). Each is additive: a new
 optional key, flag, field or command, or a new `reason` of `fail`; none changes what an existing
 configuration, declaration or call does.
@@ -470,9 +470,9 @@ next to `paths`; `paths` is unchanged, byte for byte. A declaration that uses `g
   counts) goes through them all, trying a glob only for paths that start with its first literal
   component.
 - **What `validate` and a dry run show.** Plain `validate` checks the shape only. `validate
-  --probe` ([validate](#validate)) will list the tracked files and warn `glob_unmatched` for a
-  pattern that matches none of them (planned, #75, not yet
-  implemented): a finding, never a failure, since a package may be created later.
+  --probe` ([validate](#validate)) lists the tracked files and warns `glob_unmatched` for a
+  pattern that matches none of them (#75): a finding, never a failure, since a package may be
+  created later.
   `run --dry-run` adds a `selection` field ([Run result](#run-result)): for every declared package
   whether it is selected and why, how many changed files it matched, and, for a package with
   `globs`, the count per pattern (a file counts once for the package and once for each pattern
@@ -976,7 +976,10 @@ inside of a git dir) has only the config checked: `repo` is null, `source` is `n
 Warning codes: `not_enabled`, `file_unused` (a user-config declaration wins, or, under `declaration_policy: base_only`, the file is absent or unreadable at `HEAD`), `no_repo_id`,
 `clone_missing`, `remote_entry_shadowed`, `path_missing`, `tier_missing`, `dependency_cycle`,
 `mask_value_short`, and `filters_blanked` (the root `.gitattributes` names a `filter=`, or the
-repository config defines a `filter.<name>`; see [Changed files](#changed-files)).
+repository config defines a `filter.<name>`; see [Changed files](#changed-files)). With
+[`--probe`](#validate) also `executable_not_found`, `executable_not_executable`,
+`executable_outside_tree`, `wrapper_not_found`, `wrapper_not_executable`, `hook_not_found`,
+`hook_not_executable` and `glob_unmatched`.
 
 - `path_missing`, `tier_missing` and `dependency_cycle` are reported for every declaration that
   was checked, also an unused committed file; the message starts with where it came from.
@@ -997,9 +1000,6 @@ repository config defines a `filter.<name>`; see [Changed files](#changed-files)
 - `filters_blanked` is also given when the root `.gitattributes` cannot be read or is over 1 MiB.
 
 #### validate --probe
-
-> **Planned, not yet implemented (issue #75).** Specified ahead of the code; the implementing
-> pull request removes this note.
 
 ```text
 verifyctl validate --probe
@@ -1029,10 +1029,13 @@ What is probed, when run in a working tree:
 - **The first entry of the step wrapper and of each hook** (`wrapper_not_found`,
   `wrapper_not_executable`, `hook_not_found`, `hook_not_executable`), by the same lookup. These
   come from the user's config, not the tree.
-- **Globs (planned, not yet implemented, #75).** With [`globs`](#globs) in the declaration in force, the tracked files (`git ls-files`,
+- **Globs.** With [`globs`](#globs) in the declaration in force, the tracked files (`git ls-files`,
   with the hardened invocation, the only git call `--probe` adds) are matched against every
   pattern: `glob_unmatched` for a pattern that matches none. A repository with no commit or index
-  has none to match, and the probe says nothing about it.
+  has none to match, and the probe says nothing about it. Each distinct pattern is one lookup. A
+  tracked symlink or gitlink also stands for what lies below it, as a run selects it. The scan is
+  one pass over the list with at most 2,000,000 pattern-against-path tests; when that is reached
+  the patterns still unanswered are **not judged**: no finding and not counted in `checked`.
 
 Package paths that do not exist are already `path_missing`. A probe finding is a warning with the
 same shape as the others; the message starts with where it came from, repeats the name only after
@@ -1041,8 +1044,45 @@ findings are given. With `--json` the result also has `probe`: `{"checked": N, "
 the lookups made and the findings left out; it is absent without `--probe`. Names from the tree
 are untrusted text and are marked as such in the schema.
 
+How the lookups behave (all of them `stat`, `lstat`, `readlink` and `access`, never `open`):
+
+- A name with a slash is walked from the tree root one component at a time, so a symlink is read
+  (`readlink`) and followed only while its target stays inside the tree; the first component that
+  would leave the tree stops the walk (`executable_outside_tree`) and nothing outside is `stat`-ed.
+  More than 40 links, a loop or a name too long is `executable_not_found`. A component followed
+  by another (`..`, `.` or the empty part of a trailing `/` included) must be a directory, as in
+  the kernel: `bin/tool/` and `bin/tool/.` for a file, or `bin/fifo/../x`, is `executable_not_found`.
+  A step `dir` that leads out of the tree is already refused when the declaration is loaded.
+- The result must be a regular file: a directory, a FIFO, a device or a socket is
+  `executable_not_found` (it is never opened, so a FIFO cannot block the probe).
+- A `PATH` lookup uses the entries that a step would get: `PATH` of the environment of `verifyctl`
+  unless `drop_env` (global and the entry's `extra_drop_env`) names it, and only absolute entries
+  (a relative or an empty entry is ignored, as in a run). The first entry whose file is a regular
+  file with an execute permission is the answer; if there is a file but none is executable the
+  finding is `executable_not_executable`. A step with a slash in its first entry is not looked up
+  on `PATH`, as in a run.
+- The step wrapper and the hooks are absolute names from the user's config; they are `stat`-ed
+  as they are (a symlink is followed, as `exec` would).
+- Findings are in the order of the declaration (repository-wide `lite`, `full`, then each package
+  in order), then the wrapper, `pre_run`, `post_run`, then the globs. The message names where the
+  name came from (`lite step lint`, `packages.api.full step unit`, `step_wrapper`,
+  `hooks.pre_run`, `packages.api.globs`) and the name or pattern as cleaned text.
+- `checked` is the number of lookups made (a name or a pattern; a step that is skipped because of
+  a wrapper makes none). `omitted` is the findings past the first 100. Human output adds one line
+  `probe: N checked` (with `, M findings omitted` when there are any). `omitted` counts probe
+  findings only, not other warnings. A name is cut to 80 characters, a step or package name in
+  `where` to 40, a pattern to 120, and the whole message to 200.
+- In a working tree with no declaration in force only the step wrapper and the hooks are probed.
+  Outside a working tree nothing is probed (`checked` 0, no finding): there is no repository whose
+  wrapper or hooks would apply.
+
 A probe is a snapshot: a file can appear, vanish or change mode before a step runs. It does not
-find a command that exists and fails.
+find a command that exists and fails. The probe has no timeout: a `stat` on a hung mount (an
+absolute name, a `PATH` entry or a path inside the tree) blocks as the step itself would. An
+absolute name outside the tree is `stat`-ed, so the existence and execute bit of a host path show
+in the output the operator sees (nothing is read). The step from walking a path to `stat`-ing it is
+not atomic: a concurrent writer inside the repository could swap a component; nothing is opened or
+executed, and this is accepted.
 
 ### show-declaration
 

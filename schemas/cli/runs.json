@@ -69,7 +69,8 @@
           "result": {
             "enum": [
               "pass",
-              "fail"
+              "fail",
+              "not_declared"
             ]
           },
           "reason": {

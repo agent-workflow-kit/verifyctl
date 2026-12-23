@@ -11,8 +11,12 @@ forge, network, remote, credentials or model.
 
 Stable (1.0): the interface in [`docs/interface.md`](docs/interface.md) is frozen and changes follow
 its schema evolution policy. Verified on Linux only; macOS and WSL are not verified by the
-maintainer yet (#18). Implemented: `run` (with records, logs, `--output`, `--dry-run` and the per-tree
-lock), `validate`, `show-declaration`, `last` and `prune`.
+maintainer yet (#18). Implemented (see [Commands](#commands)): `run` (with records, logs, `--output`,
+`--dry-run`, `--deadline` and the per-tree lock), `decide`, `validate` (with `--probe`),
+`show-declaration`, `last`, `prune`, `show-run`, `runs` and `schema`, and, since 1.0, the additions
+listed in [`docs/interface.md`](docs/interface.md): `--summary`, `declaration_policy`,
+`step_wrapper`, `changed_files`, repository binding and `repo_defaults`, hooks, labels, parallel
+packages, `globs` and per-repository overrides.
 
 - **Locking.** One `run` at a time per working tree. A second `run` waits up to `--wait` (default
   `lock_wait`) and then exits 20 with `reason` `busy`; a tree whose earlier step is still alive is
@@ -21,7 +25,9 @@ lock), `validate`, `show-declaration`, `last` and `prune`.
   detected, and the check reads `/proc`, so it is Linux only. On macOS it is not implemented yet (an
   entry is always discarded; tracked in #18).
 - **Platforms.** Linux is tested. macOS and WSL have not been checked yet (#18).
-- Hooks: not part of 1.0; they are a 1.x addition (see Hooks below, and [`docs/plan.md`](docs/plan.md#post-10-further-additions) for the other planned additions).
+- **Hooks.** `pre_run` and `post_run` hooks are a 1.x addition (see Hooks below);
+  [`docs/plan.md`](docs/plan.md#post-10-further-additions) lists the order in which the
+  1.x additions were made.
 
 ## Install
 
@@ -182,14 +188,14 @@ and is reported (`tier_missing`).
 
 | Command | Flags besides `--json`, `--verbose`, `--quiet`, `--config PATH`, `--tree PATH` |
 |---|---|
-| `run` | `--tier lite\|full` (required), `--base REF`, `--scope auto\|all\|PACKAGE` (repeatable), `--wait DURATION` (how long to wait for the tree lock; default `lock_wait`, `0` = do not wait), `--output FILE`, `--summary BYTES` (64 to 8192, ASCII digits only; a usage error with `--dry-run`), `--label KEY=VALUE` (repeatable, up to 8; a usage error with `--dry-run`), `--dry-run` |
+| `run` | `--tier lite\|full` (required), `--base REF`, `--scope auto\|all\|PACKAGE` (repeatable), `--wait DURATION` (how long to wait for the tree lock; default `lock_wait`, `0` = do not wait), `--output FILE`, `--summary BYTES` (64 to 8192, ASCII digits only; a usage error with `--dry-run`), `--label KEY=VALUE` (repeatable, up to 8; a usage error with `--dry-run`), `--deadline DURATION` (stop the whole command after this long), `--dry-run` |
 | `validate` | `--probe` (also check that the first entry of each step, the step wrapper and the hooks exist and can be run, and that each `globs` pattern matches a tracked file; nothing is run) |
 | `show-declaration` | none |
 | `decide` | the flags of `run` except `--dry-run`, plus `--max-attempts N` (1 to 20), `--partial allow\|block`, `--summary BYTES` (default 1500), `--no-count`, `--reset`; always prints one decision document and exits 0 for every started run |
 | `last` | `--tier lite\|full` (required), `--any-branch`, `--repo ID` |
 | `prune` | `--older-than DURATION`, `--dry-run` |
 | `show-run` | `RUN_ID` (required), `--log STEP`, `--bytes N` (with `--log`) |
-| `runs` | `--repo ID`, `--tier lite\|full`, `--result pass\|fail`, `--label KEY=VALUE` (repeatable), `--limit N` (1 to 200, default 20): stored runs of this working tree (or of the repo id), newest first, read-only |
+| `runs` | `--repo ID`, `--tier lite\|full`, `--result pass\|fail`, `--label KEY=VALUE` (repeatable), `--limit N` (1 to 200, default 20): stored runs of this working tree (or of the repo id), newest first, read-only; a listed `result` can also be `not_declared` (a `tier_missing` run whose steps ran) |
 | `schema` | `--list`, or a `NAME` (such as `cli/run`): the JSON Schemas of the installed version |
 
 [`docs/interface.md`](docs/interface.md) is the full reference.
@@ -248,10 +254,10 @@ repos:
 
 | Code | Meaning |
 |---|---|
-| 0 | success; for `run`, `pass` |
+| 0 | success; for `run`, `pass`; for `decide`, a decision document was printed (read `verified`) |
 | 1 | internal or unexpected error, including git missing or older than 2.34 |
 | 2 | usage error, invalid config or declaration, bad base, not a working tree |
-| 10 | `run`: `not_declared` (`no_declaration`, `not_enabled`, `no_steps`); `show-declaration`: nothing declared; `last`: no clean pass found |
+| 10 | `run`: `not_declared` (`no_declaration`, `not_enabled`, `no_steps`); `show-declaration`: nothing declared; `last` and `show-run`: none found |
 | 12 | `run`: `fail` (a step failed, timed out or could not start, or the run was interrupted or its `--deadline` expired, or a configured `pre_run` hook did not pass: `hook_failed`) |
 | 20 | refused: `busy`, `stale_step` (an earlier step of the tree is still running) or `untrusted_tree` |
 | 22 | `run`: `not_declared`, `no_changes` |
@@ -356,8 +362,9 @@ written (for instance SIGTERM while waiting for the lock). `message` is free tex
 
 **Timeouts and stopping.** Set the caller's timeout above the most a run can take. Ask for it
 with the same flags and `--dry-run`: `time_bound.total_s` is the sum of the timeouts of the steps
-that would run (`steps_s`), `kill_grace` (the repository's own, if set) plus 7 seconds for each of them (`stop_s`) and the lock wait
-in force (`lock_wait_s`), in seconds. It leaves out the git calls that find the changes (add a
+that would run (`steps_s`), `kill_grace` (the repository's own, if set) plus 7 seconds for each of them (`stop_s`), the
+time bound of each configured hook that would run (`hooks_s`: its `hook_timeout`, plus `kill_grace` plus 7 seconds; 0 with no
+hook) and the lock wait in force (`lock_wait_s`), in seconds. It leaves out the git calls that find the changes (add a
 margin). Stop `verifyctl` with SIGTERM,
 never SIGKILL: it then stops the running step and records `interrupted` (exit 12), once the first
 step has started. A second signal sends SIGKILL at once. SIGKILL of `verifyctl` leaves the current

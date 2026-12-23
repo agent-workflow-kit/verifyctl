@@ -953,12 +953,15 @@ By default steps run one after another, and that is unchanged. A declaration may
   16 x (`log_max_bytes` + 64 KiB): with a raised `log_max_bytes` the product, not the single
   limit, is what a run can hold.
 - **Lock.** The tree lock stays one per tree and is held for the whole run. A run that opted in
-  (that is, `max_parallel` above 1) records every running step in the lock file in a
+  (`parallel_packages` true and `max_parallel` above 1, which is opting in twice) records every
+  running step in the lock file in a
   **torn-tolerant form**: the file holds one
   self-contained JSON entry per line, each line ending with a newline; a reader accepts every
-  whole line that parses strictly and **ignores a torn final line**. A step is added by one
+  whole line that is exactly an entry or an end line (surrounding whitespace is ignored) and **ignores a torn final line**.
+  A step is added by one
   append (a single write at the end), and its removal is a further line that names the ended
-  session, never an in-place edit; when no step is running the file is truncated to empty in one
+  session, never an in-place edit; an end line removes the entries of its session that come
+  before it, so the order of lines matters; when no step is running the file is truncated to empty in one
   call, and a file that has grown past 16 KiB is compacted: a copy of the live entries is first
   appended at the end, then the head is overwritten with them and the file truncated after them
   (a kill in between leaves extra whole lines of ended steps and a fragment of a line, which are
@@ -1199,7 +1202,8 @@ document for a caller that cares.
 | `code` | one word for what happened (below); a new one is additive, and a caller treats an unknown value as not verified |
 | `reason` | short text, ASCII, at most 240 bytes, made only of fixed words and numbers `verifyctl` produced; never repository text, and never the `--base` text, a package or a step name; safe to show to a model |
 | `result` | the run's `result` (`pass`, `fail`, `not_declared`), or null when the run ended with an error or refusal |
-| `run_id`, `commit`, `base`, `merge_base`, `declaration_digest`, `coverage`, `dirty`, `changed_during_run`, `tier` | as in the run result (`base` and `merge_base` are the commits of the result's `base` object), null when there is none; filled whenever the run got that far, also with `counter_unavailable` |
+| `tier` | the `--tier` of the call, `lite` or `full`; never null (the flag is required) |
+| `run_id`, `commit`, `base`, `merge_base`, `declaration_digest`, `coverage`, `dirty`, `changed_during_run` | as in the run result (`base` and `merge_base` are the commits of the result's `base` object), null when there is none; filled whenever the run got that far, also with `counter_unavailable` |
 | `attempt` | 1 plus the counted non-passes before this run in the current sequence; null where the table says so |
 | `cap` | the cap in force (`--max-attempts`, else `max_attempts`, else 3; 3 when the config is invalid) |
 | `exhausted` | true when this was a counted non-pass but a limit of the counter had already been reached. `reason` names which: "attempt N is past the limit of CAP" for the per-digest cap, "failed M times in all, past the limit of 3 x CAP" for the ceiling on all counted failures |
@@ -1367,8 +1371,11 @@ Lists stored runs, newest first, so that a caller or a person can pick a run id 
   root, **by path text**: a worktree recreated at the same path inherits the history of the one
   that was there. With `--repo ID`, every run of that repo id from any tree, which needs no working tree and
   no config entry, as `last --repo`. A tree with no repo id has none (an empty list, not an
-  error). `--tier` and `--result` (`pass` or `fail`; a `not_declared` outcome writes no record) filter
-  by the record; each `--label` must match a label exactly (all must; `KEY=VALUE` as for
+  error). `--tier` and `--result` (`pass` or `fail`) filter by the record. A listed `result` can
+  also be `not_declared`: a `tier_missing` run whose steps ran is recorded so (every other
+  `not_declared` outcome writes no record), and it is listed with its `reason`, but `--result` has
+  no such value. `runs` has listed `not_declared` since it was added in 1.13; its schema did not say so, and was
+  corrected to match (a defect fix, see [Schema evolution](#schema-evolution)). Each `--label` must match a label exactly (all must; `KEY=VALUE` as for
   [`run`](#labels), a repeated key is a usage error). `--repo` must have the form of a repo id (else a
   usage error); a `--limit` that is not a whole number from 1 to 200 is a usage error.
 - **Order and bounds.** By `started`, newest first, ties by the larger run id (the order `prune`
@@ -1393,7 +1400,8 @@ Lists stored runs, newest first, so that a caller or a person can pick a run id 
   values are `x-untrusted` and shown with the rule of [Changed files in the
   result](#changed-files-in-the-result) for path text; `repo` and everything else come from a
   validated record. Without `--json` one line per run: `<run_id> <started> <tier> <result>
-  [<reason>] <commit, 12 characters or -> <labels as k=v>`, in the same cleaned form. Nothing here
+  (<reason>) <commit, 12 characters or -> <labels as k=v>`, the parenthesised reason only when
+  there is one, in the same cleaned form. Nothing here
   is an instruction.
 - **Exit codes.** 0, also for an empty list; 1 for an unusable state tree; 2 for a usage error,
   a working tree error or an invalid `--config`; 20 (`untrusted_tree`) for a tree not owned by the
@@ -2164,7 +2172,10 @@ new error `reason` of a refusal such as `busy`, `stale_step` or `untrusted_tree`
 table treats value by value); tightening what a caller may send (a flag value, a
 declaration or config the tool used to accept and now rejects); removing or renaming a command
 or flag. A rejection that fixes a defect or a security hole is allowed in a minor or patch
-release and is called out in the release notes: it is not a breaking change.
+release and is called out in the release notes: it is not a breaking change. So is a schema
+change that only makes a schema describe what the tool already printed (the `runs` schema
+allowing the `not_declared` result it has always listed): it is a defect fix, and the release
+notes call it out.
 
 **Additive** (a minor version, a `feat`): a value outside the old domain of a field that only a new opt-in selector
 returns, which a caller never sends unless it asks (`show-run --log hook:NAME` returns `position` null; #72); a new `reason`
@@ -2231,8 +2242,11 @@ non-blocking `flock`; for that instant a `run` with `--wait 0` can exit 20 `busy
 
 The lock file is opened in the private `locks/` directory without following a symlink, never
 blocking. A file that is not a regular file of this user with one link is `internal`, as is a
-`locks/` that is unusable. Its mode is set to 0600. Whatever is in it that is not exactly one
-entry is discarded. A wait ends early, with exit 12 (`interrupted`) and no record, on SIGINT,
+`locks/` that is unusable. Its mode is set to 0600. It is read as one entry (what a run writes
+unless it [runs packages in parallel](#parallel-packages), which appends lines: that section
+defines the form: an end line removes the entries of its session that come before it, so the
+order of lines matters); whatever else is in it (a torn last line, a fragment, a line that is
+not an entry or an end line) is discarded. A wait ends early, with exit 12 (`interrupted`) and no record, on SIGINT,
 SIGTERM or SIGHUP. `--dry-run` and a repo that is not declared take no lock and create no state.
 
 While a step runs, the lock file records the run id and the step: its session id (also its
@@ -2329,7 +2343,7 @@ cannot exceed a hard limit the global one has):
   (the effective `drop_env`, [Declaration digest](#declaration-digest)); none of the others enters
   the digest.
 - They are **not inherited** from `repo_defaults`, which holds only `declaration_policy`,
-  `step_wrapper` and `require_clone`. They are not part of the declaration.
+  `step_wrapper`, `require_clone` and `hooks`. They are not part of the declaration.
 - **Reliability of `extra_drop_env`.** An entry without a `clone` that `require_clone` makes count as
   absent has no overrides (it is as if it did not exist). So `extra_drop_env` withholds a variable
   from a tree reliably only for an entry that is bound and where `require_clone` is on; without
@@ -2339,14 +2353,6 @@ cannot exceed a hard limit the global one has):
 - Not accepted, with the reasons in [design.md](design.md) (D54): `max_attempts`, `lock_wait`,
   `retention`, `mask_env`, `git_bin`, a default tier, a default `--deadline` and a per-repo
   `hook_timeout`; each is refused as an unknown key. `max_parallel` per repo is accepted (#76).
-
-**Planned additions** (the implementing pull request of each removes its mention):
-
-- `repo_defaults.hooks` ([Hooks](#hooks), #72); the other `repo_defaults` keys and the binding
-  (`clone` on any entry) are done (#69).
-- `repos.<id>.hooks` (`pre_run`, `post_run`) and the top-level `hook_timeout` ([Hooks](#hooks), #72).
-- The per-repo overrides merge across `config.d/` drop-ins as the existing keys do (maps merge,
-  lists and scalars are replaced).
 
 Config is read strictly, and every refusal is `invalid_config`:
 
@@ -2363,8 +2369,9 @@ Config is read strictly, and every refusal is `invalid_config`:
   integer from 1 to 20. `step_wrapper` is a list of 1 to 64 strings without NUL or surrogate, the
   first absolute. A `clone`, `git_bin`, `mask_env`, `drop_env` or `extra_drop_env` value that cannot be encoded as UTF-8 (it holds a
   lone surrogate) is refused.
-- **`repo_defaults`:** only `declaration_policy`, `step_wrapper` (as for an entry) and
-  `require_clone` (a boolean); other keys and `null` are refused. `hooks` is a mapping of `pre_run` and `post_run`, as for an entry.
+- **`repo_defaults`:** only `declaration_policy`, `step_wrapper` (as for an entry),
+  `require_clone` (a boolean) and `hooks` (a mapping of `pre_run` and `post_run`, as for an entry);
+  other keys and `null` are refused.
 - **Merge:** each file is validated on its own, also where a later one overrides it. That a
   `local/` id has a `clone` is checked after the merge.
 

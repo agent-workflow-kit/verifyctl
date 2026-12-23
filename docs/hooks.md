@@ -236,7 +236,7 @@ What a hook gets, in short (the full list is in [Hooks](interface.md#hooks)):
 |---|---|
 | working directory | `/`, not the tree: a tree may be tainted |
 | standard input | `/dev/null` |
-| environment | the caller's (minus `drop_env`), **minus every inherited `VERIFYCTL_*`**, plus `VERIFYCTL_HOOK`, `VERIFYCTL_RUN_ID`, `VERIFYCTL_TIER`, `VERIFYCTL_TREE`, `VERIFYCTL_BASE`, `VERIFYCTL_REPO`; `post_run` also gets `VERIFYCTL_RESULT` and `VERIFYCTL_REASON` (empty for a pass; `hook_failed` after a failed `pre_run`) |
+| environment | the caller's (minus the global `drop_env`, the repository's `extra_drop_env` and git's repository variables; `PATH` reduced to absolute entries), **minus every inherited `VERIFYCTL_*`**, plus `VERIFYCTL_HOOK`, `VERIFYCTL_RUN_ID`, `VERIFYCTL_TIER`, `VERIFYCTL_TREE`, `VERIFYCTL_BASE`, `VERIFYCTL_REPO`; `post_run` also gets `VERIFYCTL_RESULT` and `VERIFYCTL_REASON` (empty for a pass; `hook_failed` after a failed `pre_run`) |
 | output | cleaned, masked and kept as `show-run RUN_ID --log hook:pre_run` or `hook:post_run` |
 
 A `post_run` still runs after a failed `pre_run`, with `VERIFYCTL_RESULT=fail` and

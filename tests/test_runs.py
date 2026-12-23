@@ -193,6 +193,32 @@ def test_tier_and_result_filters(root: Path, capsys: pytest.CaptureFixture[str])
     assert listed("--tier", "lite", "--result", "fail") == [broken.name]
 
 
+def test_a_tier_missing_run_whose_steps_ran_is_listed_and_valid(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """#95: a real ``tier_missing`` run that ran steps is recorded as ``not_declared``; ``runs``
+    prints the record's result, so the schema (checked by ``run_runs``) must allow it."""
+    from tests.run_util import project, touch, verify
+    from tests.test_run import PACKAGES, TREE
+
+    repo = project(tmp_path, monkeypatch, PACKAGES, files=TREE)
+    touch(repo)
+    ran, _ = verify(capsys, "run", "--tier", "lite", code=23)
+    assert (ran["result"], ran["reason"]) == ("not_declared", "tier_missing") and ran["steps"]
+    document, _ = run_runs(capsys, "--repo", "github.com/example/shop")
+    assert [(e["run_id"], e["result"], e["reason"]) for e in document["runs"]] == [
+        (ran["run_id"], "not_declared", "tier_missing")
+    ]
+    # The default listing (this tree, no --repo) validates too, and its text line shows both.
+    scoped, _ = run_runs(capsys)
+    assert ids(scoped) == [ran["run_id"]] and scoped["runs"][0]["result"] == "not_declared"
+    text, _ = run_runs(capsys, as_json=False)
+    assert "not_declared (tier_missing)" in text
+    # The filter is unchanged: it still takes only pass and fail.
+    failing, _ = run_runs(capsys, "--repo", "github.com/example/shop", "--result", "fail")
+    assert failing["runs"] == []
+
+
 def test_the_fields_of_an_entry(root: Path, capsys: pytest.CaptureFixture[str]) -> None:
     add_run(root, HOUR, **failed(changed_count=3))
     document, _ = run_runs(capsys, "--repo", REPO)

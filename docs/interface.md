@@ -1199,7 +1199,8 @@ document for a caller that cares.
 | `code` | one word for what happened (below); a new one is additive, and a caller treats an unknown value as not verified |
 | `reason` | short text, ASCII, at most 240 bytes, made only of fixed words and numbers `verifyctl` produced; never repository text, and never the `--base` text, a package or a step name; safe to show to a model |
 | `result` | the run's `result` (`pass`, `fail`, `not_declared`), or null when the run ended with an error or refusal |
-| `run_id`, `commit`, `base`, `merge_base`, `declaration_digest`, `coverage`, `dirty`, `changed_during_run`, `tier` | as in the run result (`base` and `merge_base` are the commits of the result's `base` object), null when there is none; filled whenever the run got that far, also with `counter_unavailable` |
+| `tier` | the `--tier` of the call, `lite` or `full`; never null (the flag is required) |
+| `run_id`, `commit`, `base`, `merge_base`, `declaration_digest`, `coverage`, `dirty`, `changed_during_run` | as in the run result (`base` and `merge_base` are the commits of the result's `base` object), null when there is none; filled whenever the run got that far, also with `counter_unavailable` |
 | `attempt` | 1 plus the counted non-passes before this run in the current sequence; null where the table says so |
 | `cap` | the cap in force (`--max-attempts`, else `max_attempts`, else 3; 3 when the config is invalid) |
 | `exhausted` | true when this was a counted non-pass but a limit of the counter had already been reached. `reason` names which: "attempt N is past the limit of CAP" for the per-digest cap, "failed M times in all, past the limit of 3 x CAP" for the ceiling on all counted failures |
@@ -1367,8 +1368,10 @@ Lists stored runs, newest first, so that a caller or a person can pick a run id 
   root, **by path text**: a worktree recreated at the same path inherits the history of the one
   that was there. With `--repo ID`, every run of that repo id from any tree, which needs no working tree and
   no config entry, as `last --repo`. A tree with no repo id has none (an empty list, not an
-  error). `--tier` and `--result` (`pass` or `fail`; a `not_declared` outcome writes no record) filter
-  by the record; each `--label` must match a label exactly (all must; `KEY=VALUE` as for
+  error). `--tier` and `--result` (`pass` or `fail`) filter by the record. A listed `result` can
+  also be `not_declared`: a `tier_missing` run whose steps ran is recorded so (every other
+  `not_declared` outcome writes no record), and it is listed with its `reason`, but `--result` has
+  no such value; each `--label` must match a label exactly (all must; `KEY=VALUE` as for
   [`run`](#labels), a repeated key is a usage error). `--repo` must have the form of a repo id (else a
   usage error); a `--limit` that is not a whole number from 1 to 200 is a usage error.
 - **Order and bounds.** By `started`, newest first, ties by the larger run id (the order `prune`
@@ -2329,7 +2332,7 @@ cannot exceed a hard limit the global one has):
   (the effective `drop_env`, [Declaration digest](#declaration-digest)); none of the others enters
   the digest.
 - They are **not inherited** from `repo_defaults`, which holds only `declaration_policy`,
-  `step_wrapper` and `require_clone`. They are not part of the declaration.
+  `step_wrapper`, `require_clone` and `hooks`. They are not part of the declaration.
 - **Reliability of `extra_drop_env`.** An entry without a `clone` that `require_clone` makes count as
   absent has no overrides (it is as if it did not exist). So `extra_drop_env` withholds a variable
   from a tree reliably only for an entry that is bound and where `require_clone` is on; without
@@ -2339,14 +2342,6 @@ cannot exceed a hard limit the global one has):
 - Not accepted, with the reasons in [design.md](design.md) (D54): `max_attempts`, `lock_wait`,
   `retention`, `mask_env`, `git_bin`, a default tier, a default `--deadline` and a per-repo
   `hook_timeout`; each is refused as an unknown key. `max_parallel` per repo is accepted (#76).
-
-**Planned additions** (the implementing pull request of each removes its mention):
-
-- `repo_defaults.hooks` ([Hooks](#hooks), #72); the other `repo_defaults` keys and the binding
-  (`clone` on any entry) are done (#69).
-- `repos.<id>.hooks` (`pre_run`, `post_run`) and the top-level `hook_timeout` ([Hooks](#hooks), #72).
-- The per-repo overrides merge across `config.d/` drop-ins as the existing keys do (maps merge,
-  lists and scalars are replaced).
 
 Config is read strictly, and every refusal is `invalid_config`:
 
@@ -2363,8 +2358,9 @@ Config is read strictly, and every refusal is `invalid_config`:
   integer from 1 to 20. `step_wrapper` is a list of 1 to 64 strings without NUL or surrogate, the
   first absolute. A `clone`, `git_bin`, `mask_env`, `drop_env` or `extra_drop_env` value that cannot be encoded as UTF-8 (it holds a
   lone surrogate) is refused.
-- **`repo_defaults`:** only `declaration_policy`, `step_wrapper` (as for an entry) and
-  `require_clone` (a boolean); other keys and `null` are refused. `hooks` is a mapping of `pre_run` and `post_run`, as for an entry.
+- **`repo_defaults`:** only `declaration_policy`, `step_wrapper` (as for an entry),
+  `require_clone` (a boolean) and `hooks` (a mapping of `pre_run` and `post_run`, as for an entry);
+  other keys and `null` are refused.
 - **Merge:** each file is validated on its own, also where a later one overrides it. That a
   `local/` id has a `clone` is checked after the merge.
 

@@ -9,11 +9,11 @@ stable anchor and is not renamed.
 **Status: stable (1.0).** The interface is frozen; changes follow
 [Schema evolution](#schema-evolution).
 
-**Post-1.0 additions for callers that run from a hook** (issues #55 to #60 and #64) are specified
-here before they are implemented. Each such section starts with a "Planned" note naming its
-issue; until the note is gone the installed `verifyctl` does not have the feature, and the
-unchanged parts of this document are what 1.0 does. Every addition is additive under
-[Schema evolution](#schema-evolution); none changes an existing exit code, `reason` or enum.
+**Post-1.0 additions for callers that run from a hook** (issues #55 to #60 and #64) are in this
+document and in the installed `verifyctl`: `decide`, `--summary`, `declaration_policy`,
+`step_wrapper`, `changed_files`, `show-run` and `--deadline`. Every addition is additive under
+[Schema evolution](#schema-evolution); none changes an existing exit code, `reason` or enum
+(`deadline` is a new `reason` of `fail`, which the policy lists as additive).
 
 **Further post-1.0 additions** (issues #69 and #72 to #79) are specified the same way: each has a
 "Planned" note naming its issue, which the implementing pull request removes. They are the
@@ -699,9 +699,6 @@ the bounded form.
 
 #### Deadline
 
-> **Planned, not yet implemented (issue #60).** Specified ahead of the code, as the
-> first interface was; the implementing pull request removes this note.
-
 `--deadline DURATION` (a [duration](#durations) above zero) gives the whole command a wall-clock
 limit, counted on the monotonic clock of the [gateway](design.md#implementation-notes) from the
 moment the command line has been accepted: waiting for the lock, change detection and the steps
@@ -723,7 +720,8 @@ SIGINT or SIGHUP afterwards acts as a second signal.
   No new `error.reason` or `code` is introduced; a lock wait that ends because of the deadline is
   this case, not `busy`. (2) The record was written and no step has started: it ends as `fail`
   with every step `not_run`, `reason` `deadline` for a deadline (`interrupted` for a signal,
-  as today), its `run_id` printed, exit 12.
+  as today), its `run_id` printed, exit 12. (A signal at this point keeps what it does today:
+  the record ends `interrupted` and the `interrupted` error envelope is printed.)
 - **Stop time.** After expiry the command still needs to stop the step and finish. The real
   tail of the time is: for the running step, `kill_grace` plus up to 7 seconds
   ([Time bound](#time-bound)), once, not per remaining step (they are `not_run`); then the
@@ -1058,9 +1056,6 @@ repo's earlier runs of the same second, so the later of two such runs is the new
 [`schemas/cli/last.json`](../schemas/cli/last.json).
 
 ### decide
-
-> **Planned, not yet implemented (issue #60).** The `--deadline` flag and the `deadline` rows
-> below arrive with #60; the installed `verifyctl` has everything else on this page.
 
 ```text
 verifyctl decide --tier lite|full [--base REF] [--scope auto|all|PACKAGE]...
@@ -1588,7 +1583,7 @@ verified** although nothing failed. `reason` is null only for `pass`.
 | `pass` | null | at least one step ran, every step passed, every selected package declares the tier | 0 |
 | `fail` | `step_failed` | any step failed, timed out or could not start | 12 |
 | `fail` | `interrupted` | SIGINT, SIGTERM or SIGHUP after the first step started | 12 |
-| `fail` | `deadline` | `--deadline` expired after the first step started (#60) | 12 |
+| `fail` | `deadline` | `--deadline` expired after the first step started, or after the record was written and before any step (#60) | 12 |
 | `fail` | `hook_failed` | the `pre_run` [hook](#hooks) did not pass; no step ran (#72) | 12 |
 | `fail` | `incomplete` | only in a stored record: the process died without finishing | - |
 | `not_declared` | `no_declaration` | neither a user-config declaration nor a committed file | 10 |
@@ -2031,6 +2026,11 @@ of the record (milliseconds): the caller adds a margin. The same plan
 (same tree, same flags) gives the same bound; the real run's selection can differ if the tree
 changes in between.
 
+`--deadline` is not part of the bound: it asks the run to stop earlier, and the stop itself takes
+what [Deadline](#deadline) lists (`kill_grace` plus up to 7 seconds for the running step, once),
+so `stop_s` is the worst case for every step and a caller's limit is checked against `total_s`
+or, with a deadline, against the deadline plus that stop.
+
 ## Schema evolution
 
 The policy for changes to everything a caller reads, in force since 1.0.0. It follows the design
@@ -2104,7 +2104,8 @@ schema could not catch drift in the tool's own output. Consequences:
 
 Deviations from the design guide section 13, recorded here: the guide does not say what is
 additive; the rule that a new `reason` of `fail` is additive (a new `reason` of `not_declared`
-or of a refusal is not, as callers act on each per value), and that callers must treat any unknown
+or of a refusal is not, as callers act on each per value; `deadline`, added by `--deadline`, is
+such a `fail` reason), and that callers must treat any unknown
 value as not a pass, is this tool's; the guide asks for no installed copy of the schemas,
 the `schema` command is this tool's.
 
@@ -2284,9 +2285,6 @@ The `VERIFYCTL_*` variables that [steps receive](#step-environment) are outputs,
 
 ## Calling from a hook
 
-> **Planned, not yet implemented (issue #60).** Specified ahead of the code, as the
-> first interface was; the implementing pull request removes this note.
-
 A harness that runs a command when a session or a subagent is about to stop (a Stop-type hook)
 is a caller like any other; `verifyctl` knows nothing of it and takes no input from it. What
 such a caller can rely on, using only what is specified here:
@@ -2311,8 +2309,9 @@ such a caller can rely on, using only what is specified here:
 command once when the hook is installed, and treat repeated `allow` with `code` `usage` (or any
 `verified: false` that never changes) as a broken hook, not as a pass.
 
-**Linked worktrees.** What follows is read from the rules above; the implementing pull request
-checks each line against a real second worktree and records any defect as a separate issue.
+**Linked worktrees.** What follows is read from the rules above, and each line is checked by
+tests against real `git worktree add` worktrees under a root outside the repository
+(`tests/test_worktrees.py`).
 
 - A linked worktree under another root has the same repo id as its main checkout (identity is the
   common git dir), so one `enabled` entry or one `local/` entry with a `clone` of either covers
@@ -2323,9 +2322,11 @@ checks each line against a real second worktree and records any defect as a sepa
   not block each other. They share the machine, so a hook should keep `--deadline` generous.
 - A worktree removed after a run: the record keeps its `tree` path, and `last` (which looks at
   repo id, commit and declaration, not at a tree), `last --repo` and `show-run` still answer
-  from it. A `prune` of a run whose tree is gone does not know whether the run is going (the
-  tree's lock cannot be found); it only touches runs older than its age. A `decide` counter of
-  a removed tree stays until `prune` removes it.
+  from it. A `prune` of an `incomplete` run whose tree is gone does not know whether the run is
+  going (the tree's lock cannot be found); it only touches runs older than its age, and it keeps
+  the newest clean pass of the repo id and tier whatever its age or tree, and the newest clean
+  pass of each of the three newest declarations (`records.KEPT_DECLARATIONS`). A `decide` counter of
+  a removed tree stays until `prune` removes it (when its last update is older than the age).
 - A repository with no remote needs a `local/<name>` entry whose `clone` is the root of the main
   checkout or of any worktree of it; without one it has no repo id and nothing is declared
   (`not_enabled` or `no_declaration`), which `decide` maps to `allow` with `verified: false`.

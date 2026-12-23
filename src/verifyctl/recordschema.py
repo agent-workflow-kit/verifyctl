@@ -69,7 +69,7 @@ class _Step(_Model):
     cause: Literal["not_started", "not_stopped"] | None = None
 
 
-_FAIL = ("step_failed", "interrupted", "incomplete")
+_FAIL = ("step_failed", "interrupted", "deadline", "incomplete")
 _NOTHING = ("no_declaration", "not_enabled")
 
 
@@ -96,6 +96,7 @@ class RunResult(_Model):
         Literal[
             "step_failed",
             "interrupted",
+            "deadline",
             "incomplete",
             "no_declaration",
             "not_enabled",

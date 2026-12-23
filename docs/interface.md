@@ -18,7 +18,7 @@ document and in the installed `verifyctl`: `decide`, `--summary`, `declaration_p
 **Further post-1.0 additions** (issues #69, #72 to #77 and #79) are specified the same way: each
 has a "Planned" note naming its issue, which the implementing pull request removes. They are the
 [repository binding and `repo_defaults`](#binding-an-entry-to-its-repository) (#69, done),
-[hooks](#hooks) (#72), [labels](#labels) (#73, done), the [`runs`](#runs) command (#74),
+[hooks](#hooks) (#72), [labels](#labels) (#73, done), the [`runs`](#runs) command (#74, done),
 [`validate --probe`](#validate) (#75), [parallel packages](#parallel-packages) (#76),
 [`globs`](#globs) (#77, done) and the [per-repo overrides](#config) (#79). Each is additive: a new
 optional key, flag, field or command, or a new `reason` of `fail`; none changes what an existing
@@ -634,7 +634,7 @@ from. In detail:
 | [`last`](#last) | find the last clean pass of a tier | no |
 | [`decide`](#decide) | run a tier and answer allow or block, with a bounded retry count | yes |
 | [`show-run`](#show-run) | print a stored record or a bounded log tail by run id (#64) | no |
-| [`runs`](#runs) | list stored runs, newest first, bounded (#74) | no |
+| [`runs`](#runs) | list stored runs, newest first, bounded | no |
 | [`prune`](#prune) | delete old records and logs | no |
 | [`schema`](#schema) | print a JSON Schema of the installed version | no |
 
@@ -1292,9 +1292,6 @@ The record directory stays private; this command is the supported way to read it
 
 ### runs
 
-> **Planned, not yet implemented (issue #74).** Specified ahead of the code; the implementing
-> pull request removes this note.
-
 ```text
 verifyctl runs [--repo ID] [--tier lite|full] [--result pass|fail] [--label KEY=VALUE]...
                [--limit N]
@@ -1310,20 +1307,25 @@ Lists stored runs, newest first, so that a caller or a person can pick a run id 
   that was there. With `--repo ID`, every run of that repo id from any tree, which needs no working tree and
   no config entry, as `last --repo`. A tree with no repo id has none (an empty list, not an
   error). `--tier` and `--result` (`pass` or `fail`; a `not_declared` outcome writes no record) filter
-  by the record; each `--label` must match a label exactly (all must).
+  by the record; each `--label` must match a label exactly (all must; `KEY=VALUE` as for
+  [`run`](#labels), a repeated key is a usage error). `--repo` must have the form of a repo id (else a
+  usage error); a `--limit` that is not a whole number from 1 to 200 is a usage error.
 - **Order and bounds.** By `started`, newest first, ties by the larger run id (the order `prune`
   uses). `--limit N` is 1 to 200, default 20. At most 2000 records are opened per call, newest
   directory first (run ids sort by time, so no record is opened to order them). `truncated` is
   true when records were left unexamined or unlisted: the `--limit` was reached with more
   directories or matching records still to look at, or the 2000 cap was reached before the end.
+  It means "more run directories were left unexamined", which can include directories that hold
+  no record (a stray empty run directory), so nothing more need be listable.
   With a filter, a listing can be `truncated` although fewer than `--limit` runs matched.
 - **Read-only, like `show-run`.** It creates and writes nothing (an absent state directory is an
   empty list), opens each `record.json` without following a link and with the checks of
   [`show-run`](#show-run), and reads no step log. A record that is damaged, of a newer
-  `schema_version`, not of its directory or not usable is **skipped and counted** in `skipped`,
+  `schema_version`, not of its directory, not usable or holding text that cannot be shown (a lone
+  surrogate in `tree` or a label) is **skipped and counted** in `skipped`,
   with one warning on stderr; a `runs/<repo key>` that is not usable is skipped with a warning
   too. A listing never fails because of one bad record.
-- **Output.** With `--json`, `schemas/cli/runs.json` (the schema lands with #74):
+- **Output.** With `--json`, [`schemas/cli/runs.json`](../schemas/cli/runs.json):
   `schema_version`, `repo` (the id that was listed, or null), `runs` (each with `run_id`,
   `started`, `finished`, `tier`, `result`, `reason`, `commit`, `tree`, `dirty`, `changed_count`,
   `duration_s`, `declaration_digest`, `labels`), `truncated` and `skipped`. `tree` and the label

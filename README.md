@@ -188,6 +188,7 @@ and is reported (`tier_missing`).
 | `last` | `--tier lite\|full` (required), `--any-branch`, `--repo ID` |
 | `prune` | `--older-than DURATION`, `--dry-run` |
 | `show-run` | `RUN_ID` (required), `--log STEP`, `--bytes N` (with `--log`) |
+| `runs` | `--repo ID`, `--tier lite\|full`, `--result pass\|fail`, `--label KEY=VALUE` (repeatable), `--limit N` (1 to 200, default 20): stored runs of this working tree (or of the repo id), newest first, read-only |
 | `schema` | `--list`, or a `NAME` (such as `cli/run`): the JSON Schemas of the installed version |
 
 [`docs/interface.md`](docs/interface.md) is the full reference.
@@ -413,7 +414,8 @@ and `decide` stops the whole command like a SIGTERM at that time, counted from t
 command line: after a step started the result is `fail` with reason `deadline` (exit 12), and
 `decide` counts it; before that `decide` allows and counts nothing.
 See [`docs/interface.md`](docs/interface.md#decide) and
-[`show-run`](docs/interface.md#show-run).
+[`show-run`](docs/interface.md#show-run). `verifyctl runs` lists stored runs, newest first, to find
+a run id; see [`runs`](docs/interface.md#runs).
 
 `verifyctl` needs only a working tree and a base ref. It does not depend on worktrees, on any
 other tool or on a harness, so the same calls work anywhere.

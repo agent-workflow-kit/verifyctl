@@ -22,6 +22,7 @@ COMMANDS = {
     "last": ["last", "--tier", "full"],
     "prune": ["prune"],
     "show-run": ["show-run", "20261221T140000Z-aaaaaa"],
+    "runs": ["runs", "--repo", "github.com/example/shop"],
     "schema": ["schema", "--list"],
 }
 
@@ -64,6 +65,7 @@ IMPLEMENTED = {
     "prune",
     "last",
     "show-run",
+    "runs",
     "schema",
 }
 

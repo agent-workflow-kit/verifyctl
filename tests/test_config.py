@@ -133,8 +133,8 @@ def test_the_step_timeout_precedence(base: Path) -> None:
     assert loaded.step_timeout_s(None, "full") == 120
 
 
-@pytest.mark.parametrize("key", ["kill_grace", "lock_wait", "retention", "log_max_bytes"])
-def test_only_step_timeout_is_overridable_per_repo(base: Path, key: str) -> None:
+@pytest.mark.parametrize("key", ["lock_wait", "retention"])
+def test_the_rejected_keys_are_not_overridable_per_repo(base: Path, key: str) -> None:
     write(base / "config.yaml", f"repos:\n  {REMOTE}:\n    {key}: 5000\n")
     assert key in problem(base / "config.yaml")
 

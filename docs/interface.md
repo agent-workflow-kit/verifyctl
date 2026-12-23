@@ -1064,8 +1064,9 @@ How the lookups behave (all of them `stat`, `lstat`, `readlink` and `access`, ne
 - `checked` is the number of lookups made (a name or a pattern; a step that is skipped because of
   a wrapper makes none). `omitted` is the findings past the first 100. Human output adds one line
   `probe: N checked` (with `, M findings omitted` when there are any).
-- Outside a working tree, or with no declaration, only what applies is probed: the wrapper and the
-  hooks of the config for a working tree, nothing outside one (`checked` 0).
+- In a working tree with no declaration in force only the step wrapper and the hooks are probed.
+  Outside a working tree nothing is probed (`checked` 0, no finding): there is no repository whose
+  wrapper or hooks would apply.
 
 A probe is a snapshot: a file can appear, vanish or change mode before a step runs. It does not
 find a command that exists and fails.

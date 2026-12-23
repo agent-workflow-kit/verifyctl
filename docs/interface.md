@@ -15,15 +15,14 @@ document and in the installed `verifyctl`: `decide`, `--summary`, `declaration_p
 [Schema evolution](#schema-evolution); none changes an existing exit code, `reason` or enum
 (`deadline` is a new `reason` of `fail`, which the policy lists as additive).
 
-**Further post-1.0 additions** (issues #69 and #72 to #79) are specified the same way: each has a
-"Planned" note naming its issue, which the implementing pull request removes. They are the
+**Further post-1.0 additions** (issues #69, #72 to #77 and #79) are specified the same way: each
+has a "Planned" note naming its issue, which the implementing pull request removes. They are the
 [repository binding and `repo_defaults`](#binding-an-entry-to-its-repository) (#69, done),
 [hooks](#hooks) (#72), [labels](#labels) (#73), the [`runs`](#runs) command (#74),
 [`validate --probe`](#validate) (#75), [parallel packages](#parallel-packages) (#76),
-[`globs`](#packages) (#77), [`VERIFYCTL_CONFIG`](#environment) (#78) and the
-[per-repo overrides](#config) (#79). Each is additive: a new optional key, flag, field or command,
-or a new `reason` of `fail`; none changes what an existing configuration, declaration or call
-does.
+[`globs`](#packages) (#77) and the [per-repo overrides](#config) (#79). Each is additive: a new
+optional key, flag, field or command, or a new `reason` of `fail`; none changes what an existing
+configuration, declaration or call does.
 
 ## Concepts
 
@@ -487,7 +486,7 @@ command runs in. Its `dir`s are checked against the tree when it is used
 ### Opt-in
 
 `repos.<id>.enabled: true` allows the repository's committed file to run. The default is false.
-Only user config enables. Whoever chooses the config file (`--config`, `VERIFYCTL_CONFIG` (#78), `XDG_CONFIG_HOME`, and
+Only user config enables. Whoever chooses the config file (`--config`, `VERIFYCTL_CONFIG`, `XDG_CONFIG_HOME`, and
 [`HOME`](#environment) when `XDG_CONFIG_HOME` is unset or relative) chooses what is enabled; apart from that, no environment variable, flag, default or repository
 file can enable a repository.
 
@@ -2282,21 +2281,21 @@ that says to use minutes. A value is at most 1000000000 seconds, in config, step
 No config **value** is read from the environment, and none will be: a value that decides what
 runs or what is trusted comes from a file the user wrote ([D24](design.md), D53). `XDG_CONFIG_HOME` and `XDG_STATE_HOME` are honored.
 
-**`VERIFYCTL_CONFIG`** (#78) names the config file, as `--config` does, for a caller that cannot
+**`VERIFYCTL_CONFIG`** names the config file, as `--config` does, for a caller that cannot
 pass the flag (a container, a hook with a minimal environment). It is the only variable of this kind.
-
-> **Planned, not yet implemented (issue #78).** The implementing pull request removes this note.
 
 - **Precedence:** `--config` over `VERIFYCTL_CONFIG` over the default location
   (`XDG_CONFIG_HOME`, then `HOME`).
 - **Validation is that of `--config`, and stricter**, for every command (also `show-run` and
   `schema`, which then validate the path and read nothing, as with the flag): the value must be
   non-empty, **absolute** and name an existing file, not a directory, else a usage error that
-  names the variable, never its value. A relative value is refused because it would be read
+  names the variable and not its value (an error reading the file, as an unreadable file or bad
+  YAML, names its path, as for `--config`). A relative value is refused because it would be read
   against the current directory, which may be a tainted tree that supplies a config of its own.
   An empty variable is **not** treated as unset. An unset variable changes nothing. `--help`
-  still exits 0 at once with a bad value, as the rule for `--help` says. Drop-ins come from the `config.d/` of the file's
-  directory, and every other rule of [Config](#config) applies.
+  still exits 0 at once with a bad value, as the rule for `--help` says; `--version` does not
+  (a bad value is a usage error, as with a bad `--config`). Drop-ins come from the `config.d/` of
+  the file's directory, and every other rule of [Config](#config) applies.
 - Whoever sets it chooses what is enabled, exactly as with `XDG_CONFIG_HOME` ([Opt-in](#opt-in)).
   It is never read from the repository, never set by `verifyctl` for a step, and, as an
   environment variable, a step inherits it: a step that runs `verifyctl` itself uses the same

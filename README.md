@@ -44,8 +44,9 @@ permissions. It is not a sandbox. So by default it runs **nothing**:
 
 - A `.verifyctl.yaml` committed in a repository is used only if **your user config enables that
   repository**. A repository cannot enable itself. Whoever chooses the config file (`--config`,
-  `XDG_CONFIG_HOME`, or `HOME` when `XDG_CONFIG_HOME` is unset or relative) chooses what is
-  enabled; no other flag, environment variable, default or repository file can enable one.
+  `VERIFYCTL_CONFIG`, `XDG_CONFIG_HOME`, or `HOME` when `XDG_CONFIG_HOME` is unset or relative)
+  chooses what is enabled; no other flag, environment variable, default or repository file can
+  enable one.
 - A declaration written in your own user config needs no enable: it is yours.
 - There is no built-in, guessed or detected command.
 
@@ -207,7 +208,10 @@ not written.
 ## User config
 
 `~/.config/verifyctl/config.yaml` (or `$XDG_CONFIG_HOME/verifyctl/config.yaml`), then
-`config.d/*.yaml`. No file is needed. Unknown keys are rejected. See
+`config.d/*.yaml`. No file is needed. Unknown keys are rejected. `--config PATH` or, for a caller
+that cannot pass a flag, the environment variable `VERIFYCTL_CONFIG` (an absolute path to an existing
+file; the flag wins; an empty or relative value is a usage error) names another file. It is the
+only setting read from the environment. See
 [`config.example.yaml`](config.example.yaml) and [`examples/config.yaml`](examples/config.yaml).
 
 ```yaml

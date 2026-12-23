@@ -128,7 +128,6 @@ def test_a_bad_value_is_refused_by_loader_and_schema(key: str, value: Any, tmp_p
         ("deadline", "5m"),
         ("default_deadline", "5m"),
         ("hook_timeout", "5s"),
-        ("max_parallel", 2),  # lands with #76
         ("drop_env", ["A"]),  # additions only: no key that replaces the global list
     ],
 )
@@ -139,6 +138,19 @@ def test_the_rejected_overrides_stay_rejected(key: str, value: Any, tmp_path: Pa
         load(document, tmp_path)
     assert caught.value.code is ErrorCode.INVALID_CONFIG
     assert key in str(caught.value)
+
+
+def test_max_parallel_is_accepted_per_repo_with_the_bounds_of_the_global_key(
+    tmp_path: Path,
+) -> None:
+    ok = {"max_parallel": 3, "repos": {ID: {"max_parallel": 16}}}
+    schema_util.assert_valid("config", ok)
+    assert load(ok, tmp_path).max_parallel_for(ID) == 16
+    for bad in (0, 17):
+        document = {"repos": {ID: {"max_parallel": bad}}}
+        assert schema_util.errors("config", document)
+        with pytest.raises(VerifyctlError):
+            load(document, tmp_path)
 
 
 def test_a_hard_limit_of_the_global_key_applies_to_the_override_too(tmp_path: Path) -> None:

@@ -96,6 +96,9 @@ def execute(
             # Unlike the other defaulted fields, the run schema allows no null here: the key is
             # present only when the record carried it.
             del document["declaration"]["wrapped"]
+        if model.concurrency is None:
+            # Only a run that opted into parallel packages has one (#76): absent, not null.
+            del document["concurrency"]
         if log is None:
             return Shown(document, _record_text(document), tuple(warnings))
         position: int | None = None

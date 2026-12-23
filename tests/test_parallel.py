@@ -688,3 +688,100 @@ def test_a_killed_parallel_run_leaves_every_running_step_to_refuse_the_next_run(
         assert time.monotonic() < deadline
         time.sleep(0.1)
     verify(capsys, "run", "--tier", "lite", "--wait", "0")  # gone: entries are discarded
+
+
+def test_show_run_has_concurrency_only_for_a_run_that_opted_in(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    packages = {"a": {"steps": [step("a", "true")]}, "b": {"steps": [step("b", "true")]}}
+    go(tmp_path, monkeypatch, packages, max_parallel=2)
+    opted = run_lite(capsys)
+    configure({ID: {"enabled": True}}, max_parallel=2)
+    (tmp_path / "shop" / ".verifyctl.yaml").write_text(
+        declaration(packages, parallel=False), encoding="utf-8"
+    )
+    plain = run_lite(capsys)
+    shown: dict[str, dict[str, Any]] = {}
+    for name, document in (("opted", opted), ("plain", plain)):
+        capsys.readouterr()
+        assert cli.main(["--json", "show-run", document["run_id"]]) == 0
+        shown[name] = json.loads(capsys.readouterr().out)
+    assert shown["opted"]["concurrency"] == 2
+    assert "concurrency" not in shown["plain"]
+    assert [s["name"] for s in shown["opted"]["steps"]] == ["a", "b"]
+
+
+def test_show_declaration_and_validate_know_the_key(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    packages = {"a": {"steps": [step("a", "true")]}}
+    go(tmp_path, monkeypatch, packages, max_parallel=2)
+    capsys.readouterr()
+    assert cli.main(["--json", "show-declaration"]) == 0
+    shown = json.loads(capsys.readouterr().out)
+    schema_util.assert_valid("cli/show-declaration", shown)
+    assert shown["declaration"]["parallel_packages"] is True
+    assert cli.main(["--json", "validate"]) == 0
+    schema_util.assert_valid("cli/validate", json.loads(capsys.readouterr().out))
+    (tmp_path / "shop" / ".verifyctl.yaml").write_text(
+        declaration(packages, parallel=False), encoding="utf-8"
+    )
+    assert cli.main(["--json", "show-declaration"]) == 0
+    assert "parallel_packages" not in json.loads(capsys.readouterr().out)["declaration"]
+
+
+def test_a_pre_run_hook_that_fails_starts_no_package(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    marks = marks_dir(tmp_path)
+    packages = {
+        "a": {"steps": [step("a", f"touch {marks}/a")]},
+        "b": {"steps": [step("b", f"touch {marks}/b")]},
+    }
+    go(tmp_path, monkeypatch, packages, max_parallel=2)
+    hooks = {"pre_run": ["/bin/sh", "-c", "exit 3"]}
+    configure({ID: {"enabled": True, "hooks": hooks}}, max_parallel=2)
+    document = run_lite(capsys, code=12)
+    assert (document["reason"], statuses(document)) == ("hook_failed", ["not_run", "not_run"])
+    assert document["concurrency"] == 2 and not list(marks.iterdir())
+
+
+class _Mixed:
+    """Real git, scripted steps: ``run`` goes to the real gateway, ``start`` to the fake."""
+
+    def __init__(self, fake: Any) -> None:
+        self._fake, self._real = fake, SubprocessGateway()
+
+    def run(self, *args: Any, **kwargs: Any) -> Any:
+        return self._real.run(*args, **kwargs)
+
+    def start(self, spec: Any) -> Any:
+        return self._fake.start(spec)
+
+
+def test_a_step_that_could_not_be_stopped_starts_no_more_and_keeps_its_lock_entry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from tests.fake_gateway import FakeGateway, FakeResult
+    from verifyctl import run as run_module
+
+    stuck = FakeResult(leftovers=True, stopped_by=())
+
+    def script(spec: Any) -> FakeResult:
+        return stuck if "stuck" in spec.argv[-1] else FakeResult()
+
+    fake = FakeGateway(script)
+    monkeypatch.setattr(run_module, "SubprocessGateway", lambda: _Mixed(fake))
+    packages = {
+        "a": {"steps": [step("a", "true  # stuck")]},
+        "b": {"steps": [step("b", "true")]},
+        "c": {"depends_on": ["a"], "steps": [step("c", "true")]},  # waits for a, which is stuck
+    }
+    go(tmp_path, monkeypatch, packages, max_parallel=2)
+    document = run_lite(capsys, code=12)
+    assert statuses(document) == ["error", "pass", "not_run"]
+    assert by_name(document)["a"]["cause"] == "not_stopped"
+    assert len(fake.children) == 2  # c never started
+    (lock_file,) = (state_root() / "locks").iterdir()
+    left = lock.parse_entries(lock_file.read_bytes())
+    assert [e.session_id for e in left] == [fake.children[0].pid]  # b's entry ended, a's stays

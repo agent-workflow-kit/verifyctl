@@ -86,7 +86,12 @@ def stored(run_id: str, repo_id: str = ID) -> dict[str, Any]:
 
 def without_empty_labels(document: dict[str, Any]) -> dict[str, Any]:
     """The stored form of a printed result: an empty ``labels`` is printed but not stored."""
-    return {k: v for k, v in document.items() if k != "labels" or v}
+    no_hooks = {"pre_run": None, "post_run": None}
+    return {
+        k: v
+        for k, v in document.items()
+        if (k != "labels" or v) and (k != "hooks" or v != no_hooks)
+    }
 
 
 def touch(repo: Path, name: str = "change.txt") -> None:

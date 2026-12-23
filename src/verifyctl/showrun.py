@@ -117,7 +117,9 @@ def execute(
             name = log_name(position, step["name"])
         data = records.read_stored_log(stored, name)
     if data is None:
-        raise VerifyctlError(ErrorCode.NOT_FOUND, f"the log of {what} of {run_id} is gone (pruned?)")
+        raise VerifyctlError(
+            ErrorCode.NOT_FOUND, f"the log of {what} of {run_id} is gone (pruned?)"
+        )
     limit = DEFAULT_BYTES if size is None else size
     assert MIN_BYTES <= limit <= MAX_BYTES
     tail = log_tail(strip_dropped(data), limit)

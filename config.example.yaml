@@ -19,6 +19,8 @@ kill_grace: 10s
 lock_wait: 60s
 # Size of a step log; earlier output is dropped. At least 1024.
 log_max_bytes: 5242880
+# How long each hook (`pre_run` and `post_run`, see repos and repo_defaults) may run. Above zero.
+hook_timeout: 60s
 # How long records and logs are kept. Above zero.
 retention: 30d
 # `decide`: how many counted failed attempts block before it lets the worker go. 1 to 20.
@@ -39,6 +41,8 @@ repo_defaults: {}
 #   declaration_policy: base_only
 #   step_wrapper: [/usr/local/bin/confine, --no-network, --]
 #   require_clone: true
+#   hooks:                     # per key, replaced (not removed) per entry; see `hooks` below
+#     post_run: [/usr/local/bin/tell-me]
 
 # Per repository, keyed by repo id: `host/<full project path>` or `local/<name>`. Nothing runs
 # for a repository that is not listed here. An entry may hold:
@@ -49,6 +53,9 @@ repo_defaults: {}
 #   step_timeout  overrides the one above, per tier
 #   log_max_bytes, kill_grace
 #                 replace the global values of the same name for this repository (same limits)
+#   hooks         pre_run and post_run, each an argv whose first entry is an absolute path: run
+#                 before the first step and after the last, in /, outside the step wrapper (so
+#                 a hook that touches the tree is unconfined). User config only.
 #   extra_drop_env
 #                 variable names added to drop_env for this repository; it can only withhold
 #                 more. Reliable only for an entry bound with `clone` while repo_defaults

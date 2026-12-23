@@ -29,8 +29,8 @@ from verifyctl.logs import StepLog, log_name, secret_values
 from verifyctl.output import SCHEMA_VERSION, well_formed
 from verifyctl.runner import (
     DRAIN_S,
-    HookRun,
     KILL_WAIT,
+    HookRun,
     Interrupts,
     Step,
     StepCause,
@@ -70,8 +70,8 @@ class Outcome:
     human: str
     exit_code: ExitCode
     warnings: tuple[str, ...] = ()
-    # The ``post_run`` hook, to be called once by the caller after everything that persists is done
-    # (``--output``, ``decide``'s counter); it never changes ``result``, ``reason`` or the exit code.
+    # The ``post_run`` hook, called once by the caller after everything that persists is done
+    # (``--output``, ``decide``'s counter); it never changes the result, reason or exit code.
     post: Callable[[], PostRun] | None = None
     # Ends the run's signal handling. The caller calls it once the result has been delivered, so
     # that a signal between the record and the output cannot make the exit code disagree with it.
@@ -498,7 +498,8 @@ def _execute_steps(
         hook_failed = pre.status not in (StepStatus.PASS, StepStatus.NOT_RUN)
         left_behind = pre.left_behind
         if hook_failed:
-            interrupts.stop_deadline()  # nothing is left to stop (a hook left behind keeps its entry)
+            # Nothing is left to stop (a hook left behind keeps its lock entry).
+            interrupts.stop_deadline()
         _progress(run_dir, run, steps, warnings)
 
     results: list[StepResult | None] = [None] * len(plan)
@@ -594,9 +595,7 @@ def _post_run(
         interrupts.resume_deadline()  # the hook counts against --deadline; the result is final
         hook = HookRun("post_run", run.repo_id, document["result"], document["reason"] or "")
         try:
-            result = _run_hook(
-                runner, run, lease, hook, argv, context, run_dir, secrets, warnings
-            )
+            result = _run_hook(runner, run, lease, hook, argv, context, run_dir, secrets, warnings)
             if result.status not in (StepStatus.PASS, StepStatus.NOT_RUN):
                 warnings.append(f"hook post_run did not pass: {result.status.value}")
             if result.status is not StepStatus.NOT_RUN:

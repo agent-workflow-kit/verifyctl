@@ -142,6 +142,7 @@ def test_json_is_the_record_in_the_run_schema(
     # A field that the model defaults is printed even if the (older) file lacks it.
     stored["declaration"].setdefault("read_from", None)
     stored.setdefault("labels", {})  # not stored when empty, printed as {}
+    stored.setdefault("hooks", {"pre_run": None, "post_run": None})  # stored only with a hook
     assert document == stored
     assert out.count("\n") == 1
 

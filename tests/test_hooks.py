@@ -259,9 +259,7 @@ def test_a_hook_gets_the_root_as_its_directory_no_stdin_and_a_fixed_environment(
             assert gone not in env
         assert "VERIFYCTL_CHANGED_FILES" not in env
         assert ("VERIFYCTL_RESULT" in env) == (name == "post_run")
-    post = dict(
-        line.split("=", 1) for line in (tmp_path / "env.post_run").read_text().splitlines()
-    )
+    post = dict(line.split("=", 1) for line in (tmp_path / "env.post_run").read_text().splitlines())
     assert (post["VERIFYCTL_RESULT"], post["VERIFYCTL_REASON"]) == ("pass", "")
 
 
@@ -270,8 +268,9 @@ def test_the_config_variable_and_drop_env_are_withheld_from_a_hook(
 ) -> None:
     monkeypatch.setenv("GLOBAL_SECRET", "g")
     monkeypatch.setenv("REPO_SECRET", "r")
-    monkeypatch.setenv("VERIFYCTL_CONFIG", str(Path(os.environ["XDG_CONFIG_HOME"]) / "verifyctl"
-                                               / "config.yaml"))
+    monkeypatch.setenv(
+        "VERIFYCTL_CONFIG", str(Path(os.environ["XDG_CONFIG_HOME"]) / "verifyctl" / "config.yaml")
+    )
     hooked(
         tmp_path,
         monkeypatch,
@@ -303,7 +302,7 @@ def test_the_hook_log_is_masked_cleaned_and_bounded(
         tmp_path,
         monkeypatch,
         pre='echo "token=$GITHUB_TOKEN"; printf "\\033[31mred\\033[0m\\n"',
-        post=f"head -c 4000000 /dev/zero | tr '\\0' x; echo; echo \"$GITHUB_TOKEN\"",
+        post="head -c 4000000 /dev/zero | tr '\\0' x; echo; echo \"$GITHUB_TOKEN\"",
         entry={},
         log_max_bytes=2048,
     )
@@ -324,8 +323,12 @@ def test_the_hook_log_is_masked_cleaned_and_bounded(
 def test_a_failing_pre_run_is_hook_failed_and_no_step_runs(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    repo = hooked(tmp_path, monkeypatch, pre="echo nope; exit 7", post='echo "$VERIFYCTL_REASON" > '
-                  f"{tmp_path}/reason.txt")
+    repo = hooked(
+        tmp_path,
+        monkeypatch,
+        pre="echo nope; exit 7",
+        post=f'echo "$VERIFYCTL_REASON" > {tmp_path}/reason.txt',
+    )
     document, _ = run(capsys, code=12)
     assert (document["result"], document["reason"]) == ("fail", "hook_failed")
     assert statuses(document) == ["not_run"]
@@ -488,9 +491,10 @@ def test_the_dry_run_bound_counts_each_configured_hook(
     document, _ = run(capsys, "--dry-run")
     bound = document["time_bound"]
     assert bound["hooks_s"] == 2 * (10 + 4 + 7)
-    assert bound["total_s"] == bound["steps_s"] + bound["stop_s"] + bound["hooks_s"] + bound[
-        "lock_wait_s"
-    ]
+    assert (
+        bound["total_s"]
+        == bound["steps_s"] + bound["stop_s"] + bound["hooks_s"] + bound["lock_wait_s"]
+    )
 
 
 def test_the_log_of_a_hook_is_read_with_show_run(
@@ -614,7 +618,8 @@ def test_a_signal_during_post_run_stops_the_hook_and_changes_nothing_else(
     out = tmp_path / "out.json"
     child = SubprocessGateway().start(
         ChildSpec(
-            (sys.executable, "-m", "verifyctl", "--json", "run", "--tier", "lite", "--output", str(out)),
+            (sys.executable, "-m", "verifyctl", "--json", "run", "--tier", "lite")
+            + ("--output", str(out)),
             env=os.environ,
             cwd=str(repo),
             new_session=True,

@@ -490,7 +490,8 @@ def test_a_default_wrapper_cannot_be_removed_per_entry() -> None:
 @pytest.mark.parametrize(
     "defaults",
     [
-        {"hooks": {"pre_run": ["/bin/x"]}},  # #72
+        {"hooks": {"later": ["/bin/x"]}},
+        {"hooks": {"pre_run": ["relative"]}},
         {"enabled": True},
         {"clone": "/x"},
         {"declaration": {"version": 1}},
@@ -552,7 +553,7 @@ def test_the_schema_matches(tmp_path: Path) -> None:
     ok = {"repo_defaults": {"require_clone": True}, "repos": {A: {"clone": "/x"}}}
     assert not schema_util.errors("config", ok)
     for bad in (
-        {"repo_defaults": {"hooks": {}}},
+        {"repo_defaults": {"hooks": {"pre_run": ["relative"]}}},
         {"repo_defaults": {"require_clone": 1}},
         {"repo_defaults": {"step_wrapper": ["x"]}},
         {"repos": {"local/x": {}}},

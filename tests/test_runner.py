@@ -791,3 +791,14 @@ def test_repository_variables_do_not_reach_a_step(
     )
     runner.run(step(py(code)), context(tree), output)
     assert output.data == b"[]\n"
+
+
+def test_a_step_inherits_the_config_variable_unless_drop_env_names_it(tree: Path) -> None:
+    # #78: verifyctl never sets VERIFYCTL_CONFIG for a step; the caller's own passes like any
+    # other variable (a nested verifyctl then uses the same config), and drop_env removes it.
+    caller = {"VERIFYCTL_CONFIG": "/abs/c.yaml"}
+    assert step_environment(caller, [], context(tree), None)["VERIFYCTL_CONFIG"] == "/abs/c.yaml"
+    assert "VERIFYCTL_CONFIG" not in step_environment(
+        caller, ["VERIFYCTL_CONFIG"], context(tree), None
+    )
+    assert "VERIFYCTL_CONFIG" not in step_environment({}, [], context(tree), None)

@@ -49,6 +49,35 @@ config and digest code, so they are not run in parallel. Each pull request remov
 note of its sections and changes the schemas listed in `design.md` (Schema changes to land with
 the code), so `make verify` stays green.
 
+## Post-1.0: further additions
+
+Collected in #23 and split out into issues #69 and #72 to #79 (#23 is closed). The design is in
+[`interface.md`](interface.md) (sections marked Planned) and `design.md` (D46 to D54); every issue
+is a `feat` and additive: none adds a refusal `reason`, an error code, a `source` or an exit code
+(the one new `reason`, `hook_failed`, is of `fail`). The three parked ideas (a TUI, an audit log,
+user git filters) are not part of it. Dependencies decide the order; each pull request removes
+the Planned note of its sections and changes the schemas listed in `design.md` (Schema changes
+to land with the code):
+
+| Order | Issue | Delivers | Depends on |
+|---|---|---|---|
+| 1 | #69 | `clone` as a binding on any entry (structural comparison, fail closed), `repo_defaults` per key, `require_clone` (D46) | none; security work, so first; `repo_defaults` is where #72 adds `hooks` |
+| 2 | #78 | `VERIFYCTL_CONFIG` only, absolute path (D53) | none; touches `cli` and `config` |
+| 3 | #79 | per-repo `log_max_bytes`, `kill_grace`, `extra_drop_env` (D54); `max_parallel` lands with #76 | after #69 and #78 (same config code and schema) |
+| 4 | #73 | `--label`, `labels` | none |
+| 5 | #74 | `runs` | after #73 for `--label` filtering (works without) |
+| 6 | #77 | `globs`, dry-run `selection` | none; changes `declaration`, `select` and the digest |
+| 7 | #72 | hooks, `hook_failed`, `hooks_s` | after #69 (`repo_defaults`); uses the runner and the lock entry; touches `run`, `decide`, `show-run` |
+| 8 | #75 | `validate --probe`, in one pull request | after #77 (`glob_unmatched`) and #72 (hook lookups): the whole feature is one change |
+| 9 | #76 | parallel packages, with the append-only lock form defined first | last and the largest; after #72 and #79; may be cut or deferred if the single-thread supervision rewrite is not safe |
+
+Issues #69, #72 and #76 are the ones that touch behaviour of a run and need a live check; the
+issues numbered 73, 74, 75 and 77 are small and independent of each other. #78 and #79 share config code and
+the precedence rules, so they are not run in parallel; #69, #72 and #79 all add keys to the
+config schema. Once any of these is used, mixing `verifyctl` versions on one state directory is
+not supported (records written with a new feature carry fields an earlier 1.x rejects; the
+optional ones are written only when a feature is in use).
+
 ## Compatibility policy after 1.0
 
 Decided in #49, specified in [`interface.md`](interface.md#schema-evolution): removing, renaming
@@ -86,7 +115,7 @@ The interface is **frozen at 1.0 (status stable)**. What was and was not verifie
   verified** by the maintainer: #18 stays open, and the macOS `stale_step` check is not
   implemented (`TODO(#18)` in `gateway.py`). Both are documented as unverified platforms; a
   platform fix that changes no interface is a 1.x `fix`.
-- 1.x ideas that are not part of the freeze are collected in #23 (among them a read of a record or
+- 1.x ideas that are not part of the freeze were collected in #23 (now split into #69 and #72 to #79) (among them a read of a record or
   log by run id, G4).
 - The 1.0 release is the squash commit `feat!: freeze the interface as 1.0`, with
   `major_on_zero = true`. The rule in `CLAUDE.md` states the post-1.0 policy.
@@ -103,6 +132,6 @@ The interface is **frozen at 1.0 (status stable)**. What was and was not verifie
 | next 0.x | stage 3 | safe concurrent use and `last` |
 | first usable 0.x | stage 4; the number is recorded on #20 and in the interface registry | workers and leads |
 | 1.0.0 | #21: a `feat!` commit with `major_on_zero = true` (done) | a stable interface |
-| 1.x | hook support (#55 to #60, #64; see above), then only when needed (#23): pre- and post-run hooks, result labels, a browse view, `validate --probe`, parallel steps or packages, globs in package paths | |
+| 1.x | hook support (#55 to #60, #64; see above), then further additions (#69, #72 to #79; see above): a repository binding, hooks, labels, `runs`, `validate --probe`, parallel packages, `globs`, `VERIFYCTL_CONFIG`, per-repo overrides | |
 
 Version numbers follow from the pull request titles, so the table names content and not numbers.

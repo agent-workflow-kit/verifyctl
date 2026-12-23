@@ -25,10 +25,10 @@ it on Python 3.12 and 3.13; `uv sync --python 3.12` switches the local environme
 |---|---|
 | `gateway` | every child process, the clock and signal handlers |
 | `cli`, `output`, `errors` | command line (`cli._config_from_environment`: `VERIFYCTL_CONFIG`, the only environment setting, #78), the JSON form of output, the error types |
-| `config`, `duration`, `yamlio` | user config, durations, strict YAML (per-repo `log_max_bytes`, `kill_grace`, `extra_drop_env`, #79: use `Config.log_max_bytes_for`, `kill_grace_for`, `drop_env_for`, never the global fields, where a repository applies) |
+| `config`, `duration`, `yamlio` | user config, durations, strict YAML (per-repo `log_max_bytes`, `kill_grace`, `extra_drop_env`, `max_parallel`, #79 and #76: use `Config.log_max_bytes_for`, `kill_grace_for`, `drop_env_for`, `max_parallel_for`, never the global fields, where a repository applies) |
 | `tree`, `hardgit`, `changes` | working tree and repo id (`tree.identify`: a `clone` binds an entry, derived structurally, #69), hardened git, changed files (`changes.shown_paths`: the bounded `changed_files` text of the result, D42; `Changes.entries`: the changed paths that stand for a directory, #77) |
-| `globs`, `select` | `globs`: the `globs` dialect of a package (#77: checking a pattern, the prefix rule, the "could match below an entry" test; text only, never the file system). `select`: changed files to packages (`paths` and `globs`), run order, the dry run's `selection` details |
-| `runner` | one step: environment, timeout, signals (`Interrupts`, which also counts `--deadline` as a first signal, #60), session, the `step_wrapper` prefix (#58); a hook (#72, `HookRun`, `hook_environment`): the same machinery in `/`, no wrapper, no inherited `VERIFYCTL_*` |
+| `globs`, `select` | `globs`: the `globs` dialect of a package (#77: checking a pattern, the prefix rule, the "could match below an entry" test; text only, never the file system). `select`: changed files to packages (`paths` and `globs`), run order, the dry run's `selection` details, the `units` (dependency cycles as one block, what each waits for) of parallel packages (#76) |
+| `runner` | one step: environment, timeout, signals (`Interrupts`, which also counts `--deadline` as a first signal, #60), session, the `step_wrapper` prefix (#58); a hook (#72, `HookRun`, `hook_environment`): the same machinery in `/`, no wrapper, no inherited `VERIFYCTL_*`. A step is a generator (`StepRunner.task`, yielding `Wait`); `run` drives one, and `Loop` drives several from one thread (parallel packages, #76: never a thread per step, `PR_SET_PDEATHSIG` is safe only single-threaded) |
 | `declaration`, `declschema` | opt-in and loading of `.verifyctl.yaml`, its shape |
 | `describe` | `validate` and `show-declaration` |
 | `probe` | `validate --probe` (#75): file-system lookups only (`lstat`, `readlink`, `access`), never open or execute; `PATH` by `runner.search_path`; findings are warnings with at most 100 shown |
@@ -39,9 +39,9 @@ it on Python 3.12 and 3.13; `uv sync --python 3.12` switches the local environme
 | `showrun` | `show-run` #64: the run id form check, the step selector and the documents; reads through `records.find_run` and `records.read_stored_log` (open without following links), builds the record or the `show-run-log` document with `logtail` |
 | `runlist` | `runs` #74: filters, order and the document (tree and label text cleaned as a changed path is); the bounded read-only scan is `records.scan_runs` (at most 2000 run directories, opened without following links, as `show-run`) |
 | `labels` | `--label` (#73): the form (`parse`) and the stored, masked form (`masked`); `run` masks with the config's `mask_env`, and `decide` echoes the same form even when no run started |
-| `run` | the `run` command: composes the modules above; hooks (#72): `pre_run` after the first record, `post_run` as `Outcome.post`, called by `cli` after `--output` and `decide`'s counter, never changing the result |
+| `run` | the `run` command: composes the modules above; `max_parallel` above 1 on a `parallel_packages` declaration (#76) runs `_Scheduler` over `Selection.schedule` (`concurrency` in the result only for an opted-in declaration; the serial loop is untouched otherwise); hooks (#72): `pre_run` after the first record, `post_run` as `Outcome.post`, called by `cli` after `--output` and `decide`'s counter, never changing the result |
 | `counter`, `decide` | `counter`: the retry counter of `decide` (one file per tree and tier, one `flock` on `counters/`); `decide`: the mapping table and the command, composed on `run.execute` |
-| `lock` | the per-tree `flock`, the step entry in the lock file, the stale-step check, `prune`'s in-progress question |
+| `lock` | the per-tree `flock`, the step entry in the lock file (one entry in place; for a parallel run append-only lines read by `parse_entries`, torn-tolerant, #76), the stale-step check, `prune`'s in-progress question |
 
 ## Tests
 

@@ -63,6 +63,8 @@ class Selection:
     uncovered_repo_wide: bool
     # Every declared package, in the serial order of the whole declaration.
     details: tuple[PackageSelection, ...] = ()
+    # The units of ``packages`` for a run that runs packages in parallel (#76).
+    schedule: tuple[Unit, ...] = ()
 
     def scope_json(self) -> dict[str, Any]:
         """``scope`` of schemas/defs.json."""
@@ -235,11 +237,11 @@ def _details(
     return tuple(shown)
 
 
-def _run_order(declared: Declaration, selected: set[str]) -> tuple[str, ...]:
-    """Every package after those it depends on, also through unselected ones.
-
-    The packages of one cycle are one block. Blocks that are free to run go by name.
-    """
+def _blocks(
+    declared: Declaration, selected: set[str]
+) -> tuple[dict[str, set[str]], dict[str, tuple[str, ...]]]:
+    """What each selected package depends on (directly or not, also through unselected ones,
+    limited to the selected) and the block of each: the packages of one cycle."""
     needs: dict[str, Collection[str]] = {n: p.depends_on for n, p in declared.packages.items()}
     reach = {name: _reach(needs, [name]) & selected for name in selected}
     block: dict[str, tuple[str, ...]] = {}
@@ -247,6 +249,15 @@ def _run_order(declared: Declaration, selected: set[str]) -> tuple[str, ...]:
         if name not in block:
             cycle = tuple(sorted({name} | {other for other in reach[name] if name in reach[other]}))
             block.update(dict.fromkeys(cycle, cycle))
+    return reach, block
+
+
+def _run_order(declared: Declaration, selected: set[str]) -> tuple[str, ...]:
+    """Every package after those it depends on, also through unselected ones.
+
+    The packages of one cycle are one block. Blocks that are free to run go by name.
+    """
+    reach, block = _blocks(declared, selected)
     sorter = TopologicalSorter(
         {
             cycle: {block[needed] for name in cycle for needed in reach[name]} - {cycle}
@@ -263,6 +274,32 @@ def _run_order(declared: Declaration, selected: set[str]) -> tuple[str, ...]:
         order.extend(cycle)
         sorter.done(cycle)
     return tuple(order)
+
+
+@dataclass(frozen=True)
+class Unit:
+    """What runs together when packages run in parallel (#76): the packages of one dependency
+    cycle (one package if there is none), in their serial order."""
+
+    packages: tuple[str, ...]
+    # The units, by their index in ``units``, that must have ended before this one starts.
+    after: tuple[int, ...]
+
+
+def units(declared: Declaration, order: Sequence[str]) -> tuple[Unit, ...]:
+    """The units of the selected packages ``order`` (``Selection.packages``), in the serial
+    order, each with the units it waits for: every selected package it depends on, directly or
+    not. The units are in an order in which all of those come first."""
+    selected = set(order)
+    reach, block = _blocks(declared, selected)
+    index: dict[tuple[str, ...], int] = {}
+    for name in order:
+        index.setdefault(block[name], len(index))
+    found = []
+    for cycle, number in index.items():
+        wanted = {index[block[needed]] for name in cycle for needed in reach[name]}
+        found.append(Unit(cycle, tuple(sorted(wanted - {number}))))
+    return tuple(found)
 
 
 def select(
@@ -322,4 +359,5 @@ def select(
         uncovered=_run_order(declared, auto_packages - chosen),
         uncovered_repo_wide=uncovered_repo_wide,
         details=_details(declared, analysis, requested, chosen) if detail else (),
+        schedule=units(declared, packages),
     )

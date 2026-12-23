@@ -87,6 +87,17 @@
                 },
                 "alive": {
                   "const": true
+                },
+                "session_ids": {
+                  "description": "Only when the holder ran packages in parallel (#76) and more than one of its steps is verifiably alive: all their session ids, sorted; session_id is the lowest.",
+                  "type": "array",
+                  "minItems": 2,
+                  "uniqueItems": true,
+                  "items": {
+                    "type": "integer",
+                    "minimum": 2,
+                    "maximum": 4194304
+                  }
                 }
               }
             }

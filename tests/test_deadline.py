@@ -77,6 +77,21 @@ def after(
     monkeypatch.setattr(target, name, wrapped)
 
 
+def after_task(
+    target: Any, name: str, action: Callable[[], None], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``after`` for a method that is a generator (a step's phases): ``action`` runs once the
+    generator has returned."""
+    real = getattr(target, name)
+
+    def wrapped(*args: Any, **kwargs: Any) -> Any:
+        found = yield from real(*args, **kwargs)
+        action()
+        return found
+
+    monkeypatch.setattr(target, name, wrapped)
+
+
 # --- the Interrupts clock ---
 
 
@@ -544,7 +559,7 @@ def test_a_deadline_does_not_count_once_the_last_step_has_exited_even_with_a_chi
     from verifyctl import runner
 
     # the first process has exited: the clock passes the deadline in the window before clean-up
-    after(runner.StepRunner, "_watch", jump, monkeypatch)
+    after_task(runner.StepRunner, "_watch", jump, monkeypatch)
     document, _ = verify(capsys, "run", "--tier", "lite", "--deadline", "5m")
     assert (document["result"], document["reason"]) == ("pass", None)
     assert statuses(document) == ["pass"]

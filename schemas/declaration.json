@@ -18,6 +18,10 @@
     "full": {
       "$ref": "#/$defs/steps"
     },
+    "parallel_packages": {
+      "type": "boolean",
+      "description": "The repository's statement that its packages are independent (#76): they may run at the same time if the user's max_parallel is above 1. Default false. Whole packages only; a package's steps stay in order."
+    },
     "packages": {
       "type": "object",
       "propertyNames": {

@@ -726,6 +726,118 @@ def read_stored_log(run: StoredRun, name: str) -> bytes | None:
         os.close(fd)
 
 
+# --- runs ---
+
+# At most this many run directories are opened by one listing, newest first.
+MAX_LISTED_OPEN = 2000
+
+
+@dataclass
+class Scan:
+    """What ``scan_runs`` found: the accepted records (in directory order, newest first), whether
+    records were left unexamined or unlisted, and how many could not be used."""
+
+    records: list[Record] = field(default_factory=list)
+    truncated: bool = False
+    skipped: int = 0
+
+
+def _listed_record(run_fd: int, run_id: str, key: str) -> tuple[Record | None, bool]:
+    """The record of a run directory and whether to count a skip: ``(None, False)`` if there is
+    no record file, ``(None, True)`` if it is not usable (as ``show-run`` reads it: no link, a
+    regular file of this user with one link, bounded, of this version, of this directory)."""
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
+    try:
+        fd = os.open(RECORD, flags, dir_fd=run_fd)
+    except FileNotFoundError:
+        return None, False
+    except OSError:
+        return None, True
+    try:
+        with os.fdopen(fd, "rb") as file:
+            info = os.fstat(file.fileno())
+            if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_nlink != 1:
+                return None, True
+            data = file.read(MAX_RECORD_BYTES + 1)
+    except OSError:
+        return None, True
+    if len(data) > MAX_RECORD_BYTES:
+        return None, True
+    record = parse_record(data)  # a newer schema_version is not valid here either
+    if record is None:
+        return None, True
+    if record["run_id"] != run_id or record["repo"] is None or state_key(record["repo"]) != key:
+        return None, True
+    return record, False
+
+
+def scan_runs(
+    root: str | os.PathLike[str],
+    repo: str,
+    accept: Callable[[Record], bool],
+    limit: int,
+    warn: Callable[[str], None],
+) -> Scan:
+    """The records of ``repo`` that ``accept`` takes: at most ``limit`` of them, looked for in at
+    most ``MAX_LISTED_OPEN`` run directories, newest directory first (run ids sort by time, so no
+    record is opened to order them). Creates and changes nothing. ``truncated`` is set when a
+    directory is left unexamined. A run directory or record that is not usable is counted in
+    ``skipped``; a repo key directory that is not usable is a ``warn`` and an empty result; an
+    unusable state or ``runs`` directory is ``internal``."""
+    root_path = os.fspath(root).rstrip("/")
+    path = root_path
+    scan = Scan()
+    try:
+        root_fd = open_existing_dir(path, path, None, tighten=False)
+        if root_fd is None:
+            return scan
+        try:
+            path = f"{root_path}/runs"
+            runs_fd = open_existing_dir(path, "runs", root_fd, tighten=False)
+        finally:
+            os.close(root_fd)
+        if runs_fd is None:
+            return scan
+        key = state_key(repo)
+        try:
+            path = f"{root_path}/runs/{key}"
+            try:
+                repo_fd = open_existing_dir(path, key, runs_fd, tighten=False)
+            except VerifyctlError as error:
+                warn(f"skipped {path}: {error.message}")
+                return scan
+        finally:
+            os.close(runs_fd)
+        if repo_fd is None:
+            return scan
+        try:
+            names = sorted((n for n in os.listdir(repo_fd) if _RUN_ID.fullmatch(n)), reverse=True)
+            for opened, name in enumerate(names):
+                if len(scan.records) == limit or opened == MAX_LISTED_OPEN:
+                    scan.truncated = True
+                    break
+                run_path = f"{path}/{name}"
+                try:
+                    run_fd = open_existing_dir(run_path, name, repo_fd, tighten=False)
+                except VerifyctlError:
+                    scan.skipped += 1
+                    continue
+                if run_fd is None:
+                    continue
+                try:
+                    record, bad = _listed_record(run_fd, name, key)
+                finally:
+                    os.close(run_fd)
+                scan.skipped += bad
+                if record is not None and record["repo"] == repo and accept(record):
+                    scan.records.append(record)
+        finally:
+            os.close(repo_fd)
+    except OSError as error:
+        raise _internal(f"cannot read {path}: {error.strerror}") from None
+    return scan
+
+
 def prune(
     root: str | os.PathLike[str],
     older_than_s: float,

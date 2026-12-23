@@ -36,6 +36,7 @@ it on Python 3.12 and 3.13; `uv sync --python 3.12` switches the local environme
 | `logtail`, `summary` | `logtail.log_tail`: the bounded, cleaned and masked end of a text (the window is widened while cleaning leaves less than the 64 KiB margin; shared by `run --summary`, and by `decide` #55 and `show-run --log` #64); `summary`: the failure summary object built from it |
 | `records`, `recordschema` | run directories, `record.json`, `log.jsonl`, `prune`, clean-pass lookup (`last`), `--output` |
 | `showrun` | `show-run` #64: the run id form check, the step selector and the documents; reads through `records.find_run` and `records.read_stored_log` (open without following links), builds the record or the `show-run-log` document with `logtail` |
+| `runlist` | `runs` #74: filters, order and the document (tree and label text cleaned as a changed path is); the bounded read-only scan is `records.scan_runs` (at most 2000 run directories, opened without following links, as `show-run`) |
 | `run` | the `run` command: composes the modules above |
 | `counter`, `decide` | `counter`: the retry counter of `decide` (one file per tree and tier, one `flock` on `counters/`); `decide`: the mapping table and the command, composed on `run.execute` |
 | `lock` | the per-tree `flock`, the step entry in the lock file, the stale-step check, `prune`'s in-progress question |

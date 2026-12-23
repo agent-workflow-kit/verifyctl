@@ -6,6 +6,7 @@ import argparse
 import contextlib
 import json
 import os
+import re
 import signal
 import sys
 import threading
@@ -23,6 +24,7 @@ from verifyctl import (
     describe,
     records,
     run,
+    runlist,
     schemadoc,
     showrun,
     tree,
@@ -37,6 +39,7 @@ from verifyctl.statedir import state_root
 from verifyctl.summary import MAX_BYTES, MIN_BYTES
 
 PROG = "verifyctl"
+_REPO_ID = re.compile(r"[a-z0-9.-]+(:[0-9]+)?(/[A-Za-z0-9._-]+)+")
 # Usage messages repeat what was typed, which can be of any size.
 MAX_USAGE_MESSAGE = 1000
 
@@ -228,6 +231,31 @@ def _show_run(args: argparse.Namespace) -> Result:
     return Result(shown.payload, shown.human, ExitCode.OK, shown.warnings)
 
 
+def _runs(args: argparse.Namespace) -> Result:
+    config = load_config(args.config)
+    warnings: list[str] = []
+    repo: str | None = args.repo
+    root_of_tree: str | None = None
+    if repo is None:
+        git = HardGit.find(SubprocessGateway(), os.environ, config.git_bin)
+        found = tree.locate(args.tree or ".", git)
+        identity = tree.identify(found, git, config)
+        repo, root_of_tree = identity.repo_id, found.root
+        if repo is None and identity.note is not None:
+            warnings.append(f"no repo id: {identity.note}")
+    listed = runlist.execute(
+        state_root(),
+        repo,
+        root_of_tree,
+        tier=args.tier,
+        result=args.result,
+        labels=args.label,
+        limit=args.limit,
+        warnings=warnings,
+    )
+    return Result(listed.payload, listed.human, ExitCode.OK, listed.warnings)
+
+
 HANDLERS: dict[str, Handler] = {
     "run": _run_command,
     "decide": _decide_command,
@@ -236,6 +264,7 @@ HANDLERS: dict[str, Handler] = {
     "last": _last,
     "prune": _prune,
     "show-run": _show_run,
+    "runs": _runs,
     "schema": _schema,
 }
 
@@ -404,6 +433,15 @@ def build_parser() -> argparse.ArgumentParser:
     _value(show_run, "--log", metavar="STEP", help="a step's log: its position or its name")
     _value(show_run, "--bytes", metavar="N", help="size of the tail, 64 to 8192 (1500)")
 
+    runs = command("runs", "list stored runs, newest first")
+    _value(runs, "--repo", metavar="ID", help="every run of this repo id; needs no working tree")
+    runs.add_argument("--tier", action=_Once, choices=("lite", "full"), help="only this tier")
+    runs.add_argument("--result", action=_Once, choices=("pass", "fail"), help="only this result")
+    runs.add_argument(
+        "--label", action="append", type=_text, metavar="KEY=VALUE", help="only runs with it"
+    )
+    _value(runs, "--limit", metavar="N", help="at most N runs, 1 to 200 (20)")
+
     schema = command("schema", "print a JSON Schema of this version")
     schema.add_argument("name", nargs="?", type=_text, help="e.g. cli/run; see --list")
     schema.add_argument("--list", action="store_true", help="list the schema names")
@@ -532,6 +570,8 @@ def _check(args: argparse.Namespace, usage: str) -> None:
         args.older_than = _duration("--older-than", args.older_than, days=True)
     if args.command == "show-run":
         _check_show_run(args)
+    if args.command == "runs":
+        _check_runs(args)
     if args.command not in ("run", "decide"):
         return
     if args.command == "decide":
@@ -564,6 +604,28 @@ def _check_show_run(args: argparse.Namespace) -> None:
     if args.bytes is not None and args.log is None:
         raise _UsageError("--bytes needs --log")
     args.bytes = _summary_bytes(args.bytes, "--bytes")
+
+
+def _check_runs(args: argparse.Namespace) -> None:
+    if args.repo is not None and not _REPO_ID.fullmatch(args.repo):
+        raise _UsageError("--repo is not a repo id (like host/owner/name)")
+    digits = args.limit is None or (args.limit.isascii() and args.limit.isdigit())
+    if not digits or len((args.limit or "").lstrip("0")) > 3:
+        raise _UsageError(f"argument --limit: must be a whole number from 1 to {runlist.MAX_LIMIT}")
+    args.limit = runlist.DEFAULT_LIMIT if args.limit is None else int(args.limit)
+    if not 1 <= args.limit <= runlist.MAX_LIMIT:
+        raise _UsageError(f"argument --limit: must be a whole number from 1 to {runlist.MAX_LIMIT}")
+    labels: dict[str, str] = {}
+    for text in args.label or []:
+        key, separator, value = text.partition("=")
+        if not separator or not runlist.LABEL_KEY.fullmatch(key) or not value:
+            raise _UsageError("argument --label: must be KEY=VALUE (KEY like env, VALUE not empty)")
+        if key in labels:
+            raise _UsageError(f"argument --label: {key} is given more than once")
+        labels[key] = value
+    if len(labels) > runlist.MAX_LABELS:
+        raise _UsageError(f"argument --label: at most {runlist.MAX_LABELS} labels")
+    args.label = labels
 
 
 def _check_decide(args: argparse.Namespace) -> None:

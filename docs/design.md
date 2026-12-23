@@ -214,7 +214,7 @@ changes the schema, the model and the golden tests together:
 | #72 | `config.json` | `repos.<id>.hooks` and `repo_defaults.hooks` (`pre_run`, `post_run`: 1 to 64 strings, the first matching `^/`); top-level `hook_timeout` (duration) |
 | #72 | `cli/run.json`, `cli/run-dry-run.json`, `cli/decide.json` | `cli/run.json`: optional `hooks` (`pre_run`, `post_run`, each null or a step-like object without `package`, `name`, `argv`); `cli/run-dry-run.json`: `time_bound.hooks_s`; `cli/decide.json`: only the `code` `hook_failed` in its documented list (the document has no `hooks` field); the record model writes `hooks` only when a hook is configured |
 | #73 | `cli/run.json`, `cli/decide.json` | optional `labels` (object, at most 8 keys, `x-untrusted` string values of at most 1024 characters); the record model writes it only when non-empty |
-| #74 | `cli/runs.json` (new) | the listing document of `runs` |
+| #74 (done) | `cli/runs.json` (new) | the listing document of `runs` |
 | #75 | `cli/validate.json` | optional `probe` (`checked`, `omitted`); the new warning codes (`executable_not_found`, `executable_not_executable`, `executable_outside_tree`, `wrapper_not_found`, `wrapper_not_executable`, `hook_not_found`, `hook_not_executable`, `glob_unmatched`) |
 | #76 | `declaration.json`, `config.json`, `cli/run.json`, `cli/error.json` | declaration `parallel_packages` (boolean); config `max_parallel` (1 to 16, default 1), top level and per repo; optional `concurrency` in `run` (written to the record only for an opted-in run); optional `error.details.holder.session_ids` |
 | #77 | `declaration.json` (package), `cli/run-dry-run.json` | package `globs` (1 to 32 strings; `paths` no longer required when `globs` is given); `selection` of the dry run (always present, empty when nothing is declared) (`package`, `selected`, `reason`, `matched_count`, `globs`) |
@@ -356,7 +356,7 @@ The residual risks listed above were each confirmed as stated.
 - Modules: `tree` (locate the working tree and repo id), `hardgit`, `changes`, `declaration`
   (opt-in, loading), `describe` (`validate` and `show-declaration`), `select`, `runner`, `logs`,
   `logtail` (`log_tail`: window, clean and mask, then cut; reused by `decide` and `show-run --log`),
-  `summary` (the failure summary of D39), `showrun` (D44: the lookup of a run by id and the log tail), `records`, `lock`, `config`, `cli`, with `declschema`
+  `summary` (the failure summary of D39), `showrun` (D44: the lookup of a run by id and the log tail), `runlist` (D49: the `runs` listing; the bounded scan is `records.scan_runs`), `records`, `lock`, `config`, `cli`, with `declschema`
   (the shape of a declaration), `recordschema` (the shape of a record), `schemadoc` (the shipped
   schemas), `duration` and `yamlio` (strict YAML) as helpers of `config` and `declaration`, and `statedir` (private state
   directories) for those that keep files.

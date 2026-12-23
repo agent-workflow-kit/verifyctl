@@ -203,7 +203,7 @@ def _not_implemented(command: str) -> Handler:
 
 
 def _validate(args: argparse.Namespace) -> Result:
-    found = describe.validate(args.config, args.tree)
+    found = describe.validate(args.config, args.tree, args.probe)
     return Result(found.payload, found.human, ExitCode.OK)
 
 
@@ -442,7 +442,12 @@ def build_parser() -> argparse.ArgumentParser:
         "--reset", action="store_true", help="clear the counter first (not with --no-count)"
     )
 
-    command("validate", "check config and declaration")
+    validate = command("validate", "check config and declaration")
+    validate.add_argument(
+        "--probe",
+        action="store_true",
+        help="also check that the commands, wrapper and hooks can work (looks up files only)",
+    )
     command("show-declaration", "print the effective declaration and its source")
 
     last = command("last", "find the last clean pass of a tier")
